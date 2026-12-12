@@ -101,5 +101,8 @@ if ($LASTEXITCODE -ne 0 -or (Get-Item -LiteralPath $recoveryFixture).Length -lt 
 }
 
 $projectFile = Join-Path $PSScriptRoot 'UltimateAiPlayer.Playback.Tests.csproj'
-dotnet run --project $projectFile -c Release -- $InstalledApp $players[0].Directory.FullName $fixture (Join-Path $root 'evidence')
+# The WPF acceptance host loads the packaged assembly into the same context
+# as its project references. Their assembly versions must match the package.
+$testVersion = $env:UAI_CI_VERSION ?? '0.3.1'
+dotnet run --project $projectFile -c Release "-p:Version=$testVersion" -- $InstalledApp $players[0].Directory.FullName $fixture (Join-Path $root 'evidence')
 if ($LASTEXITCODE -ne 0) { throw 'Windows playback and visual acceptance failed.' }
