@@ -1,15 +1,11 @@
 #requires -Version 7.4
 [CmdletBinding()]
-param(
-    [Parameter(Mandatory)][string]$PreviousZip,
-    [Parameter(Mandatory)][string]$CurrentZip
-)
+param([string]$DotnetPath = 'dotnet')
 $ErrorActionPreference = 'Stop'
 if (!$IsWindows) { throw 'Updater acceptance requires Windows.' }
-$PreviousZip = [IO.Path]::GetFullPath($PreviousZip)
-$CurrentZip = [IO.Path]::GetFullPath($CurrentZip)
 $repo = Split-Path -Parent $PSScriptRoot
 Import-Module (Join-Path $repo 'launcher/Installer/Launcher.Install.psm1') -Force
+. (Join-Path $PSScriptRoot 'fixtures/UpdateUserState.ps1')
 $root = [IO.Directory]::CreateTempSubdirectory('ultimate-ai-worker-test-').FullName
 $installation = Join-Path $root 'local program'
 $app = Join-Path $installation 'app'
@@ -18,14 +14,28 @@ $local = Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) 'Ultim
 $updateRoot = Join-Path $local 'Updates'
 $statusFile = Join-Path $updateRoot 'status.txt'
 $previousStatus = if (Test-Path -LiteralPath $statusFile) { ,([IO.File]::ReadAllBytes($statusFile)) } else { $null }
-$testState = Join-Path $local ('test-update-' + [Guid]::NewGuid().ToString('N'))
-$oldPrivate = $env:UAI_RELEASE_SIGNING_KEY
-$oldPublic = $env:UAI_RELEASE_PUBLIC_KEY
-$privateKey = [Security.Cryptography.ECDsa]::Create([Security.Cryptography.ECCurve+NamedCurves]::nistP256)
+$state = $null
+$testKey = [Security.Cryptography.ECDsa]::Create([Security.Cryptography.ECCurve+NamedCurves]::nistP256)
+$wrongKey = [Security.Cryptography.ECDsa]::Create([Security.Cryptography.ECCurve+NamedCurves]::nistP256)
+$publicKey = [Convert]::ToBase64String($testKey.ExportSubjectPublicKeyInfo())
 $staged = [Collections.Generic.List[string]]::new()
-$revision = (git rev-parse HEAD).Trim()
-$version = '0.3.0'
-$name = "Ultimate-AI-Player-$version-win-x64.zip"
+$revision = (git -C $repo rev-parse HEAD).Trim()
+$installedVersion = '0.3.1'
+$previewVersion = '0.3.2-test.1'
+$name = "Ultimate-AI-Player-$previewVersion-win-x64.zip"
+$acceptance = Join-Path $root 'client/UpdateClientAcceptance.dll'
+$updateAssembly = Join-Path $app 'UltimateAiPlayer.Updates.dll'
+
+function Sign-TestPackage([string]$Archive, [Security.Cryptography.ECDsa]$Signer) {
+    $env:UAI_RELEASE_SIGNING_KEY = $Signer.ExportPkcs8PrivateKeyPem()
+    $env:UAI_RELEASE_PUBLIC_KEY = [Convert]::ToBase64String($Signer.ExportSubjectPublicKeyInfo())
+    try {
+        & (Join-Path $repo 'launcher/Installer/Sign-Release.ps1') -Archive $Archive -Version $previewVersion -Revision $revision
+    } finally {
+        Remove-Item Env:UAI_RELEASE_SIGNING_KEY -ErrorAction SilentlyContinue
+        Remove-Item Env:UAI_RELEASE_PUBLIC_KEY -ErrorAction SilentlyContinue
+    }
+}
 
 function Check([bool]$Condition, [string]$Label) {
     if (!$Condition) { throw "FAIL $Label" }
@@ -56,12 +66,22 @@ function Assert-Opened {
         Select-Object -First 1
     Check ($null -ne $process) 'Updater opened a real WPF window'
 }
-function Invoke-UpdateWorker([string]$Action, [string]$Archive, [int]$Expected, [switch]$AlreadyOpen) {
-    $directory = Join-Path $updateRoot ([Guid]::NewGuid().ToString('N'))
+function Assert-InstalledVersion([string]$Expected) {
+    $version = [Diagnostics.FileVersionInfo]::GetVersionInfo((Join-Path $app 'UltimateAIPlayer.dll')).ProductVersion
+    Check ($version.Split('+', 2)[0] -ceq $Expected) "Installed WPF application version is $Expected"
+}
+function Invoke-ClientVerification([string]$Archive, [string]$Expected) {
+    $result = & $DotnetPath $acceptance $updateAssembly $Archive $Expected
+    if ($LASTEXITCODE -ne 0) { throw 'Installed update client test failed.' }
+    $result
+}
+function Invoke-UpdateWorker([string]$Action, [string]$Archive, [int]$Expected, [switch]$AlreadyOpen, [string]$StagingId) {
+    $workerId = if ($StagingId) { [Guid]::ParseExact($StagingId, 'N') } else { [Guid]::NewGuid() }
+    $directory = Join-Path $updateRoot ($workerId.ToString('N'))
     $staged.Add($directory)
     $null = [IO.Directory]::CreateDirectory($directory)
     $worker = Join-Path $directory 'UltimateAIPlayer.Updater.exe'
-    Copy-Item -LiteralPath (Join-Path $root 'worker/UltimateAIPlayer.Updater.exe') -Destination $worker
+    Copy-Item -LiteralPath (Join-Path $app 'UltimateAIPlayer.Updater.exe') -Destination $worker
     if ($Archive) {
         Copy-Item -LiteralPath $Archive -Destination (Join-Path $directory 'package.zip')
         Copy-Item -LiteralPath ($Archive + '.release.json') -Destination (Join-Path $directory 'release.json')
@@ -90,52 +110,77 @@ function Invoke-UpdateWorker([string]$Action, [string]$Archive, [int]$Expected, 
     }
 }
 
+$oldPrivate = $env:UAI_RELEASE_SIGNING_KEY
+$oldPublic = $env:UAI_RELEASE_PUBLIC_KEY
 try {
-    $env:UAI_RELEASE_PUBLIC_KEY = [Convert]::ToBase64String($privateKey.ExportSubjectPublicKeyInfo())
-    $env:UAI_RELEASE_SIGNING_KEY = $privateKey.ExportPkcs8PrivateKeyPem()
-    $argsForDotnet = @('publish', (Join-Path $repo 'launcher/UpdateWorker/UltimateAIPlayer.Updater.csproj'), '-c','Release',
-        '-r','win-x64','--self-contained','true','-o',(Join-Path $root 'worker'),'-p:PublishSingleFile=true',
-        '-p:IncludeNativeLibrariesForSelfExtract=true', "-p:ReleasePublicKey=$env:UAI_RELEASE_PUBLIC_KEY")
-    & dotnet @argsForDotnet
-    if ($LASTEXITCODE -ne 0) { throw 'Test-only worker publish failed.' }
+    Remove-Item Env:UAI_RELEASE_SIGNING_KEY -ErrorAction SilentlyContinue
+    Remove-Item Env:UAI_RELEASE_PUBLIC_KEY -ErrorAction SilentlyContinue
+    $state = New-UpdateUserStateFixture
+    $registryPaths = Get-BrowserHostRegistryPaths
+    Check (!($registryPaths | Where-Object { Test-Path -LiteralPath $_ })) 'Clean disposable test account has no registered browser host'
 
-    Expand-Archive -LiteralPath $PreviousZip -DestinationPath (Join-Path $root 'previous')
-    $previous = Join-Path $root 'previous/Ultimate-AI-Player-0.2.1'
-    & (Join-Path $previous 'Install-Launcher.ps1') -InstallRoot $installation -Apply
+    $output = Join-Path $root 'fixture-packages'
+    $build = Join-Path $repo 'Build-Launcher.ps1'
+    & $build -OutputDir $output -Version $installedVersion -ReleasePublicKey $publicKey -DotnetPath $DotnetPath
+    & $build -OutputDir $output -Version $previewVersion -ReleasePublicKey $publicKey -DotnetPath $DotnetPath
+    & $DotnetPath build (Join-Path $PSScriptRoot 'UpdateClientAcceptance/UpdateClientAcceptance.csproj') `
+        -c Release -o (Split-Path -Parent $acceptance)
+    if ($LASTEXITCODE -ne 0) { throw 'Update client acceptance build failed.' }
+
+    $baseline = Join-Path $root 'baseline'
+    Expand-Archive -LiteralPath (Join-Path $output "Ultimate-AI-Player-$installedVersion-win-x64.zip") -DestinationPath $baseline
+    & (Join-Path $baseline "Ultimate-AI-Player-$installedVersion/Install-Launcher.ps1") -InstallRoot $installation -Apply
+    Assert-InstalledVersion $installedVersion
     $old = Get-TreeManifest $app
-    $null = [IO.Directory]::CreateDirectory($local)
-    [IO.File]::WriteAllText($testState, 'Local state survives update and rollback.')
 
-    $good = Join-Path $root $name
-    Copy-Item -LiteralPath $CurrentZip -Destination $good
-    & (Join-Path $repo 'launcher/Installer/Sign-Release.ps1') -Archive $good -Version $version -Revision $revision
-    Invoke-UpdateWorker -Action install -Archive $good -Expected 0
+    $good = Join-Path $output $name
+    Sign-TestPackage $good $wrongKey
+    Check ((Invoke-ClientVerification $good reject) -ceq 'rejected') 'Installed client refused the correctly formed foreign ECDSA signature'
+    Sign-TestPackage $good $testKey
+
+    $corruptParent = Join-Path $root 'corrupt'
+    $null = [IO.Directory]::CreateDirectory($corruptParent)
+    $corrupt = Join-Path $corruptParent $name
+    Copy-Item -LiteralPath $good, ($good + '.release.json') -Destination $corruptParent
+    [IO.File]::AppendAllText($corrupt, 'Corruption fixture')
+    Check ((Invoke-ClientVerification $corrupt reject) -ceq 'rejected') 'Installed client refused a corrupted ZIP with a trusted sidecar'
+    Invoke-UpdateWorker -Action install -Archive $corrupt -Expected 1
     Assert-Opened
-    Check (([Diagnostics.FileVersionInfo]::GetVersionInfo((Join-Path $app 'UltimateAIPlayer.dll')).ProductVersion) -match '^0\.3\.0') 'Worker activated the signed upgrade'
+    Check ((Get-TreeManifest $app) -ceq $old) 'Worker independently refused a corrupted ZIP and kept 0.3.1'
+
+    $stagingId = Invoke-ClientVerification $good $previewVersion
+    Check ($stagingId -cmatch '\A[a-f0-9]{32}\z') 'Installed 0.3.1 client verified and staged the signed test preview'
+    Invoke-UpdateWorker -Action install -Expected 0 -AlreadyOpen -StagingId $stagingId
+    Assert-Opened
+    Assert-InstalledVersion $previewVersion
+    Check (Test-UpdateUserStateFixture $state) 'Settings, history, queue and episode progress survived the test preview installation'
     Invoke-UpdateWorker -Action rollback -Expected 0 -AlreadyOpen
     Assert-Opened
-    Check ((Get-TreeManifest $app) -ceq $old) 'Worker rollback restored every previous app file'
+    Assert-InstalledVersion $installedVersion
+    Check ((Get-TreeManifest $app) -ceq $old) 'Worker rollback restored every 0.3.1 app file'
     Close-TestLauncher
 
     $brokenParent = Join-Path $root 'broken'
-    Expand-Archive -LiteralPath $CurrentZip -DestinationPath $brokenParent
-    $brokenPackage = Join-Path $brokenParent 'Ultimate-AI-Player-0.3.0'
+    Expand-Archive -LiteralPath $good -DestinationPath $brokenParent
+    $brokenPackage = Join-Path $brokenParent "Ultimate-AI-Player-$previewVersion"
     $brokenApp = Join-Path $brokenPackage 'app'
     Copy-Item -LiteralPath (Join-Path $brokenApp 'UltimateAIPlayer.BrowserHost.exe') -Destination (Join-Path $brokenApp 'UltimateAIPlayer.exe') -Force
     [IO.File]::WriteAllText((Join-Path $brokenPackage 'package-manifest.json'), (Get-TreeManifest $brokenApp))
     $broken = Join-Path $brokenParent $name
     [IO.Compression.ZipFile]::CreateFromDirectory($brokenPackage, $broken, [IO.Compression.CompressionLevel]::Fastest, $true)
-    & (Join-Path $repo 'launcher/Installer/Sign-Release.ps1') -Archive $broken -Version $version -Revision $revision
+    Sign-TestPackage $broken $testKey
     Invoke-UpdateWorker -Action install -Archive $broken -Expected 1
     Assert-Opened
     Check ((Get-TreeManifest $app) -ceq $old) 'Failed launch automatically restored the former package'
-    Check ([IO.File]::ReadAllText($testState) -ceq 'Local state survives update and rollback.') 'User data survived all worker operations'
+    Check (Test-UpdateUserStateFixture $state) 'Settings, history, queue and episode progress survived all worker operations'
+    Check (!($registryPaths | Where-Object { Test-Path -LiteralPath $_ })) 'Preview, rollback and recovery did not register a browser host'
 } finally {
     Close-TestLauncher
-    $privateKey.Dispose()
+    $wrongKey.Dispose()
+    $testKey.Dispose()
     $env:UAI_RELEASE_SIGNING_KEY = $oldPrivate
     $env:UAI_RELEASE_PUBLIC_KEY = $oldPublic
-    Remove-Item -LiteralPath $testState -Force -ErrorAction SilentlyContinue
+    Remove-UpdateUserStateFixture $state
     if ($null -ne $previousStatus) { [IO.File]::WriteAllBytes($statusFile, $previousStatus) }
     else { Remove-Item -LiteralPath $statusFile -Force -ErrorAction SilentlyContinue }
     foreach ($directory in $staged) { Remove-Item -LiteralPath $directory -Recurse -Force -ErrorAction SilentlyContinue }

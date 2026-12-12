@@ -4,7 +4,7 @@ param(
     [string]$OutputDir = (Join-Path $PSScriptRoot 'launcher/artifacts'),
     [string]$DotnetPath = 'dotnet',
     [ValidatePattern('^(?:0|[1-9][0-9]{0,3})\.(?:0|[1-9][0-9]{0,3})\.(?:0|[1-9][0-9]{0,3})(?:-test\.[1-9][0-9]{0,5})?$')]
-    [string]$Version = '0.3.0',
+    [string]$Version = '0.3.1',
     [string]$ReleasePublicKey = $env:UAI_RELEASE_PUBLIC_KEY
 )
 $ErrorActionPreference = 'Stop'
@@ -19,8 +19,21 @@ $zip = Join-Path $OutputDir "$packageName-win-x64.zip"
 try {
     $null = [IO.Directory]::CreateDirectory($app)
     $project = Join-Path $PSScriptRoot 'launcher/Windows/UltimateAiPlayer.Windows.csproj'
-    if ($ReleasePublicKey -and $ReleasePublicKey -cnotmatch '^[a-zA-Z0-9+/]{80,150}={0,2}$') {
-        throw 'Открытый ключ релиза должен быть закодирован в Base64.'
+    if ($ReleasePublicKey) {
+        if ($ReleasePublicKey -cnotmatch '^[a-zA-Z0-9+/]{80,150}={0,2}$') {
+            throw 'Открытый ключ релиза должен быть закодирован в Base64.'
+        }
+        $key = [Security.Cryptography.ECDsa]::Create()
+        try {
+            $spki = [Convert]::FromBase64String($ReleasePublicKey)
+            $bytesRead = 0
+            $key.ImportSubjectPublicKeyInfo($spki, [ref]$bytesRead)
+            if ($bytesRead -ne $spki.Length -or $key.ExportParameters($false).Curve.Oid.Value -cne '1.2.840.10045.3.1.7') {
+                throw 'Для подписи релизов нужен открытый ключ NIST P-256 в формате SPKI.'
+            }
+        } finally {
+            $key.Dispose()
+        }
     }
     $common = @('-c', 'Release', '-r', 'win-x64', '--self-contained', 'true',
         '-p:DebugType=None', '-p:DebugSymbols=false', '-p:ContinuousIntegrationBuild=true',

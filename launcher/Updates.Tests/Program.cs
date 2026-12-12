@@ -5,6 +5,7 @@ using UltimateAiPlayer.Updates;
 
 using var keys = ECDsa.Create(ECCurve.NamedCurves.nistP256);
 using var other = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+using var wrongCurve = ECDsa.Create(ECCurve.NamedCurves.nistP384);
 var publicKey = Convert.ToBase64String(keys.ExportSubjectPublicKeyInfo());
 var otherKey = Convert.ToBase64String(other.ExportSubjectPublicKeyInfo());
 var test = Directory.CreateTempSubdirectory("ultimate-ai-update-tests-");
@@ -16,6 +17,15 @@ try
         "P-256 signature and archive hash verified");
     Throws(() => ReleaseProof.Verify(proof, ""), "updater without key fails closed");
     Throws(() => ReleaseProof.Verify(proof, otherKey), "foreign signature rejected");
+    Check(!ReleaseProof.IsTrustedKey(Convert.ToBase64String(wrongCurve.ExportSubjectPublicKeyInfo())),
+        "only the configured P-256 curve is accepted");
+    if (TryOther256BitCurve() is { } nonNist)
+    {
+        using (nonNist)
+            Check(nonNist.KeySize == 256 &&
+                  !ReleaseProof.IsTrustedKey(Convert.ToBase64String(nonNist.ExportSubjectPublicKeyInfo())),
+                "a different named 256-bit curve cannot serve as a release key");
+    }
     Throws(() => ReleaseProof.Verify(proof.Replace("0.3.1", "0.3.2"), publicKey), "tampered release fields rejected");
     var signed = ReleaseProof.Verify(proof, publicKey);
     var wrongArchitecture = signed with { Architecture = "win-arm64" };
@@ -63,6 +73,10 @@ try
         "official CDN allowed");
     Check(!UpdateService.IsTrustedEndpoint(new Uri("https://release-assets.githubusercontent.com/blob"), true),
         "public API uses its fixed endpoint");
+    Check(UpdateService.IsTrustedEndpoint(new Uri("https://api.github.com/repos/kirill-semin-ai/ultimate-ai-player/releases"), true) &&
+          UpdateService.IsTrustedEndpoint(new Uri("https://github.com/kirill-semin-ai/ultimate-ai-player/releases/download/v0.3.1/app.zip"), false),
+        "the release API and archive paths are pinned to the new repository");
+    Check(ReleaseFormat.Current == "0.3.1", "the imported build reports version 0.3.1");
     using var document = JsonDocument.Parse(JsonSerializer.Serialize(new[]
     {
         Release("0.4.0", false, true, true), Release("0.3.3", false, false, false),
@@ -92,6 +106,12 @@ try
     Console.WriteLine($"{count} update security checks passed.");
 }
 finally { test.Delete(recursive: true); }
+
+static ECDsa? TryOther256BitCurve()
+{
+    try { return ECDsa.Create(ECCurve.CreateFromValue("1.3.132.0.10")); }
+    catch (Exception error) when (error is CryptographicException or PlatformNotSupportedException) { return null; }
+}
 
 string CreateZip(string folder, string entry, int attributes = 0)
 {

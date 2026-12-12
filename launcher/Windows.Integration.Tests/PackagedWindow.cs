@@ -17,6 +17,8 @@ namespace UltimateAiPlayer.Playback.Tests;
 
 internal static class PackagedWindow
 {
+    private const string ExpectedVersion = "0.3.1";
+
     public static void VerifyExecutable(string executable)
     {
         var host = Path.Combine(Path.GetDirectoryName(executable)!, "UltimateAIPlayer.BrowserHost.exe");
@@ -122,8 +124,8 @@ internal static class PackagedWindow
     public static void Verify(string launcherAssembly, string evidence, string playerRoot, string fixture)
     {
         var launcher = Assembly.LoadFrom(launcherAssembly);
-        Check(launcher.GetName().Version is { Major: 0, Minor: 3, Build: 0 },
-            "The visual test must use the installed 0.3.0 assembly.");
+        Check(launcher.GetName().Version?.ToString(3) == ExpectedVersion,
+            $"The visual test must use the installed {ExpectedVersion} assembly.");
         var appType = launcher.GetType("UltimateAiPlayer.Windows.App", throwOnError: true)!;
         var app = (Application)Activator.CreateInstance(appType)!;
         appType.GetMethod("InitializeComponent")!.Invoke(app, null);
@@ -219,7 +221,7 @@ internal static class PackagedWindow
 
             navigation.SelectedItem = Find<TabItem>(window, "UpdatesTab");
             Refresh(window);
-            Check(Find<TextBlock>(window, "UpdateVersions").Text.Contains("0.3.0", StringComparison.Ordinal) &&
+            Check(Find<TextBlock>(window, "UpdateVersions").Text.Contains(ExpectedVersion, StringComparison.Ordinal) &&
                 !Find<Button>(window, "InstallUpdateButton").IsEnabled, "Packaged update tab does not show current, action-gated state.");
             Capture(window, Path.Combine(evidence, "wpf-updates.png"), VisualTreeHelper.GetDpi(window).PixelsPerInchX);
         }

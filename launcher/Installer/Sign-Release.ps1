@@ -13,8 +13,9 @@ if ([IO.Path]::GetFileName($Archive) -cne $archiveName) { throw 'Неверно�
 if (!$env:UAI_RELEASE_SIGNING_KEY -or !$env:UAI_RELEASE_PUBLIC_KEY) { throw 'Настройте оба ключа подписи релиза.' }
 $key = [Security.Cryptography.ECDsa]::Create()
 try {
-    $key.ImportFromPem($env:UAI_RELEASE_SIGNING_KEY)
-    if ($key.KeySize -ne 256 -or
+    try { $key.ImportFromPem($env:UAI_RELEASE_SIGNING_KEY) }
+    catch { throw 'Секрет подписи должен содержать закрытый ключ в формате PEM.' }
+    if ($key.ExportParameters($false).Curve.Oid.Value -cne '1.2.840.10045.3.1.7' -or
         [Convert]::ToBase64String($key.ExportSubjectPublicKeyInfo()) -cne $env:UAI_RELEASE_PUBLIC_KEY) {
         throw 'Ключ подписи должен соответствовать закреплённому открытому ключу P-256.'
     }

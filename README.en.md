@@ -1,14 +1,14 @@
-# Ultimate AI Player 0.3.0
+# Ultimate AI Player 0.3.1
 
 [Русский](README.md)
 
 A Windows 11 x64 launcher for an existing mpv-AnimeJaNai 3.13.0 installation. Open a file or paste a URL, choose Automatic, Cinema AI, Anime AI or Original, and select **Смотреть** (Watch). Automatic analyzes the decoded video and enables CinemaBalanced for eligible SDR sources. Choose Anime AI yourself when you want the configured anime profile. Original preserves the established playback path for native 4K and HDR.
 
-## Install or upgrade from 0.2.1
+## Install or upgrade manually from 0.3.0
 
 Use the x64 ZIP and SHA-256 published together on the repository’s [Releases page](https://github.com/kirill-semin-ai/ultimate-ai-player/releases). Authorized testers can obtain the candidate from the private [Windows build](https://github.com/kirill-semin-ai/ultimate-ai-player/actions). The application and installer run as the current user. PowerShell 7.4+ is required for setup, updates and rollback, and the ZIP includes the .NET runtime.
 
-Close the application. Compare the ZIP’s SHA-256 with the entry for its filename in `SHA256SUMS.txt`. Extract it and run `Install-Launcher.ps1` in PowerShell 7.4+ to preview the operation, then `Install-Launcher.ps1 -Apply` to install. Administrator privileges are unnecessary for the default location. To register the optional browser host, use `-Apply -RegisterBrowser`. For the full command sequence, see the [Russian installation instructions](README.md#обновление-с-021-и-чистая-установка).
+Version 0.3.0 points to the previous update repository, so this migration uses the installer once. Close the application. Compare the ZIP’s SHA-256 with the entry for its filename in `SHA256SUMS.txt`. Extract it and run `Install-Launcher.ps1` in PowerShell 7.4+ to preview the operation, then `Install-Launcher.ps1 -Apply` to install. Use the same installation folder as before. The existing shortcut and local settings, history, queues and playback positions are retained. Administrator privileges are unnecessary for the default location. Standard setup works without extensions and leaves Native Messaging registration untouched. To register the optional browser host, use `-Apply -RegisterBrowser`. For the full command sequence, see the [Russian installation instructions](README.md#ручное-обновление-с-030-и-чистая-установка).
 
 Set the location of your existing mpv-AnimeJaNai in **Настройки** (Settings). For internet pages, configure yt-dlp through settings. YouTube also requires its applicable JavaScript runtime and EJS components as described in [yt-dlp documentation](https://github.com/yt-dlp/yt-dlp/wiki/EJS). The package includes neither mpv nor models, CUDA, FFmpeg, yt-dlp or third-party media. RTX 5090 is the reference target. See [compatibility](COMPATIBILITY.md) for verified scenarios and manual GPU/display checks.
 
@@ -17,6 +17,6 @@ Set the location of your existing mpv-AnimeJaNai in **Настройки** (Sett
 - **Очередь и эпизоды** (Queue and episodes) accepts a supported playlist URL or a manually ordered list of files and links. Open a particular episode, resume the latest unfinished one, or configure automatic advancement and skipping. Each episode is resolved when it is played. For a site without playlist metadata, assemble a queue manually or open the original page in your browser.
 - **Продолжить просмотр** (Continue watching) shows recent items and saved progress. History can be disabled or entries deleted. Local playback, settings, queue and progress stay on this device. Expiring URLs and credentials are excluded from persistent history and exports.
 - While mpv is playing, use the track controls to select available audio or subtitles. Saved preferences apply when a matching track exists. Temporary network interruptions can trigger bounded recovery from the last position. Live playback resumes at the live edge when earlier playback cannot be restored.
-- **Обновления** (Updates) checks GitHub Releases in the background and asks before installing. Prepared updates can also be read from a local ZIP with its matching `<archive>.release.json`. The launcher is restarted following installation. For rollback, use **Вернуть предыдущую версию** or run `Rollback-Launcher.ps1 -Apply` while the application is closed. Local user state is stored separately in `%LOCALAPPDATA%\UltimateAIPlayer`.
+- **Обновления** (Updates) checks GitHub Releases in the new repository when available and asks before installing. Install a build with the owner’s pinned key to use signed updates. Prepared updates can also be read from a local ZIP with its matching `<archive>.release.json`. The launcher is restarted following installation. For rollback, use **Вернуть предыдущую версию** or run `Rollback-Launcher.ps1 -Apply` while the application is closed. Local user state is stored separately in `%LOCALAPPDATA%\UltimateAIPlayer`.
 
 The browser extension is optional. Consult [browser setup](docs/BROWSER.md) for Chrome/Brave and Firefox, including signing and temporary testing. Read the [release process](docs/RELEASING.md), [third-party notices](THIRD_PARTY_NOTICES.md), and [security policy](SECURITY.md).

@@ -1,0 +1,140 @@
+name: Windows x64 launcher
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'launcher/**'
+      - 'browser/**'
+      - 'docs/**'
+      - 'tests/**'
+      - '.gitattributes'
+      - '.github/workflows/launcher-windows.yml'
+      - '*Launcher.ps1'
+      - '*.md'
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-2025
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9
+        with:
+          dotnet-version: 10.0.405
+      - name: Test baseline profiles and launcher installation
+        shell: pwsh
+        run: |
+          foreach ($test in Get-ChildItem tests/Test-*.ps1 | Where-Object Name -notin 'Test-LauncherUpgrade.ps1','Test-UpdateWorker.ps1') { & $test.FullName }
+      - name: Test playback policy, network fixtures and UI state
+        shell: pwsh
+        run: |
+          dotnet run --project launcher/Core.Tests -c Release
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          dotnet run --project launcher/Network.Tests -c Release
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          dotnet run --project launcher/Updates.Tests -c Release
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          dotnet run --project launcher/Ui.Tests -c Release
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Build Windows x64 package
+        id: package
+        shell: pwsh
+        env:
+          UAI_RELEASE_PUBLIC_KEY: ${{ vars.UAI_RELEASE_PUBLIC_KEY }}
+        run: |
+          ./Build-Launcher.ps1
+          Get-Content -LiteralPath launcher/artifacts/SHA256SUMS.txt
+      - name: Run package content audit
+        if: ${{ !cancelled() && steps.package.outcome == 'success' }}
+        env:
+          ARCHIVE: launcher/artifacts/Ultimate-AI-Player-0.3.1-win-x64.zip
+        run: python tests/review_release_archive.py
+      - name: Install and verify the packaged app, visuals and real Windows playback
+        if: ${{ !cancelled() && steps.package.outcome == 'success' }}
+        shell: pwsh
+        run: |
+          $folder = Join-Path $env:RUNNER_TEMP 'ultimate-ai-player-smoke'
+          $target = Join-Path $folder 'установка'
+          Expand-Archive launcher/artifacts/Ultimate-AI-Player-0.3.1-win-x64.zip -DestinationPath $folder
+          $package = Join-Path $folder 'Ultimate-AI-Player-0.3.1'
+          $app = Join-Path $target 'app'
+          . ./tests/fixtures/UpdateUserState.ps1
+          $keys = Get-BrowserHostRegistryPaths
+          if ($keys | Where-Object { Test-Path -LiteralPath $_ }) { throw 'The test runner already has a browser host registration.' }
+          $stateFolder = Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) 'UltimateAIPlayer'
+          $stateFiles = @('state.json', 'convenience.json') | ForEach-Object { Join-Path $stateFolder $_ }
+          if ($stateFiles | Where-Object { Test-Path -LiteralPath $_ }) { throw 'Expected a disposable Windows profile with no launcher state.' }
+          & (Join-Path $package 'Install-Launcher.ps1') -InstallRoot $target -Apply
+          try {
+            if ($keys | Where-Object { Test-Path -LiteralPath $_ }) { throw 'Standard installation registered a browser host.' }
+            ./launcher/Windows.Integration.Tests/Run-LauncherIntegration.ps1 -InstalledApp $app -WorkDirectory (Join-Path $folder 'integration')
+            if ($keys | Where-Object { Test-Path -LiteralPath $_ }) { throw 'Playback created a browser host registration.' }
+            'PASS actual playback with no installed browser extension or Native Messaging host registration.'
+
+            & (Join-Path $package 'Install-Launcher.ps1') -InstallRoot $target -Apply -RegisterBrowser
+            foreach ($key in $keys) {
+              $manifest = Get-Item -LiteralPath $key
+              $entry = Get-Content -LiteralPath ($manifest.GetValue('')) -Raw | ConvertFrom-Json
+              if ($entry.type -cne 'stdio' -or $entry.path -cne (Join-Path $app 'UltimateAIPlayer.BrowserHost.exe')) {
+                throw 'Native Messaging host registration does not point to the installed executable.'
+              }
+              if ($key.Contains('Mozilla')) {
+                if ($entry.allowed_extensions.Count -ne 1 -or $entry.allowed_extensions[0] -cne 'ultimate-ai-player@kirill-semin-ai') {
+                  throw 'Firefox host allows an unexpected extension ID.'
+                }
+              } elseif ($entry.allowed_origins.Count -ne 1 -or $entry.allowed_origins[0] -cne 'chrome-extension://lgbmppdhcminikdagbdlamffkoednpek/') {
+                throw 'Chromium host allows an unexpected extension ID.'
+              }
+            }
+            'PASS registration scoped to the current user and expected Chromium/Firefox extension IDs.'
+          } finally {
+            try {
+              & (Join-Path $package 'Rollback-Launcher.ps1') -InstallRoot $target -Apply
+            } finally {
+              Remove-Item -LiteralPath $stateFiles -Force -ErrorAction SilentlyContinue
+            }
+            if ($keys | Where-Object { Test-Path -LiteralPath $_ }) { throw 'Native Messaging registration remained after rollback.' }
+            'PASS rollback removed the host registration.'
+          }
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: Ultimate-AI-Player-0.3.1-WPF-evidence
+          path: ${{ runner.temp }}/ultimate-ai-player-smoke/integration/evidence/
+          if-no-files-found: warn
+      - name: Verify the 0.3.0 baseline upgrade, rollback and Mark of the Web
+        if: ${{ !cancelled() && steps.package.outcome == 'success' }}
+        shell: pwsh
+        run: |
+          $previousSource = Join-Path $env:RUNNER_TEMP 'ultimate-ai-player-0.3.0-source'
+          $previousOutput = Join-Path $env:RUNNER_TEMP 'ultimate-ai-player-0.3.0-artifacts'
+          $baseline = @(git rev-list --max-parents=0 HEAD)
+          if ($LASTEXITCODE -ne 0 -or $baseline.Count -ne 1) { throw 'Expected one clean 0.3.0 source snapshot.' }
+          git worktree add --detach $previousSource $baseline[0]
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          try {
+            & (Join-Path $previousSource 'Build-Launcher.ps1') -OutputDir $previousOutput -ReleasePublicKey ''
+            ./tests/Test-LauncherUpgrade.ps1 -PreviousZip (Join-Path $previousOutput 'Ultimate-AI-Player-0.3.0-win-x64.zip') `
+              -CurrentZip launcher/artifacts/Ultimate-AI-Player-0.3.1-win-x64.zip
+          } finally {
+            git worktree remove $previousSource
+          }
+      - name: Verify signed preview upgrade, restart, and recovery with isolated test key
+        if: ${{ !cancelled() && steps.package.outcome == 'success' }}
+        shell: pwsh
+        run: ./tests/Test-UpdateWorker.ps1
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: Ultimate-AI-Player-0.3.1-win-x64
+          path: launcher/artifacts/
+          if-no-files-found: error

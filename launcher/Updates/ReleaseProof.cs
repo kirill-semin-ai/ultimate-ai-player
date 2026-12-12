@@ -8,6 +8,7 @@ namespace UltimateAiPlayer.Updates;
 internal sealed partial record ReleaseProof(string Schema, string Repository, string Version,
     string Architecture, string Archive, string Sha256, string Revision, string Signature)
 {
+    private const string NistP256 = "1.2.840.10045.3.1.7";
     internal static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web);
     internal byte[] SignedBytes() => Encoding.UTF8.GetBytes(string.Join('\n',
         Schema, Repository, Version, Architecture, Archive, Sha256, Revision) + "\n");
@@ -17,7 +18,7 @@ internal sealed partial record ReleaseProof(string Schema, string Repository, st
         try
         {
             using var verifier = ReadKey(key);
-            return verifier.KeySize == 256;
+            return true;
         }
         catch (Exception error) when (error is FormatException or CryptographicException) { return false; }
     }
@@ -56,7 +57,7 @@ internal sealed partial record ReleaseProof(string Schema, string Repository, st
         try
         {
             verifier.ImportSubjectPublicKeyInfo(data, out var read);
-            if (read != data.Length)
+            if (read != data.Length || verifier.ExportParameters(false).Curve.Oid.Value != NistP256)
                 throw new CryptographicException();
             return verifier;
         }
