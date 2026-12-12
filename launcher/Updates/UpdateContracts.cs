@@ -8,7 +8,11 @@ public sealed record AvailableUpdate(string Version, string Notes)
     internal string? Tag { get; init; }
 }
 
-public sealed record UpdateCatalog(AvailableUpdate? LatestStable, AvailableUpdate? LatestTest);
+public sealed record UpdateCatalog(AvailableUpdate? LatestStable, AvailableUpdate? LatestTest)
+{
+    public string? StableStatus { get; init; }
+    public string? TestStatus { get; init; }
+}
 
 public sealed record UpdateProgress(long Received, long Total);
 
@@ -56,7 +60,7 @@ internal static partial class ReleaseFormat
             proposed == current && Preview(candidate) > Preview(installed));
     }
 
-    private static int Preview(string value)
+    internal static int Preview(string value)
     {
         var match = TagPattern().Match(value);
         return match.Groups[2].Success

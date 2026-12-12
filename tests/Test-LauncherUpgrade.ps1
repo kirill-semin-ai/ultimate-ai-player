@@ -2,7 +2,8 @@
 [CmdletBinding()]
 param(
     [Parameter(Mandatory)][string]$PreviousZip,
-    [Parameter(Mandatory)][string]$CurrentZip
+    [Parameter(Mandatory)][string]$CurrentZip,
+    [string]$CurrentVersion = '0.3.1'
 )
 
 $ErrorActionPreference = 'Stop'
@@ -52,7 +53,7 @@ function Assert-LaunchFromShortcut([string]$Shortcut, [string]$Executable) {
 
 try {
     $previous = Join-Path $root 'old/Ultimate-AI-Player-0.3.0'
-    $current = Join-Path $root 'new/Ultimate-AI-Player-0.3.1'
+    $current = Join-Path $root "new/Ultimate-AI-Player-$CurrentVersion"
     Expand-Archive -LiteralPath $PreviousZip -DestinationPath (Split-Path $previous)
     Expand-Archive -LiteralPath $CurrentZip -DestinationPath (Split-Path $current)
     $oldManifest = [IO.File]::ReadAllText((Join-Path $previous 'package-manifest.json'))
@@ -115,11 +116,11 @@ try {
     & (Join-Path $current 'Install-Launcher.ps1') -InstallRoot $install
     Assert-Check ((Get-TreeManifest $active) -ceq $oldManifest) 'Dry Run left 0.3.0 intact'
     & (Join-Path $current 'Install-Launcher.ps1') -InstallRoot $install -Apply
-    Assert-Check ((Get-TreeManifest $active) -ceq $newManifest) 'Updated from 0.3.0 to the full 0.3.1 payload'
+    Assert-Check ((Get-TreeManifest $active) -ceq $newManifest) "Updated from 0.3.0 to the full $CurrentVersion payload"
     if ($IsWindows) {
         Assert-NoHostRegistration
         $newVersion = [Diagnostics.FileVersionInfo]::GetVersionInfo((Join-Path $active 'UltimateAIPlayer.dll')).ProductVersion
-        Assert-Check ($newVersion.Split('+', 2)[0] -ceq '0.3.1') 'Installed application identifies as 0.3.1'
+        Assert-Check ($newVersion.Split('+', 2)[0] -ceq $CurrentVersion) "Installed application identifies as $CurrentVersion"
         Assert-Check (((Get-FileHash -LiteralPath $shortcutPath).Hash -ceq $shortcutHash) -and
             (Test-Path -LiteralPath ($shell.CreateShortcut($shortcutPath).TargetPath))) 'Existing Windows shortcut stays valid'
         Assert-LaunchFromShortcut $shortcutPath (Join-Path $active 'UltimateAIPlayer.exe')

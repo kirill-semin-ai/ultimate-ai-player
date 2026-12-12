@@ -24,6 +24,8 @@ jobs:
   build:
     runs-on: windows-2025
     timeout-minutes: 30
+    env:
+      UAI_CI_VERSION: 0.3.2-test.1
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
@@ -53,13 +55,13 @@ jobs:
         env:
           UAI_RELEASE_PUBLIC_KEY: ${{ vars.UAI_RELEASE_PUBLIC_KEY }}
         run: |
-          ./Build-Launcher.ps1
+          ./Build-Launcher.ps1 -Version $env:UAI_CI_VERSION
           Get-Content -LiteralPath launcher/artifacts/SHA256SUMS.txt
       - name: Run package content audit
         if: ${{ !cancelled() && steps.package.outcome == 'success' }}
         shell: pwsh
         env:
-          ARCHIVE: launcher/artifacts/Ultimate-AI-Player-0.3.1-win-x64.zip
+          ARCHIVE: launcher/artifacts/Ultimate-AI-Player-${{ env.UAI_CI_VERSION }}-win-x64.zip
           UAI_RELEASE_PUBLIC_KEY: ${{ vars.UAI_RELEASE_PUBLIC_KEY }}
         run: |
           python tests/review_release_archive.py
@@ -72,8 +74,8 @@ jobs:
         run: |
           $folder = Join-Path $env:RUNNER_TEMP 'ultimate-ai-player-smoke'
           $target = Join-Path $folder 'установка'
-          Expand-Archive launcher/artifacts/Ultimate-AI-Player-0.3.1-win-x64.zip -DestinationPath $folder
-          $package = Join-Path $folder 'Ultimate-AI-Player-0.3.1'
+          Expand-Archive "launcher/artifacts/Ultimate-AI-Player-$env:UAI_CI_VERSION-win-x64.zip" -DestinationPath $folder
+          $package = Join-Path $folder "Ultimate-AI-Player-$env:UAI_CI_VERSION"
           $app = Join-Path $target 'app'
           . ./tests/fixtures/UpdateUserState.ps1
           $keys = Get-BrowserHostRegistryPaths
@@ -116,7 +118,7 @@ jobs:
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         if: always()
         with:
-          name: Ultimate-AI-Player-0.3.1-WPF-evidence
+          name: Ultimate-AI-Player-${{ env.UAI_CI_VERSION }}-WPF-evidence
           path: ${{ runner.temp }}/ultimate-ai-player-smoke/integration/evidence/
           if-no-files-found: warn
       - name: Verify the 0.3.0 baseline upgrade, rollback and Mark of the Web
@@ -132,7 +134,7 @@ jobs:
           try {
             & (Join-Path $previousSource 'Build-Launcher.ps1') -OutputDir $previousOutput -ReleasePublicKey ''
             ./tests/Test-LauncherUpgrade.ps1 -PreviousZip (Join-Path $previousOutput 'Ultimate-AI-Player-0.3.0-win-x64.zip') `
-              -CurrentZip launcher/artifacts/Ultimate-AI-Player-0.3.1-win-x64.zip
+              -CurrentZip "launcher/artifacts/Ultimate-AI-Player-$env:UAI_CI_VERSION-win-x64.zip" -CurrentVersion $env:UAI_CI_VERSION
           } finally {
             git worktree remove $previousSource
           }
@@ -142,6 +144,6 @@ jobs:
         run: ./tests/Test-UpdateWorker.ps1
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: Ultimate-AI-Player-0.3.1-win-x64
+          name: Ultimate-AI-Player-${{ env.UAI_CI_VERSION }}-win-x64
           path: launcher/artifacts/
           if-no-files-found: error

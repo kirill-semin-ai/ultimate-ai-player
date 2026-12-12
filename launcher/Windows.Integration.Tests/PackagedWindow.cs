@@ -17,7 +17,7 @@ namespace UltimateAiPlayer.Playback.Tests;
 
 internal static class PackagedWindow
 {
-    private const string ExpectedVersion = "0.3.1";
+    private static readonly string ExpectedVersion = Environment.GetEnvironmentVariable("UAI_CI_VERSION") ?? "0.3.1";
 
     public static void VerifyExecutable(string executable)
     {
@@ -124,7 +124,8 @@ internal static class PackagedWindow
     public static void Verify(string launcherAssembly, string evidence, string playerRoot, string fixture)
     {
         var launcher = Assembly.LoadFrom(launcherAssembly);
-        Check(launcher.GetName().Version?.ToString(3) == ExpectedVersion,
+        Check(launcher.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion.Split('+', 2)[0] ==
+              ExpectedVersion,
             $"The visual test must use the installed {ExpectedVersion} assembly.");
         var appType = launcher.GetType("UltimateAiPlayer.Windows.App", throwOnError: true)!;
         var app = (Application)Activator.CreateInstance(appType)!;

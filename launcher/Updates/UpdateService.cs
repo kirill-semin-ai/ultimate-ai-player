@@ -1,20 +1,20 @@
 using System.Diagnostics;
-using System.Net;
-using System.Text;
 using System.Text.Json;
 
 namespace UltimateAiPlayer.Updates;
 
 public sealed class UpdateService
 {
-    private const string Api = "https://api.github.com/repos/" + ReleaseFormat.Repository + "/releases?per_page=30";
-    private const string Download = "https://github.com/" + ReleaseFormat.Repository + "/releases/download/";
+    internal const string Releases = "https://github.com/" + ReleaseFormat.Repository + "/releases";
+    internal const string Download = Releases + "/download/";
     private static readonly HttpClient Client = new(new SocketsHttpHandler
     {
         AllowAutoRedirect = false,
         UseCookies = false,
         ConnectTimeout = TimeSpan.FromSeconds(12)
     }) { Timeout = Timeout.InfiniteTimeSpan };
+    private static readonly ReleaseDiscovery Discovery = new(Client, TimeProvider.System,
+        Path.Combine(WorkPaths.Root, "release-catalog.json"));
 
     public string CurrentVersion => ReleaseFormat.Current;
     public bool CanVerify => ReleaseProof.IsTrustedKey(ReleaseFormat.PublicKey);
@@ -58,33 +58,7 @@ public sealed class UpdateService
 
     public bool IsNewer(AvailableUpdate release) => ReleaseFormat.IsNewer(release.Version, ReleaseFormat.Current);
 
-    public async Task<UpdateCatalog> CheckAsync(CancellationToken ct)
-    {
-        using var time = CancellationTokenSource.CreateLinkedTokenSource(ct);
-        time.CancelAfter(TimeSpan.FromSeconds(15));
-        try
-        {
-            using var response = await GetAsync(new Uri(Api), isApi: true, time.Token);
-            if (response.StatusCode == HttpStatusCode.NotFound)
-                throw new UpdateException("Публичный канал GitHub Releases пока недоступен.");
-            if (!response.IsSuccessStatusCode)
-                throw new UpdateException("GitHub сейчас не предоставил список релизов.");
-            using var stream = await response.Content.ReadAsStreamAsync(time.Token);
-            using var buffer = new MemoryStream();
-            await VerifiedPackage.CopyBoundedAsync(stream, buffer, 2 * 1024 * 1024, null, time.Token);
-            using var document = JsonDocument.Parse(buffer.ToArray());
-            return new UpdateCatalog(SelectRelease(document.RootElement, null, testChannel: false),
-                SelectRelease(document.RootElement, null, testChannel: true));
-        }
-        catch (OperationCanceledException) when (!ct.IsCancellationRequested)
-        {
-            throw new UpdateException("GitHub не ответил вовремя.");
-        }
-        catch (Exception error) when (error is HttpRequestException or IOException or JsonException)
-        {
-            throw new UpdateException("Не удалось проверить обновления через GitHub. Проверьте подключение.");
-        }
-    }
+    public Task<UpdateCatalog> CheckAsync(CancellationToken ct) => Discovery.CheckAsync(ct);
 
     internal static AvailableUpdate? SelectRelease(JsonElement releases, string? current, bool testChannel)
     {
@@ -235,7 +209,7 @@ public sealed class UpdateService
     private static async Task FetchFileAsync(Uri uri, string path, long maximum, IProgress<UpdateProgress>? progress,
         CancellationToken ct)
     {
-        using var response = await GetAsync(uri, isApi: false, ct);
+        using var response = await Discovery.GetAssetAsync(uri, ct);
         if (!response.IsSuccessStatusCode || response.Content.Headers.ContentLength > maximum)
             throw new UpdateException("GitHub не предоставил ожидаемый файл релиза.");
         var total = response.Content.Headers.ContentLength ?? 0;
@@ -246,33 +220,45 @@ public sealed class UpdateService
             size => progress?.Report(new UpdateProgress(size, total)), ct);
     }
 
-    private static async Task<HttpResponseMessage> GetAsync(Uri uri, bool isApi, CancellationToken ct)
+    internal static async Task<HttpResponseMessage> SendAssetAsync(HttpClient client, Uri uri, HttpMethod method,
+        CancellationToken ct)
     {
         for (var redirects = 0; redirects <= 4; redirects++)
         {
-            if (!IsTrustedEndpoint(uri, isApi))
+            if (!IsTrustedEndpoint(uri, isApi: false))
                 throw new UpdateException("Сервер обновлений перенаправил запрос на недоверенный адрес.");
-            using var request = new HttpRequestMessage(HttpMethod.Get, uri);
-            request.Headers.UserAgent.ParseAdd("UltimateAIPlayer/" + ReleaseFormat.Current);
-            if (isApi)
-                request.Headers.Accept.ParseAdd("application/vnd.github+json");
-            var response = await Client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, ct);
-            if ((int)response.StatusCode is not (301 or 302 or 303 or 307 or 308))
+            var response = await SendAsync(client, uri, method, null, ct);
+            if (!IsRedirect(response))
                 return response;
             using (response)
             {
-                var location = response.Headers.Location ??
+                if (response.Headers.Location is not { } location || !Uri.TryCreate(uri, location, out var next))
                     throw new UpdateException("GitHub вернул неполное перенаправление.");
-                uri = new Uri(uri, location);
+                uri = next;
             }
         }
         throw new UpdateException("GitHub вернул слишком много перенаправлений.");
     }
 
+    internal static bool IsRedirect(HttpResponseMessage response) =>
+        (int)response.StatusCode is 301 or 302 or 303 or 307 or 308;
+
+    internal static async Task<HttpResponseMessage> SendAsync(HttpClient client, Uri uri,
+        HttpMethod method, string? accept, CancellationToken ct)
+    {
+        using var request = new HttpRequestMessage(method, uri);
+        request.Headers.UserAgent.ParseAdd("UltimateAIPlayer/" + ReleaseFormat.Current);
+        if (accept is not null)
+            request.Headers.Accept.ParseAdd(accept);
+        return await client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, ct);
+    }
+
+    internal static bool IsTrustedHttps(Uri uri) => uri.IsAbsoluteUri &&
+        uri.Scheme == Uri.UriSchemeHttps && uri.IsDefaultPort && uri.UserInfo.Length == 0 && uri.Fragment.Length == 0;
+
     internal static bool IsTrustedEndpoint(Uri uri, bool isApi)
     {
-        if (!uri.IsAbsoluteUri || uri.Scheme != Uri.UriSchemeHttps || !uri.IsDefaultPort ||
-            uri.UserInfo.Length > 0 || uri.Fragment.Length > 0)
+        if (!IsTrustedHttps(uri))
             return false;
         var host = uri.IdnHost;
         return isApi

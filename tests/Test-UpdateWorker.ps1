@@ -121,7 +121,16 @@ try {
 
     $output = Join-Path $root 'fixture-packages'
     $build = Join-Path $repo 'Build-Launcher.ps1'
-    & $build -OutputDir $output -Version $installedVersion -ReleasePublicKey $publicKey -DotnetPath $DotnetPath
+    $baselineSource = Join-Path $root 'baseline-source'
+    # Use the published 0.3.1 source, rebuilding it only to substitute the isolated test pin.
+    git -C $repo worktree add --detach $baselineSource 82a4722d6ce7535b318f448622c281d9884ce949
+    if ($LASTEXITCODE -ne 0) { throw 'The published 0.3.1 checkout could not be prepared.' }
+    try {
+        & (Join-Path $baselineSource 'Build-Launcher.ps1') -OutputDir $output -Version $installedVersion `
+            -ReleasePublicKey $publicKey -DotnetPath $DotnetPath
+    } finally {
+        git -C $repo worktree remove $baselineSource
+    }
     & $build -OutputDir $output -Version $previewVersion -ReleasePublicKey $publicKey -DotnetPath $DotnetPath
     & $DotnetPath build (Join-Path $PSScriptRoot 'UpdateClientAcceptance/UpdateClientAcceptance.csproj') `
         -c Release -o (Split-Path -Parent $acceptance)

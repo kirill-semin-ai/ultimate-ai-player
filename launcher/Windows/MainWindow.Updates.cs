@@ -38,14 +38,18 @@ public partial class MainWindow
 
     private void ShowSelectedChannel()
     {
-        var release = TestChannelInput.IsChecked == true ? _updateCatalog?.LatestTest : _updateCatalog?.LatestStable;
+        var testChannel = TestChannelInput.IsChecked == true;
+        var release = testChannel ? _updateCatalog?.LatestTest : _updateCatalog?.LatestStable;
+        var notice = testChannel ? _updateCatalog?.TestStatus : _updateCatalog?.StableStatus;
         _availableUpdate = release is not null && _updates.IsNewer(release) ? release : null;
         UpdateNotes.Text = release is not null ? CleanUpdateNotes(release.Notes) : "";
         DisplayUpdateVersions();
         UpdateStatus.Text = _updateCatalog is null ? "Нажмите «Проверить обновления»." :
-            _availableUpdate is null ? "Более новых выпусков в выбранном канале нет." :
+            _availableUpdate is null ? notice ?? "Более новых выпусков в выбранном канале нет." :
             _updates.CanVerify ? "Обновление доступно. Выберите скачивание." :
             "Обновление найдено. Установка в приложении доступна после настройки ключа подписи релизов.";
+        if (_availableUpdate is not null && notice is not null)
+            UpdateStatus.Text += "\n" + notice;
     }
 
     private void DownloadUpdateClicked(object sender, RoutedEventArgs e)

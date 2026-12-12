@@ -103,7 +103,8 @@ try
         throw new InvalidOperationException("Transfer ignored cancellation.");
     }
     catch (OperationCanceledException) { count++; }
-    Console.WriteLine($"{count} update security checks passed.");
+    await ReleaseDiscoveryChecks.RunAsync(test.FullName, Check);
+    Console.WriteLine($"{count} update reliability and security checks passed.");
 }
 finally { test.Delete(recursive: true); }
 
