@@ -1,0 +1,13 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Version>0.3.0</Version>
+  </PropertyGroup>
+  <ItemGroup>
+    <AssemblyMetadata Include="ReleasePublicKey" Value="$(ReleasePublicKey)" />
+    <InternalsVisibleTo Include="UltimateAiPlayer.Updates.Tests" />
+    <InternalsVisibleTo Include="UltimateAIPlayer.Updater" />
+  </ItemGroup>
+</Project>

@@ -1,0 +1,404 @@
+using System.Collections.Concurrent;
+using System.Diagnostics;
+using System.IO;
+using System.IO.Pipes;
+using System.Net;
+using UltimateAiPlayer.App;
+using UltimateAiPlayer.Core;
+using UltimateAiPlayer.Network;
+
+namespace UltimateAiPlayer.Playback.Tests;
+
+internal static class Program
+{
+    private const string FlowerUrl = "https://interactive-examples.mdn.mozilla.net/media/cc0-videos/flower.mp4";
+
+    [STAThread]
+    private static int Main(string[] args)
+    {
+        if (args.Contains("--dump-single-json", StringComparer.Ordinal))
+            return PlaybackConvenience.RunSyntheticExtractorAsync(args).GetAwaiter().GetResult();
+
+        if (args is not [var installedApp, var playerRoot, var fixture, var evidence])
+        {
+            Console.Error.WriteLine("Usage: UltimateAiPlayer.Playback.Tests <installed app folder> <mpv-AnimeJaNai root> <synthetic mp4> <evidence folder>");
+            return 2;
+        }
+
+        try
+        {
+            installedApp = Path.GetFullPath(installedApp);
+            playerRoot = Path.GetFullPath(playerRoot);
+            fixture = Path.GetFullPath(fixture);
+            evidence = Path.GetFullPath(evidence);
+            Directory.CreateDirectory(evidence);
+            Check(OperatingSystem.IsWindows(), "An actual Windows runner is required.");
+            Check(File.ReadAllText(Path.Combine(playerRoot, "version.txt")).Trim() == "3.13.0",
+                "Use the verified installed mpv-AnimeJaNai 3.13.0 distribution.");
+            Console.WriteLine("Player distribution: mpv-AnimeJaNai 3.13.0.");
+            var executablePassed = VerifyUiCase("Packaged EXE", () =>
+                PackagedWindow.VerifyExecutable(Path.Combine(installedApp, "UltimateAIPlayer.exe")));
+            var visualPassed = VerifyUiCase("WPF", () => PackagedWindow.Verify(
+                Path.Combine(installedApp, "UltimateAIPlayer.dll"), evidence, playerRoot, fixture));
+            Task.Run(() => VerifyPlaybackAsync(Path.Combine(installedApp, "Session"), playerRoot, fixture)).GetAwaiter().GetResult();
+            return executablePassed && visualPassed ? 0 : 1;
+        }
+        catch (PlaybackFailureException error)
+        {
+            Console.Error.WriteLine(
+                $"Windows playback failed: {error.Failure.Code} ({error.Failure.Stage}), exit={error.Failure.ExitCode}, ipc={error.Failure.IpcCommand}");
+            Console.Error.WriteLine($"Lifecycle: {string.Join(", ", error.Failure.Events ?? [])}");
+            return 1;
+        }
+        catch (Exception error)
+        {
+            Console.Error.WriteLine($"{error.GetType().Name}: {error.Message}");
+            return 1;
+        }
+    }
+
+    private static bool VerifyUiCase(string name, Action verify)
+    {
+        try
+        {
+            verify();
+            return true;
+        }
+        catch (Exception error)
+        {
+            var cause = error.GetBaseException();
+            Console.Error.WriteLine($"{name} acceptance failed: {cause}");
+            return false;
+        }
+    }
+
+    private static async Task VerifyPlaybackAsync(string sessions, string playerRoot, string fixture)
+    {
+        var failures = 0;
+        async Task RunCase(string name, Func<Task> verify)
+        {
+            try { await verify(); }
+            catch (PlaybackFailureException error)
+            {
+                failures++;
+                Console.Error.WriteLine(
+                    $"FAIL {name}: {error.Failure.Code} ({error.Failure.Stage}), exit={error.Failure.ExitCode}, ipc={error.Failure.IpcCommand}");
+                Console.Error.WriteLine($"Lifecycle: {string.Join(", ", error.Failure.Events ?? [])}");
+            }
+            catch (Exception error)
+            {
+                failures++;
+                Console.Error.WriteLine($"FAIL {name}: {error.GetType().Name}: {error.Message}");
+            }
+        }
+
+        await RunCase("Wrong-PID named pipe", VerifyWrongProcessPipeAsync);
+        var settings = new PlayerSettings(playerRoot, PlaybackMode.Original, HistoryEnabled: false);
+        var local = new MediaCandidate(fixture, null, null, null, null, new Dictionary<string, string>());
+        var media = new ResolvedMedia(fixture, "SDR fixture", [local], true);
+        await RunCase("Default mpv.net", () => VerifySessionAsync(media, local, sessions, settings, proxy: null,
+            expectedRaster: "1280×720", "Local SDR with default mpv.net", cancelWhenPlaying: false));
+        await RunCase("Auto", () => VerifySessionAsync(media, local, sessions, settings with { Mode = PlaybackMode.Auto }, proxy: null,
+            expectedRaster: "1280×720", "Local SDR in Auto with CinemaBalanced unavailable", cancelWhenPlaying: true));
+        if (File.Exists(Path.Combine(playerRoot, "mpv.exe")))
+            await RunCase("Standalone native mpv", () => VerifySessionAsync(media, local, sessions, settings, proxy: null,
+                expectedRaster: "1280×720", "Local SDR with native mpv", cancelWhenPlaying: true, preferNative: true));
+
+        await RunCase("Original fallback", () => VerifyOriginalFallbackAsync(media, local, sessions, settings));
+        using var server = new MediaFixtureServer(Path.GetDirectoryName(fixture)!);
+        // This explicit loopback policy exists only in the Windows test assembly.
+        var policy = new NetworkAddressPolicy(IPAddress.IsLoopback);
+        using var proxy = new GuardedMediaProxy(policy);
+        var resolver = new UniversalLinkResolver(policy);
+        await RunCase("Local HLS", () => VerifyManifestAsync(server, proxy, resolver, sessions, settings,
+            "hls/stream.m3u8", ".ts", "Local HLS"));
+        await RunCase("Local DASH", async () =>
+        {
+            await ProbeNativeDashAsync(playerRoot, fixture);
+            try
+            {
+                await VerifyManifestAsync(server, proxy, resolver, sessions, settings,
+                    "dash/stream.mpd", ".m4s", "Local DASH");
+                Check(server.RequestedFiles.Contains("/dash/init-stream0.m4s") &&
+                    server.RequestedFiles.Any(file => file.StartsWith("/dash/chunk-stream0-", StringComparison.Ordinal)),
+                    "The DASH decoder must fetch both the initialization and media fragments.");
+            }
+            catch (PlaybackFailureException)
+            {
+                await ReportDashProbeAsync(playerRoot, server.Address("dash/stream.mpd"), proxy.ProxyUrl);
+                throw;
+            }
+            finally
+            {
+                Console.WriteLine("DASH fixture GETs: " + string.Join(", ", server.RequestedFiles
+                    .Where(file => file.StartsWith("/dash/", StringComparison.Ordinal)).Order()));
+            }
+        });
+        await RunCase("Separate HTTP audio and video", () => VerifySplitAsync(server, proxy, sessions, settings));
+        await RunCase("Direct HTTPS MP4 (MDN CC0)", () => VerifyPublicStreamAsync(sessions, playerRoot, settings));
+        await RunCase("Track selection and natural completion", () => PlaybackConvenience.VerifyTracksAsync(sessions,
+            settings, Path.Combine(Path.GetDirectoryName(fixture)!, "track-fixture.mkv")));
+        await RunCase("Manual player quit", () => PlaybackConvenience.VerifyQuitAsync(sessions, settings, fixture));
+        var recoveryFixture = Path.Combine(Path.GetDirectoryName(fixture)!, "recovery-fixture.mp4");
+        await RunCase("Recovery after network interruption", () =>
+            PlaybackConvenience.VerifyRecoveryAsync(sessions, settings, recoveryFixture, cancelRecovery: false));
+        await RunCase("Cancellation during network recovery", () =>
+            PlaybackConvenience.VerifyRecoveryAsync(sessions, settings, recoveryFixture, cancelRecovery: true));
+        await RunCase("Expired signed source", () => PlaybackConvenience.VerifySignedRefreshAsync(sessions, settings, recoveryFixture));
+        Check(failures == 0, $"Windows playback acceptance failures: {failures}.");
+    }
+
+    private static async Task VerifyWrongProcessPipeAsync()
+    {
+        var name = "UltimateAIPlayer-Test-" + Guid.NewGuid().ToString("N");
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(8));
+        await using var server = new NamedPipeServerStream(name, PipeDirection.InOut, 1,
+            PipeTransmissionMode.Byte, PipeOptions.Asynchronous);
+        var accepting = server.WaitForConnectionAsync(timeout.Token);
+        var rejected = false;
+        try
+        {
+            await using var unexpected = await MpvIpc.ConnectAsync(name, Environment.ProcessId + 1,
+                TimeSpan.FromSeconds(5), timeout.Token);
+        }
+        catch (UnauthorizedAccessException) { rejected = true; }
+        await accepting;
+        Check(rejected, "The real Windows IPC client accepted a pipe from the wrong PID.");
+        Console.WriteLine("PASS Windows IPC connects only to the expected process.");
+    }
+
+    private static async Task VerifyOriginalFallbackAsync(ResolvedMedia media, MediaCandidate candidate,
+        string sessions, PlayerSettings settings)
+    {
+        var broken = Directory.CreateTempSubdirectory("ultimate-ai-guard-test-").FullName;
+        try
+        {
+            foreach (var source in Directory.EnumerateFiles(sessions, "*", SearchOption.AllDirectories))
+            {
+                var target = Path.Combine(broken, Path.GetRelativePath(sessions, source));
+                Directory.CreateDirectory(Path.GetDirectoryName(target)!);
+                File.Copy(source, target);
+            }
+            File.WriteAllText(Path.Combine(broken, "ultimate_ai_session.lua"), "-- Omit the primary readiness signal in this fixture.");
+            var events = new ConcurrentQueue<string>();
+            using var session = new PlayerSession(settings, new PlaybackTestOptions(
+                DataDirectory: broken, Headless: true, ObserveEvent: events.Enqueue));
+            using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(50));
+            await session.PrepareAsync(null, deadline.Token);
+            var updates = new ConcurrentQueue<PlaybackUpdate>();
+            var progress = new CallbackProgress<PlaybackUpdate>(updates.Enqueue);
+            var primary = await session.RunAsync(media, candidate, null, settings, 0, progress, deadline.Token);
+            Check(primary is { Failed: true, TryOriginal: true, Failure.Code: "LUA_READY_TIMEOUT" },
+                "The broken test guard did not surface its distinct primary failure.");
+            var recovered = await session.RunOriginalFallbackAsync(media, candidate, null, settings, primary,
+                progress, deadline.Token);
+            if (recovered.Failure is { } failure)
+                throw new PlaybackFailureException(failure);
+            Check(!recovered.Failed && updates.Any(update => update is
+                { Started: true, PositionSeconds: >= 0.75, Actual: not null }
+                && update.Actual.Contains("1280×720", StringComparison.Ordinal)),
+                "The bounded Original fallback did not decode and advance after the primary guard failure.");
+            Check(updates.Any(update => update.Notice?.Code == "LUA_READY_TIMEOUT") &&
+                updates.Where(update => update.Started).All(update => update.Status.Contains("Original", StringComparison.Ordinal)
+                    || update.Status == "Просмотр завершён"),
+                "The Original fallback hid the cause or announced another mode.");
+            VerifyOrder(events.ToArray(), ["process.started", "ipc.connected", "process.closed",
+                "fallback.process.started", "fallback.media.file-loaded", "fallback.media.end-file", "fallback.process.closed"]);
+            Console.WriteLine("PASS broken primary Lua: visible failure and real fallback playback in Original.");
+        }
+        finally
+        {
+            Directory.Delete(broken, recursive: true);
+        }
+    }
+
+    private static async Task VerifyManifestAsync(MediaFixtureServer server, GuardedMediaProxy proxy,
+        UniversalLinkResolver resolver, string sessions, PlayerSettings settings, string path, string segmentExtension,
+        string label)
+    {
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(35));
+        var manifest = await resolver.ResolveAsync(server.Address(path), VideoQuality.Auto,
+            new ResolverOptions(settings.PlayerRoot), proxy, timeout.Token);
+        Check(!manifest.IsLocal && manifest.Candidates.Count > 0, $"{label}: no remote candidate from the resolver.");
+        await VerifySessionAsync(manifest, manifest.Candidates[0], sessions, settings, proxy.ProxyUrl,
+            expectedRaster: "1280×720", label, cancelWhenPlaying: true);
+        Check(server.RequestedFiles.Any(file => file.EndsWith(segmentExtension, StringComparison.Ordinal)),
+            $"{label}: the decoder did not request a media segment.");
+    }
+
+    private static async Task ProbeNativeDashAsync(string playerRoot, string fixture)
+    {
+        var lines = await NativeProbeAsync(playerRoot,
+            ["--demuxer=lavf", "--demuxer-lavf-format=help", "--", fixture]);
+        if (!lines.Any(line => line.Contains("Available lavf input formats:", StringComparison.Ordinal)))
+        {
+            Console.WriteLine("The exact mpv.exe did not publish its lavf input list.");
+            return;
+        }
+        var supported = lines.Any(line => line.Contains("dash :", StringComparison.Ordinal) &&
+            line.Contains("Dynamic Adaptive Streaming over HTTP", StringComparison.Ordinal));
+        Console.WriteLine($"Exact mpv.exe advertises the native DASH input demuxer: {supported}.");
+    }
+
+    private static async Task ReportDashProbeAsync(string playerRoot, string source, string proxy)
+    {
+        const string protocols = "http,https,tcp,tls,httpproxy,crypto";
+        var output = await NativeProbeAsync(playerRoot,
+            ["--msg-level=all=warn,lavf=debug,curl=debug", "--end=1", "--tls-verify=yes",
+                "--http-proxy=" + proxy, $"--demuxer-lavf-o=protocol_whitelist=%{protocols.Length}%{protocols}",
+                "--", source], proxy);
+        foreach (var line in output.Where(line => line.Contains("dash", StringComparison.OrdinalIgnoreCase) ||
+            line.Contains("error", StringComparison.OrdinalIgnoreCase) ||
+            line.Contains("protocol", StringComparison.OrdinalIgnoreCase)).TakeLast(12))
+        {
+            Console.WriteLine("Synthetic DASH CLI: " + line.Trim()
+                .Replace(source, "<fixture-mpd>", StringComparison.Ordinal)
+                .Replace(proxy, "<fixture-proxy>", StringComparison.Ordinal));
+        }
+    }
+
+    private static async Task<string[]> NativeProbeAsync(string playerRoot, string[] arguments, string? proxy = null)
+    {
+        var info = new ProcessStartInfo(Path.Combine(playerRoot, "mpv.exe"))
+        {
+            UseShellExecute = false,
+            CreateNoWindow = true,
+            RedirectStandardError = true,
+            RedirectStandardOutput = true,
+            WorkingDirectory = playerRoot
+        };
+        foreach (var argument in new[] { "--no-config", "--terminal=yes", "--vo=null", "--ao=null" }.Concat(arguments))
+            info.ArgumentList.Add(argument);
+        if (proxy is not null)
+        {
+            foreach (var variable in new[] { "http_proxy", "https_proxy", "HTTP_PROXY", "HTTPS_PROXY" })
+                info.Environment[variable] = proxy;
+            foreach (var variable in new[] { "no_proxy", "NO_PROXY", "all_proxy", "ALL_PROXY" })
+                info.Environment.Remove(variable);
+        }
+
+        using var process = Process.Start(info);
+        if (process is null)
+            return [];
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        try
+        {
+            var output = process.StandardOutput.ReadToEndAsync(deadline.Token);
+            var errors = process.StandardError.ReadToEndAsync(deadline.Token);
+            await process.WaitForExitAsync(deadline.Token);
+            return (await output + "\n" + await errors).Split('\n');
+        }
+        catch (OperationCanceledException)
+        {
+            Console.WriteLine("The exact mpv.exe diagnostic probe timed out.");
+            return [];
+        }
+        finally
+        {
+            if (!process.HasExited)
+            {
+                process.Kill(entireProcessTree: true);
+                process.WaitForExit(2000);
+            }
+        }
+    }
+
+    private static async Task VerifySplitAsync(MediaFixtureServer server, GuardedMediaProxy proxy,
+        string sessions, PlayerSettings settings)
+    {
+        var video = server.Address("synthetic-sdr.mp4");
+        var audio = server.Address("external-audio.m4a");
+        var split = new MediaCandidate(video, audio, 1280, 720, 24, new Dictionary<string, string>());
+        var source = new ResolvedMedia(video, "Split A/V fixture", [split], false);
+        await VerifySessionAsync(source, split, sessions, settings, proxy.ProxyUrl,
+            expectedRaster: "1280×720", "Separate HTTP audio and video", cancelWhenPlaying: true);
+        Check(server.RequestedFiles.Contains("/external-audio.m4a"),
+            "The real split-stream player did not request the external audio file.");
+    }
+
+    private static async Task VerifyPublicStreamAsync(string sessions, string playerRoot, PlayerSettings settings)
+    {
+        using var probeDeadline = new CancellationTokenSource(TimeSpan.FromSeconds(45));
+        using var proxy = GuardedMediaProxy.Start();
+        var resolver = new UniversalLinkResolver();
+        var direct = await resolver.ResolveAsync(FlowerUrl, VideoQuality.Auto, new ResolverOptions(playerRoot),
+            proxy, probeDeadline.Token);
+        Check(!direct.IsLocal && direct.Candidates.Count > 0, "Resolver did not return the direct HTTPS MP4.");
+        await VerifySessionAsync(direct, direct.Candidates[0], sessions, settings, proxy.ProxyUrl,
+            expectedRaster: null, "Direct HTTPS MP4 (MDN CC0)", cancelWhenPlaying: true);
+    }
+
+    private static async Task VerifySessionAsync(ResolvedMedia media, MediaCandidate candidate, string sessions,
+        PlayerSettings settings, string? proxy, string? expectedRaster, string label, bool cancelWhenPlaying,
+        bool preferNative = false)
+    {
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(75));
+        using var stop = CancellationTokenSource.CreateLinkedTokenSource(deadline.Token);
+        var events = new ConcurrentQueue<string>();
+        using var session = new PlayerSession(settings, new PlaybackTestOptions(
+            DataDirectory: sessions, Headless: true, ObserveEvent: events.Enqueue, PreferNative: preferNative));
+        await session.PrepareAsync(null, deadline.Token);
+        var updates = new ConcurrentQueue<PlaybackUpdate>();
+        var progress = new CallbackProgress<PlaybackUpdate>(update =>
+        {
+            updates.Enqueue(update);
+            if (cancelWhenPlaying && update is { Started: true, PositionSeconds: >= 0.75 })
+                stop.Cancel();
+        });
+        try
+        {
+            var result = await session.RunAsync(media, candidate, proxy, settings, 0, progress, stop.Token);
+            if (result.Failure is { } failure)
+                throw new PlaybackFailureException(failure);
+            Check(!result.Failed, $"{label}: playback returned a failed result.");
+        }
+        catch (OperationCanceledException) when (cancelWhenPlaying && stop.IsCancellationRequested && !deadline.IsCancellationRequested)
+        {
+            Console.WriteLine($"{label}: stop requested after position advanced.");
+        }
+
+        var lifecycle = events.ToArray();
+        Console.WriteLine($"{label} lifecycle: {string.Join(", ", lifecycle)}");
+        List<string> expectedEvents = ["process.started", "ipc.connected", "lua.ready", "media.file-loaded"];
+        if (candidate.Audio is not null)
+            expectedEvents.Add("media.external-audio-selected");
+        if (!cancelWhenPlaying)
+            expectedEvents.Add("media.end-file");
+        expectedEvents.Add("process.closed");
+        VerifyOrder(lifecycle, expectedEvents.ToArray());
+        var observed = updates.Where(update => update.Started).ToArray();
+        Check(observed.Any(update => update.Actual is { } actual
+                && (expectedRaster is null ? actual.Contains('×') : actual.Contains(expectedRaster, StringComparison.Ordinal))
+                && !actual.Contains("FPS неизвестна", StringComparison.Ordinal)),
+            $"{label}: no actual video raster and FPS from mpv IPC.");
+        Check(observed.Select(update => update.PositionSeconds ?? 0).DefaultIfEmpty().Max() >= 0.75,
+            $"{label}: playback position did not advance.");
+        if (settings.Mode == PlaybackMode.Auto)
+            Check(updates.Any(update => update.Notice?.Code == "AI_PREPARE_FAILED") &&
+                observed.Any(update => update.Status == "Воспроизведение в оригинале") &&
+                !observed.Any(update => update.Status == "CinemaBalanced работает"),
+                $"{label}: the Auto mode must report AI unavailability and confirm real Original playback.");
+        Console.WriteLine($"PASS {label}: real decoder, IPC progress and observed process exit; headless software decoding.");
+    }
+
+    private static void VerifyOrder(string[] events, string[] expected)
+    {
+        var next = 0;
+        foreach (var entry in events)
+            if (next < expected.Length && entry == expected[next])
+                next++;
+        if (next < expected.Length)
+            throw new InvalidOperationException($"Missing ordered playback lifecycle milestone: {expected[next]}.");
+    }
+
+    internal static void Check(bool condition, string message)
+    {
+        if (!condition)
+            throw new InvalidOperationException(message);
+    }
+
+    private sealed class CallbackProgress<T>(Action<T> report) : IProgress<T>
+    {
+        public void Report(T value) => report(value);
+    }
+}

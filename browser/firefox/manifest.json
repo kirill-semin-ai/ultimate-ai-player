@@ -1,0 +1,22 @@
+{
+  "manifest_version": 3,
+  "name": "Ultimate AI Player",
+  "version": "0.3.0",
+  "description": "Открывает выбранную страницу или ссылку в Ultimate AI Player.",
+  "permissions": ["contextMenus", "nativeMessaging", "activeTab"],
+  "action": {
+    "default_title": "Открыть страницу в Ultimate AI Player"
+  },
+  "background": {
+    "scripts": ["background.js"]
+  },
+  "browser_specific_settings": {
+    "gecko": {
+      "id": "ultimate-ai-player@kirill-semin-ai",
+      "strict_min_version": "142.0",
+      "data_collection_permissions": {
+        "required": ["none"]
+      }
+    }
+  }
+}

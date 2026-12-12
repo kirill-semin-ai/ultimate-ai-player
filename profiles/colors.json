@@ -1,0 +1,46 @@
+{
+  "NaturalSDR": {
+    "mpv": {
+      "vo": "gpu-next",
+      "target-colorspace-hint": "auto",
+      "target-colorspace-hint-mode": "source",
+      "target-trc": "auto",
+      "target-prim": "auto",
+      "target-peak": "auto",
+      "inverse-tone-mapping": "no"
+    }
+  },
+  "NativeHDR": {
+    "mpv": {
+      "vo": "gpu-next",
+      "target-colorspace-hint": "auto",
+      "target-colorspace-hint-mode": "source",
+      "target-trc": "auto",
+      "target-prim": "auto",
+      "target-peak": "auto",
+      "inverse-tone-mapping": "no"
+    }
+  },
+  "EnhancedSDR": {
+    "mpv": {
+      "vo": "gpu-next",
+      "target-colorspace-hint": "auto",
+      "target-colorspace-hint-mode": "source",
+      "target-trc": "auto",
+      "target-prim": "auto",
+      "target-peak": "auto",
+      "inverse-tone-mapping": "no"
+    },
+    "enhancedOptions": {
+      "target-colorspace-hint-mode": "target",
+      "target-trc": "pq",
+      "tone-mapping": "spline",
+      "target-peak": "auto",
+      "inverse-tone-mapping": "yes"
+    },
+    "mpvProfiles": "[ultimate-ai-enhanced-sdr]\nprofile-cond=__GUARD__\nprofile-restore=copy\ntarget-colorspace-hint-mode=target\ntarget-trc=pq\ntone-mapping=spline\ntarget-peak=auto\ninverse-tone-mapping=yes"
+  },
+  "InstalledColor": {
+    "mpv": {}
+  }
+}

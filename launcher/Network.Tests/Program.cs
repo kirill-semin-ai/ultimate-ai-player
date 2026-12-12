@@ -1,0 +1,441 @@
+using System.Collections.Concurrent;
+using System.Net;
+using System.Net.Security;
+using System.Net.Sockets;
+using System.Security.Authentication;
+using System.Security.Cryptography;
+using System.Security.Cryptography.X509Certificates;
+using System.Text;
+using System.Text.Json;
+using UltimateAiPlayer.Core;
+using UltimateAiPlayer.Network;
+
+if (args.Contains("--flat-playlist", StringComparer.Ordinal))
+    return await PlaylistChecks.RunExtractorAsync(args);
+
+var tests = new List<(string Name, Func<Task> Run)>();
+void Add(string name, Action action) => tests.Add((name, () => { action(); return Task.CompletedTask; }));
+void AddAsync(string name, Func<Task> test) => tests.Add((name, test));
+
+using var fixture = new LocalFixture();
+var policy = new NetworkAddressPolicy(address => address.Equals(IPAddress.Loopback));
+using var guarded = new GuardedMediaProxy(policy);
+var resolver = new UniversalLinkResolver(policy);
+var options = new ResolverOptions(Path.GetTempPath());
+Task<ResolvedMedia> Resolve(string path, CancellationToken ct = default) =>
+    resolver.ResolveAsync(fixture.BaseUrl + path, VideoQuality.Auto, options, guarded, ct);
+
+AddAsync("File input passes absolute path as media", async () =>
+{
+    var path = Path.Combine(Path.GetTempPath(), $"-local video {Guid.NewGuid():N}.mkv");
+    try
+    {
+        await File.WriteAllTextAsync(path, "fixture");
+        var item = await resolver.ResolveAsync(path, VideoQuality.Auto, options, guarded, default);
+        Check(item.IsLocal && item.Candidates.Single().Video == path, "The file was not identified.");
+    }
+    finally { File.Delete(path); }
+});
+
+foreach (var path in new[] { "/file.mp4", "/stream.m3u8", "/stream.mpd", "/without-extension", "/binary-file", "/redirect.mp4", "/get-only.mp4" })
+    AddAsync($"Direct media: {path}", async () =>
+    {
+        var result = await Resolve(path);
+        Check(!result.IsLocal && result.Candidates.Count == 1, path);
+        if (path == "/redirect.mp4")
+            Check(result.Candidates[0].Video.EndsWith("/file.mp4", StringComparison.Ordinal), "Redirect target differed.");
+        if (path == "/get-only.mp4")
+            Check(fixture.Requests[path] == 2, "Expected HEAD and bounded GET fallback.");
+    });
+
+foreach (var (code, reason, count) in new[]
+{
+    (403, ResolveError.AccessDenied, 2), (404, ResolveError.Unsupported, 1),
+    (429, ResolveError.RateLimited, 2), (500, ResolveError.Network, 2), (502, ResolveError.Network, 2)
+})
+    AddAsync($"HTTP {code}, bounded handling", async () =>
+    {
+        var path = $"/status-{code}.mp4";
+        await ExpectReason(reason, () => Resolve(path));
+        Check(fixture.Requests[path] == count, $"Expected {count} requests.");
+    });
+
+AddAsync("Missing extractor reports a dependency error for a page", async () =>
+{
+    var withoutExtractor = new UniversalLinkResolver(policy, executableLookup: (_, _) => null);
+    await ExpectReason(ResolveError.MissingDependency, () =>
+        withoutExtractor.ResolveAsync(fixture.BaseUrl + "/video-page", VideoQuality.Auto, options, guarded, default));
+});
+Add("Node is explicitly enabled when Deno is unavailable", () =>
+{
+    var node = Path.Combine(Path.GetTempPath(), "Program Files", "nodejs", "node.exe");
+    var withOnlyNode = new UniversalLinkResolver(policy, executableLookup: (name, _) => name == "node" ? node : null);
+    var argv = withOnlyNode.ExtractorArguments(options.PlayerRoot, guarded.ProxyUrl);
+    var index = argv.IndexOf("--js-runtimes");
+    Check(argv.Contains("--no-js-runtimes") && index > argv.IndexOf("--no-js-runtimes"), "Implicit runtime is still enabled.");
+    Check(argv[index + 1] == "node:" + node && argv.Count(arg => arg == "--js-runtimes") == 1,
+        "Node's runtime option must retain the complete unquoted executable path as one argument.");
+});
+AddAsync("Manual and system HTTP proxies use the checked destination", async () =>
+{
+    using var upstream = new LocalFixture(forwardPort: new Uri(fixture.BaseUrl).Port);
+    var previous = HttpClient.DefaultProxy;
+    try
+    {
+        HttpClient.DefaultProxy = new WebProxy(upstream.BaseUrl);
+        using var manual = new GuardedMediaProxy(policy, upstream.BaseUrl);
+        using var system = new GuardedMediaProxy(policy, useSystemProxy: true);
+        foreach (var route in new[] { manual, system })
+        {
+            var result = await resolver.ResolveAsync(fixture.BaseUrl + "/file.mp4",
+                VideoQuality.Auto, options, route, default);
+            Check(result.Candidates.Count == 1, "The proxied media was not resolved.");
+        }
+        Check(upstream.Requests.GetValueOrDefault("CONNECT") == 2, "Expected one CONNECT via each upstream mode.");
+    }
+    finally { HttpClient.DefaultProxy = previous; }
+});
+AddAsync("Connection reset gets a bounded retry", async () =>
+{
+    const string path = "/reset.mp4";
+    await ExpectReason(ResolveError.Network, () => Resolve(path));
+    Check(fixture.Requests[path] == 2, $"Expected two connections, got {fixture.Requests[path]}.");
+});
+AddAsync("Cancellation stops network analysis", async () =>
+{
+    using var ct = new CancellationTokenSource();
+    var pending = Resolve("/cancel.mp4", ct.Token);
+    await fixture.WaitForRequestAsync("/cancel.mp4");
+    await ct.CancelAsync();
+    try { await pending; }
+    catch (OperationCanceledException) { return; }
+    throw new Exception("Operation completed without observing cancellation.");
+});
+AddAsync("Timeout reports a separate result", async () =>
+{
+    var shortResolver = new UniversalLinkResolver(policy, TimeSpan.FromMilliseconds(450));
+    await ExpectReason(ResolveError.Timeout, () =>
+        shortResolver.ResolveAsync(fixture.BaseUrl + "/timeout.mp4", VideoQuality.Auto, options, guarded, default));
+    Check(fixture.Requests.ContainsKey("/timeout.mp4"), "Timeout happened before the fixture got the request.");
+});
+AddAsync("Unsafe redirect is refused", async () =>
+    await ExpectReason(ResolveError.UnsafeAddress, () => Resolve("/redirect-private.mp4")));
+AddAsync("Production validation rejects private and special host addresses", async () =>
+{
+    var production = new NetworkAddressPolicy();
+    foreach (var value in new[] { "http://127.0.0.1/", "http://169.254.169.254/", "http://192.168.0.5/", "http://[::1]/", "http://[::ffff:10.0.0.1]/", "http://example.local/" })
+        await ExpectReason(ResolveError.UnsafeAddress, () => production.GetPublicAddressesAsync(new Uri(value), default));
+    Check(NetworkAddressPolicy.IsPublic(IPAddress.Parse("8.8.8.8")), "Public IPv4 rejected.");
+    Check(NetworkAddressPolicy.IsPublic(IPAddress.Parse("2606:4700:4700::1111")), "Public IPv6 rejected.");
+});
+
+Add("Input rejects unapproved protocols, unsafe syntax and embedded credentials", () =>
+{
+    foreach (var value in new[] { "file:///var/data", "ftp://example.com/o", "https://user:pw@example.com/", "https://example.com\r\nX-Test: one", "https://example.com\\video" })
+        ExpectReasonSync(ResolveError.InvalidInput, () => NetworkAddressPolicy.Parse(value));
+});
+if (!OperatingSystem.IsWindows() && File.Exists("/usr/bin/printf"))
+    AddAsync("Process arguments are literal and are passed unshelled", async () =>
+    {
+        const string input = "--exec=unexpected; \"quoted\" &$(not-a-command)";
+        var result = await SafeProcess.RunAsync("/usr/bin/printf", ["%s", input], null, 512, default);
+        Check(result.Code == 0 && result.StandardOutput == input, "Input was not delivered as a literal argument.");
+    });
+
+using var tlsFixture = new LocalFixture(tls: true);
+AddAsync("HTTPS tunnel retains end-to-end TLS and correct hostname", async () =>
+{
+    using var handler = new SocketsHttpHandler
+    {
+        Proxy = new WebProxy(guarded.ProxyUrl),
+        SslOptions = new SslClientAuthenticationOptions
+        {
+            CertificateChainPolicy = new X509ChainPolicy
+            {
+                TrustMode = X509ChainTrustMode.CustomRootTrust,
+                CustomTrustStore = { tlsFixture.TestRoot! },
+                RevocationMode = X509RevocationMode.NoCheck
+            }
+        }
+    };
+    using var client = new HttpClient(handler);
+    using var response = await client.GetAsync(tlsFixture.BaseUrl + "/file.mp4");
+    Check(response.IsSuccessStatusCode && (await response.Content.ReadAsByteArrayAsync()).Length == 3, "TLS stream was not fetched.");
+});
+AddAsync("Default TLS policy rejects the fixture's untrusted certificate", async () =>
+{
+    using var client = guarded.CreateHttpClient();
+    try { await client.GetAsync(tlsFixture.BaseUrl + "/file.mp4"); }
+    catch (HttpRequestException ex) when (ex.HttpRequestError == HttpRequestError.SecureConnectionError) { return; }
+    throw new Exception("Untrusted certificate was accepted.");
+});
+
+const string metadata = """
+{
+  "title": "Fixture",
+  "tags": ["anime"],
+  "http_headers":{"Referer":"https://example.test/watch?token=private","Authorization":"Bearer private","Accept":"video/*"},
+  "formats": [
+    {"format_id":"a","url":"https://example.test/a.webm?expire=2000000000","vcodec":"none","acodec":"opus","abr":160},
+    {"format_id":"a2","url":"https://example.test/a.m4a","vcodec":"none","acodec":"mp4a","abr":120},
+    {"format_id":"small","url":"https://example.test/small.mp4","vcodec":"h264","acodec":"aac","width":1280,"height":720,"fps":30},
+    {"format_id":"full","url":"https://example.test/full.mp4","vcodec":"h264","acodec":"none","width":1920,"height":1080,"fps":24},
+    {"format_id":"cropped","url":"https://cdn.example.test/full.mp4?expire=2000000001","vcodec":"vp9","acodec":"none","width":3840,"height":1600,
+        "http_headers":{"User-Agent":"invalid\r\nX-Sensitive: value","Cookie":"SESSION=private"}},
+    {"format_id":"unsupported","url":"sftp://example.test/large.mkv","vcodec":"vp9","acodec":"opus","width":7680,"height":4320},
+    {"format_id":"drm","url":"https://example.test/large.mkv","has_drm":true,"width":7680,"height":4320}
+  ],
+  "subtitles":{"ru":[{"ext":"vtt","url":"https://example.test/sub.vtt"}]}
+}
+""";
+ResolvedMedia Select(VideoQuality quality)
+{
+    using var json = JsonDocument.Parse(metadata);
+    return MediaFormats.Select("https://example.test/watch", json.RootElement, quality);
+}
+
+Add("Maximum native 4K beats compatible lower formats with separate audio", () =>
+{
+    var result = Select(VideoQuality.Auto);
+    var first = result.Candidates[0];
+    Check(first.Width == 3840 && first.Height == 1600, "Cropped native 4K should win.");
+    Check(first.Audio?.Contains("/a.webm", StringComparison.Ordinal) == true && first.Subtitles?.Single().Language == "ru", "Missing split audio or subtitles.");
+    Check(first.Headers.Count == 2 && first.Headers["Referer"] == "https://example.test/watch", "Sensitive extractor headers reached media options.");
+    Check(result.Candidates[1].Video == first.Video && result.Candidates[1].Audio != first.Audio,
+        "The preferred video lacks a fallback audio format.");
+});
+Add("Explicit quality prefers a compatible format at or below the limit", () =>
+{
+    Check(Select(VideoQuality.P1080).Candidates[0].Height == 1080, "1080p limit ignored.");
+    Check(Select(VideoQuality.P480).Candidates[0].Height == 720, "Nearest available fallback incorrect.");
+});
+Add("Expired signed URL has a deterministic timestamp from either track", () =>
+{
+    var candidate = Select(VideoQuality.Auto).Candidates[0];
+    Check(candidate.ExpiresAt == DateTimeOffset.FromUnixTimeSeconds(2_000_000_000), "Wrong earliest track expiry.");
+    Check(MediaFormats.Expiry("https://example.test/watch?expires=946684800") < DateTimeOffset.UtcNow, "Already expired URL not detected.");
+});
+Add("Malformed or protected metadata gets actionable results", () =>
+{
+    foreach (var (json, reason) in new[]
+    {
+        ("""{"formats": []}""", ResolveError.NoFormats),
+        ("""{"formats":[{"url":"https://example.test/video","has_drm":true}]}""", ResolveError.AccessDenied),
+        ("""{"availability":"needs_auth"}""", ResolveError.AccessDenied),
+        ("""{"entries":[{}]}""", ResolveError.Unsupported)
+    })
+    {
+        using var parsed = JsonDocument.Parse(json);
+        ExpectReasonSync(reason, () => MediaFormats.Select("https://example.test/watch", parsed.RootElement, VideoQuality.Auto));
+    }
+});
+Add("Extractor diagnostic strips paths, URLs and secrets", () =>
+{
+    const string secret = "https://user:password@example.test/media.mp4?token=do-not-leak";
+    var error = UniversalLinkResolver.ExtractorError($"ERROR: HTTP Error 403: Forbidden: {secret}");
+    Check(error.Reason == ResolveError.AccessDenied && !error.ToString().Contains("password") &&
+          !error.ToString().Contains("token") && !error.ToString().Contains("example.test"), "Raw extractor error leaked.");
+    Check(UniversalLinkResolver.ExtractorError("Requested format is not available").Reason == ResolveError.NoFormats, "Unavailable format classification.");
+    Check(UniversalLinkResolver.ExtractorError("Remote end closed connection").Reason == ResolveError.Network, "Interrupted connection classification.");
+});
+Add("Update checksum parser accepts only a single official asset hash", () =>
+{
+    var hash = new string('a', 64);
+    Check(DependencyManager.ReadChecksum($"{hash}  yt-dlp.exe\r\n") == hash, "Checksum file was not parsed.");
+    ExpectReasonSync(ResolveError.Unsupported, () => DependencyManager.ReadChecksum($"{hash}  unrelated.exe"));
+    ExpectReasonSync(ResolveError.Unsupported, () => DependencyManager.ReadChecksum($"{hash}  yt-dlp.exe\n{hash}  yt-dlp.exe\n"));
+});
+
+tests.AddRange(PlaylistChecks.Tests());
+var failures = 0;
+foreach (var test in tests)
+{
+    try { await test.Run(); Console.WriteLine($"PASS  {test.Name}"); }
+    catch (Exception ex) { Console.WriteLine($"FAIL  {test.Name}: {ex.GetBaseException().Message}"); failures++; }
+}
+Console.WriteLine($"{tests.Count - failures}/{tests.Count} network checks passed.");
+return failures == 0 ? 0 : 1;
+
+static void Check(bool condition, string reason)
+{
+    if (!condition)
+        throw new Exception(reason);
+}
+
+static async Task ExpectReason(ResolveError expected, Func<Task> call)
+{
+    try { await call(); }
+    catch (ResolveException ex) when (ex.Reason == expected) { return; }
+    throw new Exception($"Expected {expected}.");
+}
+
+static void ExpectReasonSync(ResolveError expected, Action call)
+{
+    try { call(); }
+    catch (ResolveException ex) when (ex.Reason == expected) { return; }
+    throw new Exception($"Expected {expected}.");
+}
+
+sealed class LocalFixture : IDisposable
+{
+    private readonly TcpListener listener = new(IPAddress.Loopback, 0);
+    private readonly CancellationTokenSource lifetime = new();
+    public ConcurrentDictionary<string, int> Requests { get; } = new();
+    public X509Certificate2? TestCertificate { get; }
+    public X509Certificate2? TestRoot { get; }
+    public string BaseUrl { get; }
+    private readonly int? forwardPort;
+
+    public LocalFixture(bool tls = false, int? forwardPort = null)
+    {
+        this.forwardPort = forwardPort;
+        if (tls)
+        {
+            var before = DateTimeOffset.UtcNow.AddMinutes(-5);
+            var after = before.AddHours(2);
+            using var rootKey = RSA.Create(2048);
+            var rootRequest = new CertificateRequest("CN=Ultimate AI Player TLS fixture", rootKey,
+                HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1);
+            rootRequest.CertificateExtensions.Add(new X509BasicConstraintsExtension(true, false, 0, true));
+            rootRequest.CertificateExtensions.Add(new X509KeyUsageExtension(X509KeyUsageFlags.KeyCertSign, true));
+            using var root = rootRequest.CreateSelfSigned(before, after);
+            TestRoot = X509CertificateLoader.LoadCertificate(root.RawData);
+
+            using var key = RSA.Create(2048);
+            var request = new CertificateRequest("CN=127.0.0.1", key, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1);
+            var alt = new SubjectAlternativeNameBuilder();
+            alt.AddIpAddress(IPAddress.Loopback);
+            request.CertificateExtensions.Add(alt.Build());
+            request.CertificateExtensions.Add(new X509BasicConstraintsExtension(false, false, 0, true));
+            request.CertificateExtensions.Add(new X509KeyUsageExtension(
+                X509KeyUsageFlags.DigitalSignature | X509KeyUsageFlags.KeyEncipherment, true));
+            request.CertificateExtensions.Add(new X509EnhancedKeyUsageExtension(
+                new OidCollection { new("1.3.6.1.5.5.7.3.1") }, true));
+            using var signed = request.Create(root, before, after, RandomNumberGenerator.GetBytes(16));
+            using var certificate = signed.CopyWithPrivateKey(key);
+            // Schannel needs an importable private key. No certificate is added to a trust store.
+            TestCertificate = X509CertificateLoader.LoadPkcs12(certificate.Export(X509ContentType.Pkcs12),
+                (string?)null, OperatingSystem.IsWindows() ? X509KeyStorageFlags.UserKeySet : X509KeyStorageFlags.DefaultKeySet);
+        }
+        listener.Start();
+        BaseUrl = $"{(tls ? "https" : "http")}://127.0.0.1:{((IPEndPoint)listener.LocalEndpoint).Port}";
+        _ = RunAsync(lifetime.Token);
+    }
+
+    public async Task WaitForRequestAsync(string path)
+    {
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        while (!Requests.ContainsKey(path))
+            await Task.Delay(15, timeout.Token);
+    }
+
+    private async Task RunAsync(CancellationToken ct)
+    {
+        try
+        {
+            while (!ct.IsCancellationRequested)
+            {
+                var socket = await listener.AcceptTcpClientAsync(ct);
+                _ = ServeAsync(socket, ct);
+            }
+        }
+        catch (OperationCanceledException) { }
+        catch (SocketException) when (ct.IsCancellationRequested) { }
+    }
+
+    private async Task ServeAsync(TcpClient socket, CancellationToken ct)
+    {
+        using (socket)
+        {
+            try
+            {
+                var network = socket.GetStream();
+                using var tls = TestCertificate is not null ? new SslStream(network) : null;
+                if (tls is not null)
+                    await tls.AuthenticateAsServerAsync(new SslServerAuthenticationOptions { ServerCertificate = TestCertificate }, ct);
+                Stream stream = tls ?? (Stream)network;
+                using var reader = new StreamReader(stream, Encoding.ASCII, leaveOpen: true);
+                var line = await reader.ReadLineAsync(ct);
+                if (line is null)
+                    return;
+                while (await reader.ReadLineAsync(ct) is { Length: > 0 }) { }
+
+                var parts = line.Split(' ');
+                if (forwardPort is { } port)
+                {
+                    if (parts[0] == "CONNECT" && parts[1] == $"127.0.0.1:{port}")
+                        await ForwardAsync(stream, port, ct);
+                    return;
+                }
+                var path = parts[1];
+                Requests.AddOrUpdate(path, 1, (_, count) => count + 1);
+                if (path is "/cancel.mp4" or "/timeout.mp4")
+                {
+                    await Task.Delay(TimeSpan.FromSeconds(10), ct);
+                    return;
+                }
+                if (path == "/reset.mp4")
+                {
+                    socket.LingerState = new LingerOption(true, 0);
+                    return;
+                }
+
+                var code = 200;
+                var headers = "";
+                var media = path switch
+                {
+                    "/stream.m3u8" => "application/vnd.apple.mpegurl",
+                    "/stream.mpd" => "application/dash+xml",
+                    "/without-extension" => "video/webm",
+                    "/binary-file" => "application/octet-stream",
+                    "/video-page" => "text/html",
+                    _ => "video/mp4"
+                };
+                if (path == "/redirect.mp4")
+                {
+                    code = 302;
+                    headers = "Location: /file.mp4\r\n";
+                }
+                if (path == "/redirect-private.mp4")
+                {
+                    code = 302;
+                    headers = "Location: http://127.0.0.2/file.mp4\r\n";
+                }
+                if (path == "/get-only.mp4" && parts[0] == "HEAD")
+                    code = 405;
+                if (path.StartsWith("/status-", StringComparison.Ordinal))
+                    code = int.Parse(path[8..^4]);
+                var body = path == "/binary-file" ? "1234ftypisom" : "MP4";
+                var wire = $"HTTP/1.1 {code} Fixture\r\n{headers}Content-Type: {media}\r\nContent-Length: {body.Length}\r\nConnection: close\r\n\r\n";
+                await stream.WriteAsync(Encoding.ASCII.GetBytes(wire + (parts[0] == "HEAD" ? "" : body)), ct);
+            }
+            catch (IOException) { }
+            catch (AuthenticationException) { }
+            catch (OperationCanceledException) { }
+        }
+    }
+
+    private async Task ForwardAsync(Stream client, int port, CancellationToken ct)
+    {
+        Requests.AddOrUpdate("CONNECT", 1, (_, count) => count + 1);
+        using var origin = new TcpClient();
+        await origin.ConnectAsync(IPAddress.Loopback, port, ct);
+        var target = origin.GetStream();
+        await client.WriteAsync("HTTP/1.1 200 Connection Established\r\n\r\n"u8.ToArray(), ct);
+        using var relay = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        var upload = client.CopyToAsync(target, relay.Token);
+        var download = target.CopyToAsync(client, relay.Token);
+        await Task.WhenAny(upload, download);
+        await relay.CancelAsync();
+        await Task.WhenAll(upload, download);
+    }
+
+    public void Dispose()
+    {
+        lifetime.Cancel();
+        listener.Stop();
+        TestCertificate?.Dispose();
+        TestRoot?.Dispose();
+        lifetime.Dispose();
+    }
+}

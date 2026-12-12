@@ -1,0 +1,93 @@
+name: Prepare signed GitHub release
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Release version, for example 0.3.0 or 0.3.1-test.1
+        type: string
+        required: true
+      confirm:
+        description: Enter PREPARE DRAFT to authorize creating a signed draft release
+        type: string
+        required: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: launcher-release-draft
+
+jobs:
+  build:
+    if: ${{ github.ref == 'refs/heads/main' && inputs.confirm == 'PREPARE DRAFT' }}
+    runs-on: windows-2025
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9
+        with:
+          dotnet-version: 10.0.405
+      - name: Build and run release validation
+        shell: pwsh
+        env:
+          UAI_VERSION: ${{ inputs.version }}
+          UAI_RELEASE_PUBLIC_KEY: ${{ vars.UAI_RELEASE_PUBLIC_KEY }}
+        run: |
+          if ($env:UAI_VERSION -cnotmatch '^(?:0|[1-9][0-9]{0,3})\.(?:0|[1-9][0-9]{0,3})\.(?:0|[1-9][0-9]{0,3})(?:-test\.[1-9][0-9]{0,5})?$') {
+            throw 'Invalid release version.'
+          }
+          if (!$env:UAI_RELEASE_PUBLIC_KEY) { throw 'Set the pinned release public key first.' }
+          dotnet run --project launcher/Updates.Tests -c Release
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          ./Build-Launcher.ps1 -Version $env:UAI_VERSION
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: release-input
+          path: launcher/artifacts/
+          if-no-files-found: error
+          retention-days: 7
+
+  draft:
+    needs: build
+    runs-on: windows-2025
+    timeout-minutes: 10
+    environment: public-release
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: release-input
+          path: launcher/artifacts/
+      - name: Sign the archive
+        shell: pwsh
+        env:
+          UAI_VERSION: ${{ inputs.version }}
+          UAI_RELEASE_PUBLIC_KEY: ${{ vars.UAI_RELEASE_PUBLIC_KEY }}
+          UAI_RELEASE_SIGNING_KEY: ${{ secrets.UAI_RELEASE_SIGNING_KEY }}
+        run: |
+          $zip = "launcher/artifacts/Ultimate-AI-Player-$env:UAI_VERSION-win-x64.zip"
+          ./launcher/Installer/Sign-Release.ps1 -Archive $zip -Version $env:UAI_VERSION -Revision $env:GITHUB_SHA
+          $signature = Get-Item -LiteralPath "$zip.release.json"
+          "$((Get-FileHash -LiteralPath $signature.FullName).Hash.ToLowerInvariant())  $($signature.Name)" |
+            Add-Content -LiteralPath launcher/artifacts/SHA256SUMS.txt
+      - name: Create a draft for owner review
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          UAI_VERSION: ${{ inputs.version }}
+        run: |
+          $tag = "v$env:UAI_VERSION"
+          $assets = @(Get-ChildItem -LiteralPath launcher/artifacts -File | ForEach-Object FullName)
+          $options = @('release','create',$tag,'--repo',$env:GITHUB_REPOSITORY,
+            '--target',$env:GITHUB_SHA,'--draft','--title',"Ultimate AI Player $env:UAI_VERSION",
+            '--notes-file','RELEASE_NOTES.md')
+          if ($env:UAI_VERSION.Contains('-test.')) { $options += '--prerelease' }
+          & gh @options @assets
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

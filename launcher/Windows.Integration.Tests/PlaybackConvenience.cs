@@ -1,0 +1,300 @@
+using System.Collections.Concurrent;
+using System.Globalization;
+using System.IO;
+using System.Net;
+using System.Net.Http;
+using System.Net.Sockets;
+using System.Text;
+using System.Text.Json;
+using UltimateAiPlayer.App;
+using UltimateAiPlayer.Core;
+using UltimateAiPlayer.Network;
+
+namespace UltimateAiPlayer.Playback.Tests;
+
+internal static class PlaybackConvenience
+{
+    internal static async Task VerifyTracksAsync(string data, PlayerSettings settings, string fixture)
+    {
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(25));
+        var app = TestApp(data);
+        var controller = new PlaybackController();
+        var updates = new ProgressLog();
+        settings = settings with { PreferredAudioLanguage = "ru-RU", PreferredSubtitleLanguage = "en", SubtitlesEnabled = true };
+        var playing = app.PlayAsync(new PlaybackRequest(fixture, settings), updates, deadline.Token, controller);
+        var initial = await updates.WaitForAsync(update => update.PositionSeconds is >= 0.6 &&
+            update.Tracks is { Count: >= 4 } && HasSelected(update, PlaybackTrackKind.Audio, "ru") &&
+            HasSelected(update, PlaybackTrackKind.Subtitle, "en"), playing, deadline.Token);
+        var englishAudio = initial.Tracks!.Single(track => track.Kind == PlaybackTrackKind.Audio && track.Language == "en");
+
+        Program.Check(!await controller.SelectTrackAsync(PlaybackTrackKind.Audio, int.MaxValue, deadline.Token),
+            "An absent audio ID must not be selected.");
+        Program.Check(await controller.SelectTrackAsync(PlaybackTrackKind.Audio, englishAudio.Id, deadline.Token),
+            "mpv rejected an available audio ID.");
+        Program.Check(await controller.SelectTrackAsync(PlaybackTrackKind.Subtitle, null, deadline.Token),
+            "mpv rejected disabling subtitles.");
+        var afterSwitch = await updates.WaitForAsync(update => HasSelected(update, PlaybackTrackKind.Audio, "en") &&
+            update.Tracks is { Count: >= 4 } && !update.Tracks.Any(track => track.Kind == PlaybackTrackKind.Subtitle && track.Selected),
+            playing, deadline.Token);
+        Program.Check(afterSwitch.PositionSeconds >= initial.PositionSeconds - 0.2,
+            "Switching audio and disabling subtitles must retain the playback position.");
+        var russianSubtitle = initial.Tracks!.Single(track => track.Kind == PlaybackTrackKind.Subtitle && track.Language == "ru");
+        Program.Check(await controller.SelectTrackAsync(PlaybackTrackKind.Subtitle, russianSubtitle.Id, deadline.Token),
+            "mpv rejected an available subtitle ID.");
+        await updates.WaitForAsync(update => HasSelected(update, PlaybackTrackKind.Subtitle, "ru"), playing, deadline.Token);
+
+        var complete = await playing;
+        Program.Check(complete.Kind == PlaybackEndKind.NaturalEnd && complete.DurationSeconds is >= 5.5 &&
+            complete.PositionSeconds >= 5.5, "Real end of the track fixture did not preserve duration and completion.");
+        Program.Check(!await controller.SelectTrackAsync(PlaybackTrackKind.Audio, englishAudio.Id, deadline.Token),
+            "The track controller received commands after its session closed.");
+        Console.WriteLine("PASS preferred audio/subtitles, actual selection, subtitles off, duration, and natural end.");
+    }
+
+    internal static async Task VerifyQuitAsync(string data, PlayerSettings settings, string fixture)
+    {
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+        var connected = new TaskCompletionSource<MpvIpc>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var app = TestApp(data, connected: ipc => connected.TrySetResult(ipc));
+        var updates = new ProgressLog();
+        var playing = app.PlayAsync(new PlaybackRequest(fixture, settings), updates, deadline.Token);
+        await updates.WaitForAsync(update => update.Started && update.PositionSeconds is >= 0.35, playing, deadline.Token);
+        var peer = await connected.Task.WaitAsync(deadline.Token);
+        try { await peer.SendAsync(deadline.Token, "quit"); }
+        catch (Exception ex) when (ex is IOException or ObjectDisposedException) { }
+        var stopped = await playing;
+        Program.Check(stopped.Kind == PlaybackEndKind.Stopped && stopped.PositionSeconds > 0 &&
+            stopped.DurationSeconds > stopped.PositionSeconds,
+            "Manual quit must retain position without recording natural completion.");
+        Console.WriteLine("PASS actual mpv quit preserves the position without reporting natural completion.");
+    }
+
+    internal static async Task VerifyRecoveryAsync(string data, PlayerSettings settings, string fixture, bool cancelRecovery)
+    {
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(55));
+        using var stop = CancellationTokenSource.CreateLinkedTokenSource(deadline.Token);
+        using var server = new InterruptedStream(await File.ReadAllBytesAsync(fixture, deadline.Token));
+        var policy = new NetworkAddressPolicy(IPAddress.IsLoopback);
+        var app = TestApp(data, policy);
+        var updates = new ProgressLog();
+        var playing = app.PlayAsync(new PlaybackRequest(server.Source, settings), updates, stop.Token);
+        var first = await updates.WaitForAsync(update => update.Started && update.PositionSeconds is >= 0.5,
+            playing, deadline.Token);
+        server.DropConnection();
+        var recovery = await updates.WaitForAsync(update => update.Status.Contains("Восстановление соединения", StringComparison.Ordinal),
+            playing, deadline.Token);
+        Program.Check(recovery.PositionSeconds >= first.PositionSeconds, "The last known seekable position was lost after the interruption.");
+        if (cancelRecovery)
+        {
+            await stop.CancelAsync();
+            try { _ = await playing; }
+            catch (OperationCanceledException) when (stop.IsCancellationRequested && !deadline.IsCancellationRequested)
+            {
+                Program.Check(server.HeadRequests == 1, "Cancellation still retried resolution.");
+                Console.WriteLine("PASS cancellation stops recovery before requesting another source.");
+                return;
+            }
+            throw new InvalidOperationException("Cancellation during network recovery did not cancel playback.");
+        }
+
+        var completion = await playing;
+        Program.Check(server.HeadRequests == 2 && completion.Kind == PlaybackEndKind.NaturalEnd &&
+            completion.DurationSeconds is >= 5.5, "The initial interruption did not resolve a fresh stream and reach true EOF.");
+        var snapshots = updates.Snapshots();
+        var afterRecovery = snapshots.SkipWhile(item => item != recovery).Skip(1).FirstOrDefault(item => item.Started);
+        Program.Check(afterRecovery?.PositionSeconds >= recovery.PositionSeconds - 0.5,
+            "The new mpv process started at the beginning of the interrupted video.");
+        Console.WriteLine("PASS truncated HTTP stream re-resolves once, resumes from observed position, and finishes naturally.");
+    }
+
+    internal static async Task VerifySignedRefreshAsync(string data, PlayerSettings settings, string fixture)
+    {
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        using var server = new InterruptedStream(await File.ReadAllBytesAsync(fixture, deadline.Token), signedLease: true);
+        var policy = new NetworkAddressPolicy(IPAddress.IsLoopback);
+        var executable = Path.Combine(AppContext.BaseDirectory, OperatingSystem.IsWindows()
+            ? "UltimateAiPlayer.Playback.Tests.exe" : "UltimateAiPlayer.Playback.Tests");
+        Program.Check(File.Exists(executable), "The extracted media fixture requires the SDK app host.");
+        var resolver = new UniversalLinkResolver(policy, executableLookup: (name, _) => name == "yt-dlp" ? executable : null);
+        var app = TestApp(data, policy, resolver: resolver);
+        var updates = new ProgressLog();
+        var complete = await app.PlayAsync(new PlaybackRequest(server.Source, settings), updates, deadline.Token);
+        Program.Check(server.Leases == 2 && server.ExpiredRequests == 0 && complete.Kind == PlaybackEndKind.NaturalEnd &&
+            updates.Snapshots().Any(update => update.Status == "Обновление ссылки на видеопоток"),
+            "An already-expired URL was attempted, or the new signed URL did not play.");
+        Console.WriteLine("PASS expired extracted URL is skipped and renewed once before real playback.");
+    }
+
+    internal static async Task<int> RunSyntheticExtractorAsync(string[] args)
+    {
+        if (args.Length < 2 || args[^2] != "--" || !args.Contains("--no-playlist") || !args.Contains("--skip-download") ||
+            !Uri.TryCreate(args[^1], UriKind.Absolute, out var source) || source.Scheme != "http" ||
+            !IPAddress.TryParse(source.Host, out var address) || !IPAddress.IsLoopback(address) || source.AbsolutePath != "/signed-watch")
+            return 2;
+        var proxyIndex = Array.IndexOf(args, "--proxy");
+        if (proxyIndex < 0 || proxyIndex + 1 >= args.Length)
+            return 2;
+        using var handler = new HttpClientHandler { Proxy = new WebProxy(args[proxyIndex + 1]), AllowAutoRedirect = false };
+        using var client = new HttpClient(handler) { Timeout = TimeSpan.FromSeconds(6) };
+        Console.WriteLine(await client.GetStringAsync(source));
+        return 0;
+    }
+
+    private static PlayerApplication TestApp(string data, NetworkAddressPolicy? policy = null,
+        Action<MpvIpc>? connected = null, UniversalLinkResolver? resolver = null)
+    {
+        var options = new PlaybackTestOptions(DataDirectory: data, Headless: true,
+            AllowNativeUnix: !OperatingSystem.IsWindows(), Connected: connected);
+        return policy is null
+            ? new PlayerApplication(resolver ?? new UniversalLinkResolver(), GuardedMediaProxy.Start, options)
+            : new PlayerApplication(resolver ?? new UniversalLinkResolver(policy), _ => new GuardedMediaProxy(policy), options);
+    }
+
+    private static bool HasSelected(PlaybackUpdate update, PlaybackTrackKind kind, string language) =>
+        update.Tracks?.Any(track => track.Kind == kind && track.Selected && track.Language == language) == true;
+
+    private sealed class ProgressLog : IProgress<PlaybackUpdate>
+    {
+        private readonly ConcurrentQueue<PlaybackUpdate> updates = new();
+
+        public PlaybackUpdate[] Snapshots() => updates.ToArray();
+        public void Report(PlaybackUpdate value) => updates.Enqueue(value);
+
+        public async Task<PlaybackUpdate> WaitForAsync(Func<PlaybackUpdate, bool> expect, Task<PlaybackCompletion> playback,
+            CancellationToken ct)
+        {
+            while (true)
+            {
+                if (updates.FirstOrDefault(expect) is { } witnessed)
+                    return witnessed;
+                if (playback.IsCompleted)
+                {
+                    _ = await playback;
+                    throw new InvalidOperationException("Playback ended before the required progress event was observed.");
+                }
+                await Task.Delay(25, ct);
+            }
+        }
+    }
+
+    private sealed class InterruptedStream : IDisposable
+    {
+        private readonly TcpListener listener = new(IPAddress.Loopback, 0);
+        private readonly CancellationTokenSource lifetime = new();
+        private readonly TaskCompletionSource disconnect = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        private readonly byte[] content;
+        private readonly bool signedLease;
+        private int headRequests;
+        private int initialGet;
+        private int leases;
+        private int expiredRequests;
+
+        public InterruptedStream(byte[] content, bool signedLease = false)
+        {
+            this.content = content;
+            this.signedLease = signedLease;
+            listener.Start();
+            Source = $"http://127.0.0.1:{((IPEndPoint)listener.LocalEndpoint).Port}/{(signedLease ? "signed-watch" : "interrupted.mp4")}";
+            _ = RunAsync(lifetime.Token);
+        }
+
+        public string Source { get; }
+        public int HeadRequests => Volatile.Read(ref headRequests);
+        public int Leases => Volatile.Read(ref leases);
+        public int ExpiredRequests => Volatile.Read(ref expiredRequests);
+        public void DropConnection() => disconnect.TrySetResult();
+
+        private async Task RunAsync(CancellationToken ct)
+        {
+            try
+            {
+                while (!ct.IsCancellationRequested)
+                {
+                    var client = await listener.AcceptTcpClientAsync(ct);
+                    _ = ServeAsync(client, ct);
+                }
+            }
+            catch (Exception ex) when (ct.IsCancellationRequested && ex is OperationCanceledException or SocketException) { }
+        }
+
+        private async Task ServeAsync(TcpClient client, CancellationToken ct)
+        {
+            using (client)
+            {
+                try
+                {
+                    var stream = client.GetStream();
+                    using var reader = new StreamReader(stream, Encoding.ASCII, leaveOpen: true);
+                    var line = await reader.ReadLineAsync(ct);
+                    if (line is null) return;
+                    var isHead = line.StartsWith("HEAD ", StringComparison.Ordinal);
+                    int? range = null;
+                    while (await reader.ReadLineAsync(ct) is { Length: > 0 } header)
+                    {
+                        if (header.StartsWith("Range: bytes=", StringComparison.OrdinalIgnoreCase) &&
+                            int.TryParse(header[13..].Split('-', 2)[0], NumberStyles.None, CultureInfo.InvariantCulture, out var start))
+                            range = start;
+                    }
+
+                    if (signedLease && line.Split(' ', 3)[1].StartsWith("/signed-watch", StringComparison.Ordinal))
+                    {
+                        await ServeLeaseAsync(stream, isHead, ct);
+                        return;
+                    }
+                    if (signedLease && line.Split(' ', 3)[1].StartsWith("/expired.mp4", StringComparison.Ordinal))
+                        Interlocked.Increment(ref expiredRequests);
+                    if (isHead)
+                        Interlocked.Increment(ref headRequests);
+                    var partial = !signedLease && !isHead && HeadRequests < 2 && Interlocked.CompareExchange(ref initialGet, 1, 0) == 0;
+                    if (!signedLease && !isHead && HeadRequests < 2 && !partial)
+                    {
+                        await stream.WriteAsync("HTTP/1.1 503 Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"u8.ToArray(), ct);
+                        return;
+                    }
+
+                    var offset = Math.Clamp(range ?? 0, 0, content.Length - 1);
+                    var response = (range.HasValue ? "HTTP/1.1 206 Partial Content" : "HTTP/1.1 200 OK") +
+                        $"\r\nContent-Type: video/mp4\r\nContent-Length: {content.Length - offset}\r\nAccept-Ranges: bytes\r\nConnection: close\r\n" +
+                        (range.HasValue ? $"Content-Range: bytes {offset}-{content.Length - 1}/{content.Length}\r\n" : "") + "\r\n";
+                    await stream.WriteAsync(Encoding.ASCII.GetBytes(response), ct);
+                    if (isHead) return;
+
+                    var length = content.Length - offset;
+                    if (partial)
+                        length = Math.Min(length, content.Length / 2);
+                    await stream.WriteAsync(content.AsMemory(offset, length), ct);
+                    if (partial)
+                        await disconnect.Task.WaitAsync(ct);
+                }
+                catch (Exception ex) when (ex is IOException or OperationCanceledException or SocketException) { }
+            }
+        }
+
+        private async Task ServeLeaseAsync(NetworkStream stream, bool isHead, CancellationToken ct)
+        {
+            if (isHead)
+            {
+                await stream.WriteAsync("HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"u8.ToArray(), ct);
+                return;
+            }
+            var expired = Interlocked.Increment(ref leases) == 1;
+            var time = DateTimeOffset.UtcNow.AddMinutes(expired ? -1 : 5).ToUnixTimeSeconds();
+            var video = new Uri(new Uri(Source), $"{(expired ? "expired" : "renewed")}.mp4?expire={time}");
+            var response = JsonSerializer.SerializeToUtf8Bytes(new
+            {
+                title = "Signed URL fixture",
+                formats = new[] { new { url = video.AbsoluteUri, protocol = "http", width = 640, height = 360, vcodec = "h264", acodec = "aac" } }
+            });
+            var header = Encoding.ASCII.GetBytes($"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {response.Length}\r\nConnection: close\r\n\r\n");
+            await stream.WriteAsync(header, ct);
+            await stream.WriteAsync(response, ct);
+        }
+
+        public void Dispose()
+        {
+            lifetime.Cancel();
+            listener.Stop();
+            lifetime.Dispose();
+        }
+    }
+}

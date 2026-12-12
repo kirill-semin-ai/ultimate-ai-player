@@ -1,0 +1,18 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <OutputType>Exe</OutputType>
+    <AssemblyName>UltimateAIPlayer.Updater</AssemblyName>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Version>0.3.0</Version>
+    <EnableCompressionInSingleFile>true</EnableCompressionInSingleFile>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../Updates/UltimateAiPlayer.Updates.csproj" />
+    <EmbeddedResource Include="../../Install-Launcher.ps1" LogicalName="Install-Launcher.ps1" />
+    <EmbeddedResource Include="../../Rollback-Launcher.ps1" LogicalName="Rollback-Launcher.ps1" />
+    <EmbeddedResource Include="../Installer/Launcher.Install.psm1" LogicalName="Launcher.Install.psm1" />
+    <EmbeddedResource Include="../../browser/Register-BrowserHost.ps1" LogicalName="Register-BrowserHost.ps1" />
+  </ItemGroup>
+</Project>

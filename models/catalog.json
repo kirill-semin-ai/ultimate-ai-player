@@ -1,0 +1,370 @@
+{
+  "schemaVersion": 1,
+  "models": [
+    {
+      "directory": "onnx",
+      "file": "2xLiveActionV1_SPAN_490000.onnx",
+      "author": "jcj83429",
+      "version": "V1, 490000",
+      "license": "CC BY-NC-SA 4.0",
+      "url": "https://raw.githubusercontent.com/jcj83429/upscaling/f73a3a02874360ec6ced18f8bdd8e43b5d7bba57/2xLiveActionV1_SPAN/2xLiveActionV1_SPAN_490000.onnx",
+      "bytes": 1654748,
+      "sha256": "bfa72f3c6347076aed140d0836cee30c27ea434c047beeaf9466469483836ecc",
+      "onnx_version": "1.20.1",
+      "ir": 7,
+      "opsets": {
+        "ai.onnx": 14
+      },
+      "inputs": [
+        {
+          "type": "FLOAT",
+          "shape": [
+            "*",
+            3,
+            "*",
+            "*"
+          ]
+        }
+      ],
+      "outputs": [
+        {
+          "type": "FLOAT",
+          "shape": [
+            "*",
+            3,
+            "*",
+            "*"
+          ]
+        }
+      ],
+      "operators": {
+        "ai.onnx::Add": 6,
+        "ai.onnx::Clip": 1,
+        "ai.onnx::Concat": 1,
+        "ai.onnx::Constant": 52,
+        "ai.onnx::Conv": 22,
+        "ai.onnx::DepthToSpace": 1,
+        "ai.onnx::Mul": 18,
+        "ai.onnx::Sigmoid": 18,
+        "ai.onnx::Sub": 6
+      },
+      "external_tensors": 0,
+      "nonstandard_domains": [],
+      "local_functions": 0,
+      "checker": "passed"
+    },
+    {
+      "directory": "onnx",
+      "file": "2x_AnimeJaNai_HD_V3.1_Balanced_SPANF3_b8f64_unshuffle_fp16.onnx",
+      "author": "the-database",
+      "version": "HD V3.1 Balanced",
+      "license": "Условия распространения весов отдельно не подтверждены",
+      "url": "https://raw.githubusercontent.com/the-database/mpv-AnimeJaNai/65e5d6ae9e485934e4fa9df9bb185bb3784b3043/BuildMpvUpscale2xAnimeJaNai/mpv-upscale-2x_animejanai/animejanai/onnx/2x_AnimeJaNai_HD_V3.1_Balanced_SPANF3_b8f64_unshuffle_fp16.onnx",
+      "bytes": 1971970,
+      "sha256": "b308e93c3dda3c4f9f968295b2b7b8d1c0583a711bca53a08d51134d9d1cbd5c",
+      "onnx_version": "1.20.1",
+      "ir": 9,
+      "opsets": {
+        "ai.onnx": 20,
+        "com.microsoft.nchwc": 1,
+        "ai.onnx.ml": 5,
+        "ai.onnx.training": 1,
+        "ai.onnx.preview.training": 1,
+        "com.microsoft": 1,
+        "com.microsoft.experimental": 1,
+        "org.pytorch.aten": 1
+      },
+      "inputs": [
+        {
+          "type": "FLOAT16",
+          "shape": [
+            1,
+            3,
+            "*",
+            "*"
+          ]
+        }
+      ],
+      "outputs": [
+        {
+          "type": "FLOAT16",
+          "shape": [
+            "*",
+            3,
+            "*",
+            "*"
+          ]
+        }
+      ],
+      "operators": {
+        "ai.onnx::Add": 8,
+        "ai.onnx::Concat": 5,
+        "ai.onnx::Conv": 35,
+        "ai.onnx::DepthToSpace": 1,
+        "ai.onnx::Div": 2,
+        "ai.onnx::Gather": 6,
+        "ai.onnx::Mod": 4,
+        "ai.onnx::Mul": 12,
+        "ai.onnx::Pad": 1,
+        "ai.onnx::Relu": 16,
+        "ai.onnx::Reshape": 4,
+        "ai.onnx::Shape": 2,
+        "ai.onnx::Slice": 3,
+        "ai.onnx::Sub": 2,
+        "ai.onnx::Tanh": 8,
+        "ai.onnx::Transpose": 2,
+        "ai.onnx::Unsqueeze": 9
+      },
+      "external_tensors": 0,
+      "nonstandard_domains": [
+        "ai.onnx.preview.training",
+        "ai.onnx.training",
+        "com.microsoft",
+        "com.microsoft.experimental",
+        "com.microsoft.nchwc",
+        "org.pytorch.aten"
+      ],
+      "local_functions": 0,
+      "checker": "passed"
+    },
+    {
+      "directory": "onnx",
+      "file": "2x_AnimeJaNai_SD_V1beta34_Compact_1x3xHxW_dyn-HW_strong_fp16_op21_dynamo.onnx",
+      "author": "the-database",
+      "version": "SD V1 beta34",
+      "license": "Условия распространения весов отдельно не подтверждены",
+      "url": "https://raw.githubusercontent.com/the-database/mpv-AnimeJaNai/65e5d6ae9e485934e4fa9df9bb185bb3784b3043/BuildMpvUpscale2xAnimeJaNai/mpv-upscale-2x_animejanai/animejanai/onnx/2x_AnimeJaNai_SD_V1beta34_Compact_1x3xHxW_dyn-HW_strong_fp16_op21_dynamo.onnx",
+      "bytes": 1212903,
+      "sha256": "ded46591ddfaeb22b3daaf84ad7b36838335aa3efca66acfa36177ce4ab21eb5",
+      "onnx_version": "1.20.1",
+      "ir": 10,
+      "opsets": {
+        "ai.onnx": 21
+      },
+      "inputs": [
+        {
+          "type": "FLOAT16",
+          "shape": [
+            1,
+            3,
+            "*",
+            "*"
+          ]
+        }
+      ],
+      "outputs": [
+        {
+          "type": "FLOAT16",
+          "shape": [
+            1,
+            3,
+            "*",
+            "*"
+          ]
+        }
+      ],
+      "operators": {
+        "ai.onnx::Add": 1,
+        "ai.onnx::Conv": 18,
+        "ai.onnx::DepthToSpace": 1,
+        "ai.onnx::PRelu": 17,
+        "ai.onnx::Resize": 1
+      },
+      "external_tensors": 0,
+      "nonstandard_domains": [],
+      "local_functions": 0,
+      "checker": "passed"
+    },
+    {
+      "directory": "rife",
+      "file": "rife_v4.26.onnx",
+      "author": "hzwer и соавторы RIFE; сборка ONNX animejanai-inference",
+      "version": "4.26 Standard",
+      "license": "Лицензия конкретной ONNX-сборки отдельно не подтверждена",
+      "url": "https://github.com/the-database/animejanai-inference/releases/download/models-rife-fp16-2/rife-fp16-2.7z",
+      "bytes": 11391702,
+      "sha256": "3a683f91682a46021f715d7fdf3da46e0a37ee933c176efb0175728aafc977d0",
+      "onnx_version": "1.20.1",
+      "ir": 8,
+      "opsets": {
+        "ai.onnx": 16
+      },
+      "inputs": [
+        {
+          "type": "FLOAT16",
+          "shape": [
+            1,
+            11,
+            "*",
+            "*"
+          ]
+        }
+      ],
+      "outputs": [
+        {
+          "type": "FLOAT16",
+          "shape": [
+            1,
+            3,
+            -1,
+            -1
+          ]
+        }
+      ],
+      "operators": {
+        "ai.onnx::Add": 50,
+        "ai.onnx::Cast": 14,
+        "ai.onnx::Concat": 6,
+        "ai.onnx::Constant": 35,
+        "ai.onnx::Conv": 53,
+        "ai.onnx::ConvTranspose": 6,
+        "ai.onnx::DepthToSpace": 5,
+        "ai.onnx::GridSample": 5,
+        "ai.onnx::LeakyRelu": 53,
+        "ai.onnx::Mul": 54,
+        "ai.onnx::Reshape": 15,
+        "ai.onnx::Resize": 8,
+        "ai.onnx::Sigmoid": 1,
+        "ai.onnx::Split": 11,
+        "ai.onnx::Sub": 1,
+        "ai.onnx::Transpose": 5
+      },
+      "external_tensors": 0,
+      "nonstandard_domains": [],
+      "local_functions": 0,
+      "checker": "passed"
+    },
+    {
+      "directory": "rife",
+      "file": "rife_v4.26_heavy.onnx",
+      "author": "hzwer и соавторы RIFE; сборка ONNX animejanai-inference",
+      "version": "4.26 Heavy",
+      "license": "Лицензия конкретной ONNX-сборки отдельно не подтверждена",
+      "url": "https://github.com/the-database/animejanai-inference/releases/download/models-rife-fp16-2/rife-fp16-2.7z",
+      "bytes": 11508464,
+      "sha256": "418351da11dbb2ea39309fca0f444356e2a403e3854928d119777f9ac772c72f",
+      "onnx_version": "1.20.1",
+      "ir": 8,
+      "opsets": {
+        "ai.onnx": 16
+      },
+      "inputs": [
+        {
+          "type": "FLOAT16",
+          "shape": [
+            1,
+            11,
+            "*",
+            "*"
+          ]
+        }
+      ],
+      "outputs": [
+        {
+          "type": "FLOAT16",
+          "shape": [
+            1,
+            3,
+            -1,
+            -1
+          ]
+        }
+      ],
+      "operators": {
+        "ai.onnx::Add": 50,
+        "ai.onnx::Cast": 14,
+        "ai.onnx::Concat": 6,
+        "ai.onnx::Constant": 35,
+        "ai.onnx::Conv": 53,
+        "ai.onnx::ConvTranspose": 6,
+        "ai.onnx::DepthToSpace": 5,
+        "ai.onnx::GridSample": 5,
+        "ai.onnx::LeakyRelu": 53,
+        "ai.onnx::Mul": 54,
+        "ai.onnx::Reshape": 15,
+        "ai.onnx::Resize": 8,
+        "ai.onnx::Sigmoid": 1,
+        "ai.onnx::Split": 11,
+        "ai.onnx::Sub": 1,
+        "ai.onnx::Transpose": 5
+      },
+      "external_tensors": 0,
+      "nonstandard_domains": [],
+      "local_functions": 0,
+      "checker": "passed"
+    },
+    {
+      "directory": "onnx",
+      "file": "temporalfix_s3_v1_op18_fp16.onnx",
+      "author": "pifroggi; экспорт mpv-AnimeJaNai",
+      "version": "s3 v1",
+      "license": "Apache-2.0 (уведомление поставщика 3.13.0)",
+      "url": "https://raw.githubusercontent.com/the-database/mpv-AnimeJaNai/65e5d6ae9e485934e4fa9df9bb185bb3784b3043/BuildMpvUpscale2xAnimeJaNai/mpv-upscale-2x_animejanai/animejanai/onnx/temporalfix_s3_v1_op18_fp16.onnx",
+      "bytes": 1200722,
+      "sha256": "671aa090c89fa048dd3051551fe34f081291a902713831afedafa17fb7dda333",
+      "onnx_version": "1.20.1",
+      "ir": 8,
+      "opsets": {
+        "ai.onnx": 18
+      },
+      "inputs": [
+        {
+          "type": "FLOAT16",
+          "shape": [
+            1,
+            21,
+            "*",
+            "*"
+          ]
+        }
+      ],
+      "outputs": [
+        {
+          "type": "FLOAT16",
+          "shape": [
+            1,
+            3,
+            "*",
+            "*"
+          ]
+        }
+      ],
+      "operators": {
+        "ai.onnx::Abs": 3,
+        "ai.onnx::Add": 51,
+        "ai.onnx::Cast": 53,
+        "ai.onnx::Clip": 11,
+        "ai.onnx::Concat": 130,
+        "ai.onnx::Constant": 745,
+        "ai.onnx::ConstantOfShape": 14,
+        "ai.onnx::Conv": 44,
+        "ai.onnx::CumSum": 10,
+        "ai.onnx::Div": 9,
+        "ai.onnx::Equal": 13,
+        "ai.onnx::Expand": 23,
+        "ai.onnx::Gather": 30,
+        "ai.onnx::GridSample": 5,
+        "ai.onnx::LeakyRelu": 23,
+        "ai.onnx::Mul": 81,
+        "ai.onnx::Reciprocal": 10,
+        "ai.onnx::ReduceL2": 1,
+        "ai.onnx::ReduceMean": 1,
+        "ai.onnx::ReduceSum": 13,
+        "ai.onnx::Reshape": 47,
+        "ai.onnx::Resize": 31,
+        "ai.onnx::Shape": 74,
+        "ai.onnx::Sigmoid": 3,
+        "ai.onnx::Slice": 79,
+        "ai.onnx::Sub": 33,
+        "ai.onnx::Tanh": 1,
+        "ai.onnx::Transpose": 5,
+        "ai.onnx::Unsqueeze": 205,
+        "ai.onnx::Where": 13
+      },
+      "external_tensors": 0,
+      "nonstandard_domains": [],
+      "local_functions": 0,
+      "checker": "passed"
+    }
+  ]
+}

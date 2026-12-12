@@ -1,0 +1,351 @@
+<Window x:Class="UltimateAiPlayer.Windows.MainWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="Ultimate AI Player" Width="870" Height="690" MinWidth="580" MinHeight="485"
+        WindowStartupLocation="CenterScreen" FontFamily="Segoe UI" FontSize="14"
+        Background="{StaticResource Background}" Foreground="{StaticResource Foreground}"
+        UseLayoutRounding="True" SnapsToDevicePixels="True"
+        Loaded="WindowLoaded" Closing="WindowClosing" PreviewKeyDown="WindowKeyDown">
+    <Grid Margin="26,19,26,17">
+        <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+        <DockPanel Margin="0,0,0,19" LastChildFill="False">
+            <Border DockPanel.Dock="Left" Width="36" Height="36" CornerRadius="8" Background="{StaticResource Accent}">
+                <Path Data="M 0 0 L 11 7 L 0 14 Z" Fill="{StaticResource AccentText}"
+                      HorizontalAlignment="Center" VerticalAlignment="Center" Margin="2,0,0,0"/>
+            </Border>
+            <TextBlock DockPanel.Dock="Left" FontSize="23" FontWeight="SemiBold" VerticalAlignment="Center"
+                       Margin="11,0,0,0" Text="Ultimate AI Player"/>
+        </DockPanel>
+
+        <TabControl x:Name="Navigation" Grid.Row="1" AutomationProperties.Name="Разделы">
+            <TabItem x:Name="HomeTab" Header="_Главная">
+                <ScrollViewer x:Name="HomeScroll" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+                    <StackPanel>
+                        <Border x:Name="SourceArea" Background="{StaticResource Panel}" BorderBrush="{StaticResource Stroke}"
+                                BorderThickness="1" CornerRadius="10" Padding="19,17" AllowDrop="True"
+                                PreviewDragOver="SourceDragOver" PreviewDrop="SourceDrop">
+                            <StackPanel>
+                                <TextBlock Text="Воспроизведение" Style="{StaticResource SectionTitle}" Margin="0,0,0,14"/>
+                                <Label Content="_Ссылка или путь к видео" Target="{Binding ElementName=SourceInput}"
+                                       Style="{StaticResource FieldLabel}"/>
+                                <TextBox x:Name="SourceInput" TextChanged="SourceChanged" MaxLength="8192"
+                                         AutomationProperties.Name="Ссылка или путь к видео"
+                                         AutomationProperties.HelpText="Сюда можно перетащить локальный файл"/>
+                                <WrapPanel Margin="0,8,0,16">
+                                    <Button Content="Вставить" Click="PasteClicked" Margin="0,0,8,0"/>
+                                    <Button Content="Выбрать файл…" Click="SelectFileClicked"/>
+                                    <TextBlock Margin="12,0,0,0" VerticalAlignment="Center"
+                                               Text="Можно перетащить файл" Style="{StaticResource Hint}"/>
+                                </WrapPanel>
+                                <Grid>
+                                    <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="13"/><ColumnDefinition/></Grid.ColumnDefinitions>
+                                    <StackPanel>
+                                        <Label Content="_Качество" Target="{Binding ElementName=QualityInput}" Style="{StaticResource FieldLabel}"/>
+                                        <ComboBox x:Name="QualityInput" SelectedValuePath="Value" DisplayMemberPath="Label"
+                                                  AutomationProperties.Name="Качество"/>
+                                    </StackPanel>
+                                    <StackPanel Grid.Column="2">
+                                        <Label Content="_Режим" Target="{Binding ElementName=ModeInput}" Style="{StaticResource FieldLabel}"/>
+                                        <ComboBox x:Name="ModeInput" SelectedValuePath="Value" DisplayMemberPath="Label"
+                                                  AutomationProperties.Name="Режим"
+                                                  SelectionChanged="ModeChanged"/>
+                                    </StackPanel>
+                                </Grid>
+                                <WrapPanel Margin="0,14,0,0">
+                                    <Button x:Name="WatchButton" Content="_Смотреть" IsDefault="True" Click="WatchClicked"
+                                            MinWidth="118" Margin="0,0,8,6" Style="{StaticResource PrimaryButton}"/>
+                                    <Button x:Name="CancelButton" Content="Отменить анализ" IsEnabled="False"
+                                            Click="CancelClicked" Margin="0,0,8,6"/>
+                                    <Button x:Name="OpenBrowserButton" Content="Открыть страницу" IsEnabled="False"
+                                            Click="OpenBrowserClicked" Margin="0,0,0,6"/>
+                                </WrapPanel>
+                            </StackPanel>
+                        </Border>
+                        <Border Background="{StaticResource Panel}" BorderBrush="{StaticResource Stroke}"
+                                BorderThickness="1" CornerRadius="10" Padding="19,15" Margin="0,11,0,0">
+                            <StackPanel>
+                                <TextBlock x:Name="PlaybackTitleText" Visibility="Collapsed" FontSize="16" FontWeight="SemiBold"
+                                           TextTrimming="CharacterEllipsis" Margin="0,0,0,5"/>
+                                <TextBlock x:Name="PlaybackStatus" Text="Готов к воспроизведению" FontWeight="SemiBold"
+                                           TextWrapping="Wrap" AutomationProperties.LiveSetting="Polite"/>
+                                <ProgressBar x:Name="WorkProgress" Height="3" IsIndeterminate="True" Visibility="Collapsed"
+                                             Margin="0,9,0,0" Foreground="{StaticResource Accent}"
+                                             Background="{StaticResource Field}"/>
+                                <Grid Margin="0,10,0,0">
+                                    <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition/><ColumnDefinition/></Grid.ColumnDefinitions>
+                                    <StackPanel Margin="0,0,12,0">
+                                        <TextBlock Text="Выбрано" Style="{StaticResource Hint}" FontSize="12"/>
+                                        <TextBlock x:Name="SelectedQualityText" Text="—" TextWrapping="Wrap" Margin="0,4,0,0"/>
+                                    </StackPanel>
+                                    <StackPanel Grid.Column="1" Margin="0,0,12,0">
+                                        <TextBlock Text="Фактические параметры" Style="{StaticResource Hint}" FontSize="12"/>
+                                        <TextBlock x:Name="ActualText" Text="—" TextWrapping="Wrap" Margin="0,4,0,0"/>
+                                    </StackPanel>
+                                    <StackPanel Grid.Column="2">
+                                        <TextBlock Text="Ожидаемые параметры" Style="{StaticResource Hint}" FontSize="12"/>
+                                        <TextBlock x:Name="ExpectedText" Text="—" TextWrapping="Wrap" Margin="0,4,0,0"/>
+                                    </StackPanel>
+                                </Grid>
+                                <Grid x:Name="TrackControls" Visibility="Collapsed" Margin="0,13,0,0">
+                                    <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="13"/><ColumnDefinition/></Grid.ColumnDefinitions>
+                                    <StackPanel>
+                                        <Label Content="Озвучка" Target="{Binding ElementName=AudioTrackInput}" Style="{StaticResource FieldLabel}"/>
+                                        <ComboBox x:Name="AudioTrackInput" DisplayMemberPath="Label"
+                                                  SelectionChanged="AudioTrackChanged" AutomationProperties.Name="Аудиодорожка"/>
+                                    </StackPanel>
+                                    <StackPanel Grid.Column="2">
+                                        <Label Content="Субтитры" Target="{Binding ElementName=SubtitleTrackInput}" Style="{StaticResource FieldLabel}"/>
+                                        <ComboBox x:Name="SubtitleTrackInput" DisplayMemberPath="Label"
+                                                  SelectionChanged="SubtitleTrackChanged" AutomationProperties.Name="Субтитры"/>
+                                    </StackPanel>
+                                </Grid>
+                                <StackPanel x:Name="PlaybackIssue" Visibility="Collapsed" Margin="0,12,0,0">
+                                    <TextBlock x:Name="IssueIdentity" FontSize="12" Style="{StaticResource Hint}"/>
+                                    <TextBlock x:Name="IssueDetail" TextWrapping="Wrap" Margin="0,4,0,0" Visibility="Collapsed"/>
+                                    <TextBlock x:Name="IssueRecommendation" TextWrapping="Wrap" Margin="0,4,0,9"/>
+                                    <WrapPanel>
+                                        <Button x:Name="CopyPlaybackIssueButton" Content="Скопировать сведения об ошибке"
+                                                Click="CopyIssueClicked" Margin="0,0,8,4"/>
+                                        <Button x:Name="RetryOriginalButton" Content="Повторить в режиме «Оригинал»"
+                                                Click="RetryOriginalClicked" Margin="0,0,0,4" Visibility="Collapsed"/>
+                                    </WrapPanel>
+                                </StackPanel>
+                            </StackPanel>
+                        </Border>
+                        <Border x:Name="ContinueCard" Visibility="Collapsed" Background="{StaticResource Panel}"
+                                BorderBrush="{StaticResource Stroke}" BorderThickness="1" CornerRadius="10"
+                                Padding="19,15" Margin="0,11,0,0">
+                            <StackPanel>
+                                <TextBlock Text="Продолжить просмотр" FontWeight="SemiBold"/>
+                                <TextBlock x:Name="ContinueTitle" TextWrapping="Wrap" Margin="0,5,0,0"/>
+                                <TextBlock x:Name="ContinueDetail" Style="{StaticResource Hint}" Margin="0,3,0,0"/>
+                                <ProgressBar x:Name="ContinueProgress" Height="4" Margin="0,8,0,0"
+                                             Maximum="100" Foreground="{StaticResource Accent}" Background="{StaticResource Field}"/>
+                                <WrapPanel Margin="0,9,0,0">
+                                    <Button x:Name="ContinueRecentButton" Content="Продолжить" Click="ContinueRecentClicked"
+                                            Style="{StaticResource PrimaryButton}" Margin="0,0,8,0"/>
+                                    <Button x:Name="RestartRecentButton" Content="С начала" Click="RestartRecentClicked"/>
+                                </WrapPanel>
+                            </StackPanel>
+                        </Border>
+                    </StackPanel>
+                </ScrollViewer>
+            </TabItem>
+
+            <TabItem x:Name="QueueTab" Header="_Очередь">
+                <Border Background="{StaticResource Panel}" BorderBrush="{StaticResource Stroke}"
+                        BorderThickness="1" CornerRadius="10" Padding="19,16">
+                    <Grid>
+                        <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+                        <StackPanel>
+                            <TextBlock x:Name="QueueTitle" Text="Очередь и эпизоды" Style="{StaticResource SectionTitle}"/>
+                            <TextBlock x:Name="QueueStatus" Style="{StaticResource Hint}" Margin="0,5,0,7"/>
+                            <DockPanel Margin="0,0,0,8">
+                                <Button x:Name="QueueAddButton" DockPanel.Dock="Right" Content="Добавить" Click="QueueAddClicked" Margin="8,0,0,0"/>
+                                <TextBox x:Name="QueueInput" MaxLength="8192" AutomationProperties.Name="Ссылка или путь для добавления в очередь"
+                                         AutomationProperties.HelpText="Добавьте отдельное видео или ссылку на список"/>
+                            </DockPanel>
+                            <Grid>
+                                <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="12"/><ColumnDefinition/></Grid.ColumnDefinitions>
+                                <ComboBox x:Name="QueueQualityInput" SelectedValuePath="Value" DisplayMemberPath="Label"
+                                          SelectionChanged="QueuePreferencesChanged" AutomationProperties.Name="Качество для очереди"/>
+                                <ComboBox x:Name="QueueModeInput" Grid.Column="2" SelectedValuePath="Value" DisplayMemberPath="Label"
+                                          SelectionChanged="QueuePreferencesChanged" AutomationProperties.Name="Режим для очереди"/>
+                            </Grid>
+                            <WrapPanel Margin="0,8,0,6">
+                                <CheckBox x:Name="AutoNextInput" Content="Автопереход" Click="QueuePreferencesChecked" Margin="0,0,17,4"/>
+                                <CheckBox x:Name="SkipWatchedInput" Content="Пропускать просмотренные" Click="QueuePreferencesChecked" Margin="0,0,0,4"/>
+                            </WrapPanel>
+                        </StackPanel>
+                        <ListBox x:Name="QueueList" Grid.Row="1" Background="Transparent" BorderThickness="0"
+                                 ScrollViewer.HorizontalScrollBarVisibility="Disabled" SelectionChanged="QueueSelectionChanged"
+                                 MouseDoubleClick="QueueDoubleClicked" AutomationProperties.Name="Эпизоды">
+                            <ListBox.ItemTemplate>
+                                <DataTemplate>
+                                    <StackPanel>
+                                        <TextBlock Text="{Binding Title}" FontWeight="SemiBold" TextTrimming="CharacterEllipsis"/>
+                                        <TextBlock Text="{Binding Description}" Style="{StaticResource Hint}" FontSize="12" Margin="0,3,0,0"/>
+                                    </StackPanel>
+                                </DataTemplate>
+                            </ListBox.ItemTemplate>
+                        </ListBox>
+                        <WrapPanel Grid.Row="2" Margin="0,9,0,0">
+                            <Button x:Name="QueueContinueButton" Content="Продолжить очередь" Click="QueueContinueClicked" Style="{StaticResource PrimaryButton}" Margin="0,0,7,5"/>
+                            <Button x:Name="QueuePlayButton" Content="Смотреть выбранное" Click="QueuePlayClicked" Margin="0,0,7,5"/>
+                            <Button x:Name="QueuePreviousButton" Content="Предыдущий" Click="QueuePreviousClicked" Margin="0,0,7,5"/>
+                            <Button x:Name="QueueNextButton" Content="Следующий" Click="QueueNextClicked" Margin="0,0,7,5"/>
+                            <Button x:Name="QueueUpButton" Content="Выше" Click="QueueUpClicked" Margin="0,0,7,5"/>
+                            <Button x:Name="QueueDownButton" Content="Ниже" Click="QueueDownClicked" Margin="0,0,7,5"/>
+                            <Button x:Name="QueueRemoveButton" Content="Удалить" Click="QueueRemoveClicked" Margin="0,0,7,5"/>
+                            <Button x:Name="QueueFilesButton" Content="Файлы…" Click="QueueFilesClicked" Margin="0,0,7,5"/>
+                            <Button x:Name="QueueCancelButton" Content="Отменить анализ" Click="QueueCancelClicked" IsEnabled="False" Margin="0,0,0,5"/>
+                        </WrapPanel>
+                    </Grid>
+                </Border>
+            </TabItem>
+
+            <TabItem Header="_История">
+                <Border Background="{StaticResource Panel}" BorderBrush="{StaticResource Stroke}"
+                        BorderThickness="1" CornerRadius="10" Padding="19,17">
+                    <Grid>
+                        <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+                        <TextBlock Text="Недавние видео" Style="{StaticResource SectionTitle}"/>
+                        <TextBlock x:Name="HistoryHint" Grid.Row="1" Style="{StaticResource Hint}" Margin="0,7,0,11"/>
+                        <ListBox x:Name="HistoryList" Grid.Row="2" Background="Transparent" BorderThickness="0"
+                                 SelectionChanged="HistorySelectionChanged" MouseDoubleClick="HistoryDoubleClicked"
+                                 AutomationProperties.Name="Недавние видео">
+                            <ListBox.ItemTemplate>
+                                <DataTemplate>
+                                    <StackPanel>
+                                        <TextBlock Text="{Binding Title}" FontWeight="SemiBold" TextTrimming="CharacterEllipsis"/>
+                                        <TextBlock Text="{Binding Description}" Style="{StaticResource Hint}" FontSize="12" Margin="0,3,0,0"/>
+                                    </StackPanel>
+                                </DataTemplate>
+                            </ListBox.ItemTemplate>
+                        </ListBox>
+                        <WrapPanel Grid.Row="3" Margin="0,10,0,0">
+                            <Button x:Name="ResumeButton" Content="Продолжить" Click="ResumeClicked" Margin="0,0,8,0"
+                                    IsEnabled="False" Style="{StaticResource PrimaryButton}"/>
+                            <Button x:Name="RestartHistoryButton" Content="С начала" Click="RestartHistoryClicked" Margin="0,0,8,0" IsEnabled="False"/>
+                            <Button x:Name="RemoveButton" Content="Удалить запись" Click="RemoveClicked" Margin="0,0,8,0" IsEnabled="False"/>
+                            <Button x:Name="ClearButton" Content="Очистить историю…" Click="ClearClicked" IsEnabled="False"/>
+                        </WrapPanel>
+                    </Grid>
+                </Border>
+            </TabItem>
+
+            <TabItem x:Name="SettingsTab" Header="_Настройки">
+                <ScrollViewer x:Name="SettingsScroll" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+                    <Border Background="{StaticResource Panel}" BorderBrush="{StaticResource Stroke}"
+                            BorderThickness="1" CornerRadius="10" Padding="19,17">
+                        <StackPanel>
+                            <TextBlock Text="Настройки плеера" Style="{StaticResource SectionTitle}" Margin="0,0,0,15"/>
+                            <Label Content="Папка _mpv-AnimeJaNai" Target="{Binding ElementName=PlayerRootInput}"
+                                   Style="{StaticResource FieldLabel}"/>
+                            <DockPanel Margin="0,0,0,16">
+                                <Button DockPanel.Dock="Right" Content="Обзор…" Click="BrowsePlayerClicked" Margin="8,0,0,0"/>
+                                <TextBox x:Name="PlayerRootInput" MaxLength="1024" AutomationProperties.Name="Папка mpv-AnimeJaNai"/>
+                            </DockPanel>
+                            <Grid Margin="0,0,0,15">
+                                <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="13"/><ColumnDefinition/></Grid.ColumnDefinitions>
+                                <StackPanel>
+                                    <Label Content="К_ачество по умолчанию" Target="{Binding ElementName=DefaultQualityInput}"
+                                           Style="{StaticResource FieldLabel}"/>
+                                    <ComboBox x:Name="DefaultQualityInput" SelectedValuePath="Value" DisplayMemberPath="Label"
+                                              AutomationProperties.Name="Качество по умолчанию"/>
+                                </StackPanel>
+                                <StackPanel Grid.Column="2">
+                                    <Label Content="Р_ежим по умолчанию" Target="{Binding ElementName=DefaultModeInput}"
+                                           Style="{StaticResource FieldLabel}"/>
+                                    <ComboBox x:Name="DefaultModeInput" SelectedValuePath="Value" DisplayMemberPath="Label"
+                                              AutomationProperties.Name="Режим по умолчанию"/>
+                                </StackPanel>
+                            </Grid>
+                            <CheckBox x:Name="RememberModesInput" Content="Запоминать выбранный режим для сайта" Margin="0,0,0,10"/>
+                            <CheckBox x:Name="HistoryEnabledInput" Content="Сохранять историю просмотра" Margin="0,0,0,17"/>
+                            <Label Content="_Прокси" Target="{Binding ElementName=ProxyModeInput}" Style="{StaticResource FieldLabel}"/>
+                            <ComboBox x:Name="ProxyModeInput" SelectionChanged="ProxyModeChanged"
+                                      AutomationProperties.Name="Режим прокси" Margin="0,0,0,7">
+                                <ComboBoxItem Content="Системный"/>
+                                <ComboBoxItem Content="Ручной"/>
+                            </ComboBox>
+                            <TextBox x:Name="ProxyInput" IsEnabled="False" MaxLength="1024"
+                                     AutomationProperties.Name="Адрес прокси"
+                                     AutomationProperties.HelpText="HTTP-прокси без логина и пароля"/>
+                            <TextBlock Text="Для ручного прокси укажите адрес HTTP-прокси без логина и пароля."
+                                       Style="{StaticResource Hint}" Margin="0,6,0,14" FontSize="12"/>
+                            <Grid Margin="0,0,0,11">
+                                <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="13"/><ColumnDefinition/></Grid.ColumnDefinitions>
+                                <StackPanel>
+                                    <Label Content="Язык озвучки" Target="{Binding ElementName=AudioLanguageInput}" Style="{StaticResource FieldLabel}"/>
+                                    <TextBox x:Name="AudioLanguageInput" MaxLength="20" AutomationProperties.Name="Предпочтительный язык озвучки"/>
+                                </StackPanel>
+                                <StackPanel Grid.Column="2">
+                                    <Label Content="Язык субтитров" Target="{Binding ElementName=SubtitleLanguageInput}" Style="{StaticResource FieldLabel}"/>
+                                    <TextBox x:Name="SubtitleLanguageInput" MaxLength="20" AutomationProperties.Name="Предпочтительный язык субтитров"/>
+                                </StackPanel>
+                            </Grid>
+                            <TextBlock Text="Например, ru, en или ja." Style="{StaticResource Hint}" Margin="0,0,0,11" FontSize="12"/>
+                            <CheckBox x:Name="PreferredSubtitlesInput" Content="Показывать субтитры по умолчанию"
+                                      IsThreeState="True" ToolTip="Промежуточное положение сохраняет настройки mpv"
+                                      Margin="0,0,0,15"/>
+                            <Button x:Name="SaveSettingsButton" Content="Сохранить настройки" Click="SaveSettingsClicked"
+                                    Style="{StaticResource PrimaryButton}" HorizontalAlignment="Left"/>
+                        </StackPanel>
+                    </Border>
+                </ScrollViewer>
+            </TabItem>
+
+            <TabItem x:Name="UpdatesTab" Header="_Обновления">
+                <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+                    <Border Background="{StaticResource Panel}" BorderBrush="{StaticResource Stroke}"
+                            BorderThickness="1" CornerRadius="10" Padding="19,17">
+                        <StackPanel>
+                            <TextBlock Text="Обновления" Style="{StaticResource SectionTitle}"/>
+                            <TextBlock x:Name="UpdateVersions" Margin="0,9,0,4" TextWrapping="Wrap"/>
+                            <TextBlock x:Name="UpdateLastOutcome" Style="{StaticResource Hint}" Margin="0,0,0,5" Visibility="Collapsed"/>
+                            <TextBlock x:Name="UpdateStatus" Margin="0,3,0,8" Style="{StaticResource Hint}"
+                                       AutomationProperties.LiveSetting="Polite"/>
+                            <CheckBox x:Name="TestChannelInput" Content="Проверять тестовый канал" Margin="0,0,0,12"
+                                      Click="UpdateChannelChanged"/>
+                            <ProgressBar x:Name="UpdateProgressBar" Height="5" Visibility="Collapsed" Maximum="100"
+                                         Foreground="{StaticResource Accent}" Background="{StaticResource Field}" Margin="0,0,0,7"/>
+                            <TextBlock x:Name="UpdateTransferText" Style="{StaticResource Hint}" Margin="0,0,0,7"/>
+                            <WrapPanel Margin="0,0,0,10">
+                                <Button x:Name="CheckUpdateButton" Content="Проверить обновления" Click="CheckUpdateClicked"
+                                        Style="{StaticResource PrimaryButton}" Margin="0,0,7,6"/>
+                                <Button x:Name="DownloadUpdateButton" Content="Скачать обновление" Click="DownloadUpdateClicked"
+                                        IsEnabled="False" Margin="0,0,7,6"/>
+                                <Button x:Name="CancelUpdateButton" Content="Отменить" Click="CancelUpdateClicked"
+                                        IsEnabled="False" Margin="0,0,7,6"/>
+                                <Button x:Name="LocalUpdateButton" Content="Выбрать локальный ZIP…" Click="LocalUpdateClicked" Margin="0,0,7,6"/>
+                                <Button x:Name="InstallUpdateButton" Content="Установить и перезапустить…" Click="InstallUpdateClicked"
+                                        IsEnabled="False" Margin="0,0,7,6"/>
+                                <Button x:Name="RollbackUpdateButton" Content="Вернуть предыдущую версию…" Click="RollbackUpdateClicked"
+                                        IsEnabled="False" Margin="0,0,0,6"/>
+                            </WrapPanel>
+                            <TextBlock x:Name="UpdateNotes" TextWrapping="Wrap"/>
+                        </StackPanel>
+                    </Border>
+                </ScrollViewer>
+            </TabItem>
+
+            <TabItem x:Name="DiagnosticsTab" Header="_Диагностика">
+                <Border Background="{StaticResource Panel}" BorderBrush="{StaticResource Stroke}"
+                        BorderThickness="1" CornerRadius="10" Padding="19,17">
+                    <Grid>
+                        <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+                        <TextBlock Text="Компоненты и сеть" Style="{StaticResource SectionTitle}"/>
+                        <TextBlock x:Name="DiagnosticsStatus" Grid.Row="1" Text="Запустите проверку, чтобы увидеть состояние компонентов."
+                                   Style="{StaticResource Hint}" Margin="0,7,0,11" AutomationProperties.LiveSetting="Polite"/>
+                        <ListBox x:Name="DiagnosticList" Grid.Row="2" Background="Transparent" BorderThickness="0"
+                                 ScrollViewer.HorizontalScrollBarVisibility="Disabled"
+                                 AutomationProperties.Name="Результаты диагностики">
+                            <ListBox.ItemTemplate>
+                                <DataTemplate>
+                                    <Grid>
+                                        <Grid.ColumnDefinitions><ColumnDefinition Width="2*"/><ColumnDefinition Width="3*"/></Grid.ColumnDefinitions>
+                                        <TextBlock Text="{Binding Name}" TextWrapping="Wrap" FontWeight="SemiBold" Margin="0,0,12,0"/>
+                                        <TextBlock Grid.Column="1" Text="{Binding Status}" TextWrapping="Wrap"/>
+                                    </Grid>
+                                </DataTemplate>
+                            </ListBox.ItemTemplate>
+                        </ListBox>
+                        <WrapPanel Grid.Row="3" Margin="0,10,0,0">
+                            <Button x:Name="DiagnoseButton" Content="Проверить" Click="DiagnoseClicked" Margin="0,0,8,5"
+                                    Style="{StaticResource PrimaryButton}"/>
+                            <Button x:Name="UpdateButton" Content="Обновить yt-dlp…" Click="UpdateClicked" Margin="0,0,8,5"/>
+                            <Button x:Name="RestoreYtDlpButton" Content="Откатить yt-dlp…" Click="RestoreYtDlpClicked" Margin="0,0,8,5"/>
+                            <Button x:Name="CopyLastIssueButton" Content="Скопировать сведения об ошибке"
+                                    Click="CopyIssueClicked" Margin="0,0,8,5" IsEnabled="False"/>
+                            <Button x:Name="ExportButton" Content="Экспорт отчёта…" Click="ExportClicked" Margin="0,0,0,5"
+                                    IsEnabled="False"/>
+                        </WrapPanel>
+                    </Grid>
+                </Border>
+            </TabItem>
+        </TabControl>
+        <TextBlock x:Name="WindowStatus" Grid.Row="2" MinHeight="18" Margin="0,9,0,0" FontSize="12"
+                   Style="{StaticResource Hint}" AutomationProperties.LiveSetting="Polite"/>
+    </Grid>
+</Window>

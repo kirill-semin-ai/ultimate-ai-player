@@ -1,0 +1,699 @@
+{
+  "AnimeUltra": {
+    "models": [
+      "onnx/2x_AnimeJaNai_HD_V3.1_Balanced_SPANF3_b8f64_unshuffle_fp16.onnx",
+      "onnx/temporalfix_s3_v1_op18_fp16.onnx",
+      "rife/rife_v4.26_heavy.onnx"
+    ],
+    "settings": {
+      "chain_1_min_resolution": "1280x720",
+      "chain_1_max_resolution": "1920x1080",
+      "chain_1_min_fps": "23",
+      "chain_1_max_fps": "31",
+      "chain_1_model_1_resize_height_before_upscale": "0",
+      "chain_1_model_1_resize_factor_before_upscale": "100",
+      "chain_1_model_1_name": "2x_AnimeJaNai_HD_V3.1_Balanced_SPANF3_b8f64_unshuffle_fp16",
+      "chain_1_rife": "yes",
+      "chain_1_temporal_fix_model": "temporalfix_s3_v1_op18_fp16",
+      "chain_1_temporal_fix_scene_threshold": "0.15",
+      "chain_1_temporal_fix_before_upscale": "yes",
+      "chain_1_rife_model": "4262",
+      "chain_1_rife_factor_numerator": "5",
+      "chain_1_rife_factor_denominator": "2",
+      "chain_1_rife_before_upscale": "no",
+      "chain_1_rife_scene_detect_threshold": "0.150",
+      "chain_1_rife_scene_detect_enhanced": "yes",
+      "chain_1_rife_ensemble": "no",
+      "chain_2_min_resolution": "1280x720",
+      "chain_2_max_resolution": "1920x1080",
+      "chain_2_min_fps": "1",
+      "chain_2_max_fps": "60.01",
+      "chain_2_model_1_resize_height_before_upscale": "0",
+      "chain_2_model_1_resize_factor_before_upscale": "100",
+      "chain_2_model_1_name": "2x_AnimeJaNai_HD_V3.1_Balanced_SPANF3_b8f64_unshuffle_fp16",
+      "chain_2_rife": "no",
+      "chain_2_temporal_fix_model": "temporalfix_s3_v1_op18_fp16",
+      "chain_2_temporal_fix_scene_threshold": "0.15",
+      "chain_2_temporal_fix_before_upscale": "yes"
+    },
+    "mpv": {
+      "vf-remove": "@aji"
+    },
+    "defaultColorMode": "NaturalSDR",
+    "expectedScale": 2,
+    "eligibility": {
+      "minWidth": 1280,
+      "maxWidth": 1920,
+      "minHeight": 480,
+      "maxHeight": 1080,
+      "minPixels": 921600,
+      "maxPixels": 2073600,
+      "minFps": 1,
+      "maxFps": 60.01,
+      "sdrOnly": true
+    },
+    "stagingOnly": false,
+    "interpolation": {
+      "minFps": 23,
+      "maxFps": 31,
+      "numerator": 5,
+      "denominator": 2
+    },
+    "mpvProfiles": "[ultimate-ai-restore]\nprofile-cond=__GUARD__\nprofile-restore=copy\nvf-add=@aji:animejanai:lib=~~/../animejanai/inference/aji.dll:conf=~~/../animejanai/animejanai.conf:model-dir=~~/../animejanai/onnx:rife-model-dir=~~/../animejanai/rife:trtexec=~~/../animejanai/inference/trtexec.exe:stats=~~/../animejanai/currentanimejanai.log:slot=__SLOT__"
+  },
+  "CinemaNatural": {
+    "models": [
+      "onnx/2xLiveActionV1_SPAN_490000.onnx"
+    ],
+    "settings": {
+      "chain_1_min_resolution": "1280x720",
+      "chain_1_max_resolution": "1920x1080",
+      "chain_1_min_fps": "1",
+      "chain_1_max_fps": "60.01",
+      "chain_1_model_1_resize_height_before_upscale": "0",
+      "chain_1_model_1_resize_factor_before_upscale": "100",
+      "chain_1_model_1_name": "2xLiveActionV1_SPAN_490000",
+      "chain_1_rife": "no"
+    },
+    "mpv": {
+      "vf-remove": "@aji",
+      "deband": "no",
+      "glsl-shaders": ""
+    },
+    "defaultColorMode": "NaturalSDR",
+    "expectedScale": 2,
+    "eligibility": {
+      "minWidth": 1200,
+      "maxWidth": 1920,
+      "minHeight": 450,
+      "maxHeight": 1080,
+      "minPixels": 921600,
+      "maxPixels": 2073600,
+      "minFps": 1,
+      "maxFps": 60.01,
+      "sdrOnly": true
+    },
+    "stagingOnly": false,
+    "interpolation": null,
+    "mpvProfiles": "[ultimate-ai-restore]\nprofile-cond=__GUARD__\nprofile-restore=copy\nvf-add=@aji:animejanai:lib=~~/../animejanai/inference/aji.dll:conf=~~/../animejanai/animejanai.conf:model-dir=~~/../animejanai/onnx:rife-model-dir=~~/../animejanai/rife:trtexec=~~/../animejanai/inference/trtexec.exe:stats=~~/../animejanai/currentanimejanai.log:slot=__SLOT__"
+  },
+  "CinemaSmooth": {
+    "models": [
+      "onnx/2xLiveActionV1_SPAN_490000.onnx",
+      "rife/rife_v4.26.onnx"
+    ],
+    "settings": {
+      "chain_1_min_resolution": "1280x720",
+      "chain_1_max_resolution": "1920x1080",
+      "chain_1_min_fps": "23",
+      "chain_1_max_fps": "30.1",
+      "chain_1_model_1_resize_height_before_upscale": "0",
+      "chain_1_model_1_resize_factor_before_upscale": "100",
+      "chain_1_model_1_name": "2xLiveActionV1_SPAN_490000",
+      "chain_1_rife": "yes",
+      "chain_1_rife_model": "426",
+      "chain_1_rife_factor_numerator": "2",
+      "chain_1_rife_factor_denominator": "1",
+      "chain_1_rife_before_upscale": "yes",
+      "chain_1_rife_scene_detect_threshold": "0.150",
+      "chain_1_rife_scene_detect_enhanced": "yes",
+      "chain_1_rife_ensemble": "no",
+      "chain_2_min_resolution": "1280x720",
+      "chain_2_max_resolution": "1920x1080",
+      "chain_2_min_fps": "1",
+      "chain_2_max_fps": "60.01",
+      "chain_2_model_1_resize_height_before_upscale": "0",
+      "chain_2_model_1_resize_factor_before_upscale": "100",
+      "chain_2_model_1_name": "2xLiveActionV1_SPAN_490000",
+      "chain_2_rife": "no"
+    },
+    "mpv": {
+      "vf-remove": "@aji",
+      "deband": "no",
+      "glsl-shaders": ""
+    },
+    "defaultColorMode": "NaturalSDR",
+    "expectedScale": 2,
+    "eligibility": {
+      "minWidth": 1200,
+      "maxWidth": 1920,
+      "minHeight": 450,
+      "maxHeight": 1080,
+      "minPixels": 921600,
+      "maxPixels": 2073600,
+      "minFps": 1,
+      "maxFps": 60.01,
+      "sdrOnly": true
+    },
+    "stagingOnly": false,
+    "interpolation": {
+      "minFps": 23,
+      "maxFps": 30.1,
+      "numerator": 2,
+      "denominator": 1
+    },
+    "mpvProfiles": "[ultimate-ai-restore]\nprofile-cond=__GUARD__\nprofile-restore=copy\nvf-add=@aji:animejanai:lib=~~/../animejanai/inference/aji.dll:conf=~~/../animejanai/animejanai.conf:model-dir=~~/../animejanai/onnx:rife-model-dir=~~/../animejanai/rife:trtexec=~~/../animejanai/inference/trtexec.exe:stats=~~/../animejanai/currentanimejanai.log:slot=__SLOT__",
+    "archived": true
+  },
+  "Native4KHDR": {
+    "models": [],
+    "settings": {},
+    "mpv": {
+      "vf-remove": "@aji",
+      "deband": "no",
+      "glsl-shaders": ""
+    },
+    "defaultColorMode": "NativeHDR",
+    "expectedScale": 1,
+    "eligibility": null,
+    "stagingOnly": false,
+    "interpolation": null
+  },
+  "LowResAnime": {
+    "models": [
+      "onnx/2x_AnimeJaNai_SD_V1beta34_Compact_1x3xHxW_dyn-HW_strong_fp16_op21_dynamo.onnx"
+    ],
+    "settings": {
+      "chain_1_min_resolution": "480x360",
+      "chain_1_max_resolution": "1280x720",
+      "chain_1_min_fps": "1",
+      "chain_1_max_fps": "60.01",
+      "chain_1_model_1_resize_height_before_upscale": "0",
+      "chain_1_model_1_resize_factor_before_upscale": "100",
+      "chain_1_model_1_name": "2x_AnimeJaNai_SD_V1beta34_Compact_1x3xHxW_dyn-HW_strong_fp16_op21_dynamo",
+      "chain_1_rife": "no"
+    },
+    "mpv": {
+      "vf-remove": "@aji",
+      "deband": "no",
+      "glsl-shaders": ""
+    },
+    "defaultColorMode": "NaturalSDR",
+    "expectedScale": 2,
+    "eligibility": {
+      "minWidth": 480,
+      "maxWidth": 1280,
+      "minHeight": 360,
+      "maxHeight": 720,
+      "minPixels": 172800,
+      "maxPixels": 921600,
+      "minFps": 1,
+      "maxFps": 60.01,
+      "sdrOnly": true
+    },
+    "stagingOnly": false,
+    "interpolation": null,
+    "mpvProfiles": "[ultimate-ai-restore]\nprofile-cond=__GUARD__\nprofile-restore=copy\nvf-add=@aji:animejanai:lib=~~/../animejanai/inference/aji.dll:conf=~~/../animejanai/animejanai.conf:model-dir=~~/../animejanai/onnx:rife-model-dir=~~/../animejanai/rife:trtexec=~~/../animejanai/inference/trtexec.exe:stats=~~/../animejanai/currentanimejanai.log:slot=__SLOT__"
+  },
+  "LowResCinema": {
+    "models": [
+      "onnx/2xLiveActionV1_SPAN_490000.onnx"
+    ],
+    "settings": {
+      "chain_1_min_resolution": "480x360",
+      "chain_1_max_resolution": "1280x720",
+      "chain_1_min_fps": "1",
+      "chain_1_max_fps": "60.01",
+      "chain_1_model_1_resize_height_before_upscale": "0",
+      "chain_1_model_1_resize_factor_before_upscale": "100",
+      "chain_1_model_1_name": "2xLiveActionV1_SPAN_490000",
+      "chain_1_rife": "no"
+    },
+    "mpv": {
+      "vf-remove": "@aji",
+      "deband": "no",
+      "glsl-shaders": ""
+    },
+    "defaultColorMode": "NaturalSDR",
+    "expectedScale": 2,
+    "eligibility": {
+      "minWidth": 480,
+      "maxWidth": 1280,
+      "minHeight": 360,
+      "maxHeight": 720,
+      "minPixels": 172800,
+      "maxPixels": 921600,
+      "minFps": 1,
+      "maxFps": 60.01,
+      "sdrOnly": true
+    },
+    "stagingOnly": false,
+    "interpolation": null,
+    "mpvProfiles": "[ultimate-ai-restore]\nprofile-cond=__GUARD__\nprofile-restore=copy\nvf-add=@aji:animejanai:lib=~~/../animejanai/inference/aji.dll:conf=~~/../animejanai/animejanai.conf:model-dir=~~/../animejanai/onnx:rife-model-dir=~~/../animejanai/rife:trtexec=~~/../animejanai/inference/trtexec.exe:stats=~~/../animejanai/currentanimejanai.log:slot=__SLOT__"
+  },
+  "Original": {
+    "models": [],
+    "settings": {},
+    "mpv": {
+      "vf-remove": "@aji",
+      "deband": "no",
+      "glsl-shaders": ""
+    },
+    "defaultColorMode": "NaturalSDR",
+    "expectedScale": 1,
+    "eligibility": null,
+    "stagingOnly": true,
+    "interpolation": null
+  },
+  "CinemaSmooth60": {
+    "models": [
+      "onnx/2xLiveActionV1_SPAN_490000.onnx",
+      "rife/rife_v4.26.onnx"
+    ],
+    "settings": {
+      "chain_1_min_resolution": "1280x720",
+      "chain_1_max_resolution": "1920x1080",
+      "chain_1_min_fps": "23",
+      "chain_1_max_fps": "24.1",
+      "chain_1_model_1_resize_height_before_upscale": "0",
+      "chain_1_model_1_resize_factor_before_upscale": "100",
+      "chain_1_model_1_name": "2xLiveActionV1_SPAN_490000",
+      "chain_1_rife": "yes",
+      "chain_1_rife_model": "426",
+      "chain_1_rife_factor_numerator": "5",
+      "chain_1_rife_factor_denominator": "2",
+      "chain_1_rife_before_upscale": "yes",
+      "chain_1_rife_scene_detect_threshold": "0.150",
+      "chain_1_rife_scene_detect_enhanced": "yes",
+      "chain_1_rife_ensemble": "no",
+      "chain_2_min_resolution": "1280x720",
+      "chain_2_max_resolution": "1920x1080",
+      "chain_2_min_fps": "1",
+      "chain_2_max_fps": "60.01",
+      "chain_2_model_1_resize_height_before_upscale": "0",
+      "chain_2_model_1_resize_factor_before_upscale": "100",
+      "chain_2_model_1_name": "2xLiveActionV1_SPAN_490000",
+      "chain_2_rife": "no"
+    },
+    "mpv": {
+      "vf-remove": "@aji",
+      "deband": "no",
+      "glsl-shaders": ""
+    },
+    "defaultColorMode": "NaturalSDR",
+    "expectedScale": 2,
+    "eligibility": {
+      "minWidth": 1200,
+      "maxWidth": 1920,
+      "minHeight": 450,
+      "maxHeight": 1080,
+      "minPixels": 921600,
+      "maxPixels": 2073600,
+      "minFps": 1,
+      "maxFps": 60.01,
+      "sdrOnly": true
+    },
+    "stagingOnly": true,
+    "interpolation": {
+      "minFps": 23,
+      "maxFps": 24.1,
+      "numerator": 5,
+      "denominator": 2
+    },
+    "mpvProfiles": "[ultimate-ai-restore]\nprofile-cond=__GUARD__\nprofile-restore=copy\nvf-add=@aji:animejanai:lib=~~/../animejanai/inference/aji.dll:conf=~~/../animejanai/animejanai.conf:model-dir=~~/../animejanai/onnx:rife-model-dir=~~/../animejanai/rife:trtexec=~~/../animejanai/inference/trtexec.exe:stats=~~/../animejanai/currentanimejanai.log:slot=__SLOT__",
+    "archived": true
+  },
+  "CinemaHeavy48": {
+    "models": [
+      "onnx/2xLiveActionV1_SPAN_490000.onnx",
+      "rife/rife_v4.26_heavy.onnx"
+    ],
+    "settings": {
+      "chain_1_min_resolution": "1280x720",
+      "chain_1_max_resolution": "1920x1080",
+      "chain_1_min_fps": "23",
+      "chain_1_max_fps": "30.1",
+      "chain_1_model_1_resize_height_before_upscale": "0",
+      "chain_1_model_1_resize_factor_before_upscale": "100",
+      "chain_1_model_1_name": "2xLiveActionV1_SPAN_490000",
+      "chain_1_rife": "yes",
+      "chain_1_rife_model": "4262",
+      "chain_1_rife_factor_numerator": "2",
+      "chain_1_rife_factor_denominator": "1",
+      "chain_1_rife_before_upscale": "yes",
+      "chain_1_rife_scene_detect_threshold": "0.150",
+      "chain_1_rife_scene_detect_enhanced": "yes",
+      "chain_1_rife_ensemble": "no",
+      "chain_2_min_resolution": "1280x720",
+      "chain_2_max_resolution": "1920x1080",
+      "chain_2_min_fps": "1",
+      "chain_2_max_fps": "60.01",
+      "chain_2_model_1_resize_height_before_upscale": "0",
+      "chain_2_model_1_resize_factor_before_upscale": "100",
+      "chain_2_model_1_name": "2xLiveActionV1_SPAN_490000",
+      "chain_2_rife": "no"
+    },
+    "mpv": {
+      "vf-remove": "@aji",
+      "deband": "no",
+      "glsl-shaders": ""
+    },
+    "defaultColorMode": "NaturalSDR",
+    "expectedScale": 2,
+    "eligibility": {
+      "minWidth": 1200,
+      "maxWidth": 1920,
+      "minHeight": 450,
+      "maxHeight": 1080,
+      "minPixels": 921600,
+      "maxPixels": 2073600,
+      "minFps": 1,
+      "maxFps": 60.01,
+      "sdrOnly": true
+    },
+    "stagingOnly": true,
+    "interpolation": {
+      "minFps": 23,
+      "maxFps": 30.1,
+      "numerator": 2,
+      "denominator": 1
+    },
+    "mpvProfiles": "[ultimate-ai-restore]\nprofile-cond=__GUARD__\nprofile-restore=copy\nvf-add=@aji:animejanai:lib=~~/../animejanai/inference/aji.dll:conf=~~/../animejanai/animejanai.conf:model-dir=~~/../animejanai/onnx:rife-model-dir=~~/../animejanai/rife:trtexec=~~/../animejanai/inference/trtexec.exe:stats=~~/../animejanai/currentanimejanai.log:slot=__SLOT__",
+    "archived": true
+  },
+  "CinemaHeavyAfter48": {
+    "models": [
+      "onnx/2xLiveActionV1_SPAN_490000.onnx",
+      "rife/rife_v4.26_heavy.onnx"
+    ],
+    "settings": {
+      "chain_1_min_resolution": "1280x720",
+      "chain_1_max_resolution": "1920x1080",
+      "chain_1_min_fps": "23",
+      "chain_1_max_fps": "30.1",
+      "chain_1_model_1_resize_height_before_upscale": "0",
+      "chain_1_model_1_resize_factor_before_upscale": "100",
+      "chain_1_model_1_name": "2xLiveActionV1_SPAN_490000",
+      "chain_1_rife": "yes",
+      "chain_1_rife_model": "4262",
+      "chain_1_rife_factor_numerator": "2",
+      "chain_1_rife_factor_denominator": "1",
+      "chain_1_rife_before_upscale": "no",
+      "chain_1_rife_scene_detect_threshold": "0.150",
+      "chain_1_rife_scene_detect_enhanced": "yes",
+      "chain_1_rife_ensemble": "no",
+      "chain_2_min_resolution": "1280x720",
+      "chain_2_max_resolution": "1920x1080",
+      "chain_2_min_fps": "1",
+      "chain_2_max_fps": "60.01",
+      "chain_2_model_1_resize_height_before_upscale": "0",
+      "chain_2_model_1_resize_factor_before_upscale": "100",
+      "chain_2_model_1_name": "2xLiveActionV1_SPAN_490000",
+      "chain_2_rife": "no"
+    },
+    "mpv": {
+      "vf-remove": "@aji",
+      "deband": "no",
+      "glsl-shaders": ""
+    },
+    "defaultColorMode": "NaturalSDR",
+    "expectedScale": 2,
+    "eligibility": {
+      "minWidth": 1200,
+      "maxWidth": 1920,
+      "minHeight": 450,
+      "maxHeight": 1080,
+      "minPixels": 921600,
+      "maxPixels": 2073600,
+      "minFps": 1,
+      "maxFps": 60.01,
+      "sdrOnly": true
+    },
+    "stagingOnly": true,
+    "interpolation": {
+      "minFps": 23,
+      "maxFps": 30.1,
+      "numerator": 2,
+      "denominator": 1
+    },
+    "mpvProfiles": "[ultimate-ai-restore]\nprofile-cond=__GUARD__\nprofile-restore=copy\nvf-add=@aji:animejanai:lib=~~/../animejanai/inference/aji.dll:conf=~~/../animejanai/animejanai.conf:model-dir=~~/../animejanai/onnx:rife-model-dir=~~/../animejanai/rife:trtexec=~~/../animejanai/inference/trtexec.exe:stats=~~/../animejanai/currentanimejanai.log:slot=__SLOT__",
+    "archived": true
+  },
+  "CinemaSmoothTensorRT": {
+    "models": [
+      "onnx/2xLiveActionV1_SPAN_490000.onnx",
+      "rife/rife_v4.26.onnx"
+    ],
+    "settings": {
+      "chain_1_min_resolution": "1280x720",
+      "chain_1_max_resolution": "1920x1080",
+      "chain_1_min_fps": "23",
+      "chain_1_max_fps": "30.1",
+      "chain_1_model_1_resize_height_before_upscale": "0",
+      "chain_1_model_1_resize_factor_before_upscale": "100",
+      "chain_1_model_1_name": "2xLiveActionV1_SPAN_490000",
+      "chain_1_rife": "yes",
+      "chain_1_rife_model": "426",
+      "chain_1_rife_factor_numerator": "2",
+      "chain_1_rife_factor_denominator": "1",
+      "chain_1_rife_before_upscale": "yes",
+      "chain_1_rife_scene_detect_threshold": "0.150",
+      "chain_1_rife_scene_detect_enhanced": "yes",
+      "chain_1_rife_ensemble": "no",
+      "chain_2_min_resolution": "1280x720",
+      "chain_2_max_resolution": "1920x1080",
+      "chain_2_min_fps": "1",
+      "chain_2_max_fps": "60.01",
+      "chain_2_model_1_resize_height_before_upscale": "0",
+      "chain_2_model_1_resize_factor_before_upscale": "100",
+      "chain_2_model_1_name": "2xLiveActionV1_SPAN_490000",
+      "chain_2_rife": "no"
+    },
+    "mpv": {
+      "vf-remove": "@aji",
+      "deband": "no",
+      "glsl-shaders": ""
+    },
+    "defaultColorMode": "NaturalSDR",
+    "expectedScale": 2,
+    "eligibility": {
+      "minWidth": 1200,
+      "maxWidth": 1920,
+      "minHeight": 450,
+      "maxHeight": 1080,
+      "minPixels": 921600,
+      "maxPixels": 2073600,
+      "minFps": 1,
+      "maxFps": 60.01,
+      "sdrOnly": true
+    },
+    "stagingOnly": true,
+    "interpolation": {
+      "minFps": 23,
+      "maxFps": 30.1,
+      "numerator": 2,
+      "denominator": 1
+    },
+    "globals": {
+      "backend": "CUDA",
+      "native": "off"
+    },
+    "mpvProfiles": "[ultimate-ai-restore]\nprofile-cond=__GUARD__\nprofile-restore=copy\nvf-add=@aji:animejanai:lib=~~/../animejanai/inference/aji.dll:conf=~~/../animejanai/animejanai.conf:model-dir=~~/../animejanai/onnx:rife-model-dir=~~/../animejanai/rife:trtexec=~~/../animejanai/inference/trtexec.exe:stats=~~/../animejanai/currentanimejanai.log:slot=__SLOT__",
+    "archived": true
+  },
+  "CinemaTemporal": {
+    "models": [
+      "onnx/2xLiveActionV1_SPAN_490000.onnx",
+      "onnx/temporalfix_s3_v1_op18_fp16.onnx",
+      "rife/rife_v4.26.onnx"
+    ],
+    "settings": {
+      "chain_1_min_resolution": "1280x720",
+      "chain_1_max_resolution": "1920x1080",
+      "chain_1_min_fps": "23",
+      "chain_1_max_fps": "30.1",
+      "chain_1_model_1_resize_height_before_upscale": "0",
+      "chain_1_model_1_resize_factor_before_upscale": "100",
+      "chain_1_model_1_name": "2xLiveActionV1_SPAN_490000",
+      "chain_1_rife": "yes",
+      "chain_1_temporal_fix_model": "temporalfix_s3_v1_op18_fp16",
+      "chain_1_temporal_fix_scene_threshold": "0.15",
+      "chain_1_temporal_fix_before_upscale": "yes",
+      "chain_1_rife_model": "426",
+      "chain_1_rife_factor_numerator": "2",
+      "chain_1_rife_factor_denominator": "1",
+      "chain_1_rife_before_upscale": "yes",
+      "chain_1_rife_scene_detect_threshold": "0.150",
+      "chain_1_rife_scene_detect_enhanced": "yes",
+      "chain_1_rife_ensemble": "no",
+      "chain_2_min_resolution": "1280x720",
+      "chain_2_max_resolution": "1920x1080",
+      "chain_2_min_fps": "1",
+      "chain_2_max_fps": "60.01",
+      "chain_2_model_1_resize_height_before_upscale": "0",
+      "chain_2_model_1_resize_factor_before_upscale": "100",
+      "chain_2_model_1_name": "2xLiveActionV1_SPAN_490000",
+      "chain_2_rife": "no",
+      "chain_2_temporal_fix_model": "temporalfix_s3_v1_op18_fp16",
+      "chain_2_temporal_fix_scene_threshold": "0.15",
+      "chain_2_temporal_fix_before_upscale": "yes"
+    },
+    "mpv": {
+      "vf-remove": "@aji",
+      "deband": "no",
+      "glsl-shaders": ""
+    },
+    "defaultColorMode": "NaturalSDR",
+    "expectedScale": 2,
+    "eligibility": {
+      "minWidth": 1200,
+      "maxWidth": 1920,
+      "minHeight": 450,
+      "maxHeight": 1080,
+      "minPixels": 921600,
+      "maxPixels": 2073600,
+      "minFps": 1,
+      "maxFps": 60.01,
+      "sdrOnly": true
+    },
+    "stagingOnly": true,
+    "interpolation": {
+      "minFps": 23,
+      "maxFps": 30.1,
+      "numerator": 2,
+      "denominator": 1
+    },
+    "mpvProfiles": "[ultimate-ai-restore]\nprofile-cond=__GUARD__\nprofile-restore=copy\nvf-add=@aji:animejanai:lib=~~/../animejanai/inference/aji.dll:conf=~~/../animejanai/animejanai.conf:model-dir=~~/../animejanai/onnx:rife-model-dir=~~/../animejanai/rife:trtexec=~~/../animejanai/inference/trtexec.exe:stats=~~/../animejanai/currentanimejanai.log:slot=__SLOT__",
+    "archived": true
+  },
+  "CinemaUltra": {
+    "models": [
+      "onnx/2xLiveActionV1_SPAN_490000.onnx",
+      "rife/rife_v4.26.onnx"
+    ],
+    "settings": {
+      "chain_1_min_resolution": "1280x720",
+      "chain_1_max_resolution": "1920x1080",
+      "chain_1_min_fps": "23",
+      "chain_1_max_fps": "24",
+      "chain_1_model_1_resize_height_before_upscale": "0",
+      "chain_1_model_1_resize_factor_before_upscale": "100",
+      "chain_1_model_1_name": "2xLiveActionV1_SPAN_490000",
+      "chain_1_rife": "yes",
+      "chain_1_rife_model": "426",
+      "chain_1_rife_factor_numerator": "5",
+      "chain_1_rife_factor_denominator": "2",
+      "chain_1_rife_before_upscale": "yes",
+      "chain_1_rife_scene_detect_threshold": "0.150",
+      "chain_1_rife_scene_detect_enhanced": "yes",
+      "chain_1_rife_ensemble": "no",
+      "chain_2_min_resolution": "1280x720",
+      "chain_2_max_resolution": "1920x1080",
+      "chain_2_min_fps": "24",
+      "chain_2_max_fps": "30",
+      "chain_2_model_1_resize_height_before_upscale": "0",
+      "chain_2_model_1_resize_factor_before_upscale": "100",
+      "chain_2_model_1_name": "2xLiveActionV1_SPAN_490000",
+      "chain_2_rife": "yes",
+      "chain_2_rife_model": "426",
+      "chain_2_rife_factor_numerator": "2",
+      "chain_2_rife_factor_denominator": "1",
+      "chain_2_rife_before_upscale": "yes",
+      "chain_2_rife_scene_detect_threshold": "0.150",
+      "chain_2_rife_scene_detect_enhanced": "yes",
+      "chain_2_rife_ensemble": "no",
+      "chain_3_min_resolution": "1280x720",
+      "chain_3_max_resolution": "1920x1080",
+      "chain_3_min_fps": "1",
+      "chain_3_max_fps": "60.01",
+      "chain_3_model_1_resize_height_before_upscale": "0",
+      "chain_3_model_1_resize_factor_before_upscale": "100",
+      "chain_3_model_1_name": "2xLiveActionV1_SPAN_490000",
+      "chain_3_rife": "no"
+    },
+    "mpv": {},
+    "defaultColorMode": "InstalledColor",
+    "expectedScale": 2,
+    "eligibility": {
+      "minWidth": 1200,
+      "maxWidth": 1920,
+      "minHeight": 450,
+      "maxHeight": 1080,
+      "minPixels": 921600,
+      "maxPixels": 2073600,
+      "minFps": 1,
+      "maxFps": 60.01,
+      "sdrOnly": true
+    },
+    "stagingOnly": false,
+    "interpolation": [
+      {
+        "minFps": 23,
+        "maxFps": 24,
+        "numerator": 5,
+        "denominator": 2
+      },
+      {
+        "minFps": 24,
+        "maxFps": 30,
+        "numerator": 2,
+        "denominator": 1
+      }
+    ],
+    "mpvProfiles": "[ultimate-ai-cinema-ultra-active]\nprofile-cond=__GUARD__\nprofile-restore=copy\nvf-add=@ultimate-ai-cinema:animejanai:lib=~~/../animejanai/inference/aji_cuda.dll:conf=~~/../animejanai/animejanai.conf:model-dir=~~/../animejanai/onnx:rife-model-dir=~~/../animejanai/rife:stats=~~/../animejanai/ultra-cinema-native.log:slot=__SLOT__",
+    "preserveUserColor": true,
+    "requireNativeCuda": true,
+    "cinemaMpvProfile": "ultimate-ai-cinema-ultra",
+    "archived": true
+  },
+  "CinemaBalanced": {
+    "models": [
+      "onnx/2xLiveActionV1_SPAN_490000.onnx",
+      "rife/rife_v4.26_heavy.onnx"
+    ],
+    "settings": {
+      "chain_1_min_resolution": "1280x720",
+      "chain_1_max_resolution": "1920x1080",
+      "chain_1_min_fps": "23.976",
+      "chain_1_max_fps": "24",
+      "chain_1_model_1_resize_height_before_upscale": "0",
+      "chain_1_model_1_resize_factor_before_upscale": "100",
+      "chain_1_model_1_name": "2xLiveActionV1_SPAN_490000",
+      "chain_1_rife": "yes",
+      "chain_1_rife_model": "4262",
+      "chain_1_rife_factor_numerator": "2",
+      "chain_1_rife_factor_denominator": "1",
+      "chain_1_rife_before_upscale": "no",
+      "chain_1_rife_scene_detect_threshold": "0.150",
+      "chain_1_rife_scene_detect_enhanced": "yes",
+      "chain_1_rife_ensemble": "no",
+      "chain_2_min_resolution": "1280x720",
+      "chain_2_max_resolution": "1920x1080",
+      "chain_2_min_fps": "1",
+      "chain_2_max_fps": "60.01",
+      "chain_2_model_1_resize_height_before_upscale": "0",
+      "chain_2_model_1_resize_factor_before_upscale": "100",
+      "chain_2_model_1_name": "2xLiveActionV1_SPAN_490000",
+      "chain_2_rife": "no"
+    },
+    "mpv": {},
+    "defaultColorMode": "InstalledColor",
+    "expectedScale": 2,
+    "eligibility": {
+      "minWidth": 1200,
+      "maxWidth": 1920,
+      "minHeight": 450,
+      "maxHeight": 1080,
+      "minPixels": 921600,
+      "maxPixels": 2073600,
+      "minFps": 1,
+      "maxFps": 60.01,
+      "sdrOnly": true
+    },
+    "stagingOnly": false,
+    "interpolation": {
+      "minFps": 23.976,
+      "maxFps": 24,
+      "numerator": 2,
+      "denominator": 1
+    },
+    "mpvProfiles": "[ultimate-ai-cinema-balanced-active]\nprofile-cond=__GUARD__\nprofile-restore=copy\nvf-add=@ultimate-ai-cinema:animejanai:lib=~~/../animejanai/inference/aji_cuda.dll:conf=~~/../animejanai/animejanai.conf:model-dir=~~/../animejanai/onnx:rife-model-dir=~~/../animejanai/rife:stats=~~/../animejanai/balanced-cinema-native.log:slot=__SLOT__",
+    "preserveUserColor": true,
+    "requireNativeCuda": true,
+    "cinemaMpvProfile": "ultimate-ai-cinema-balanced",
+    "cinemaSessionOptions": {
+      "deband": "no",
+      "target-peak": "700"
+    }
+  }
+}

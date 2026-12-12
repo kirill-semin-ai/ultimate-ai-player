@@ -1,0 +1,14 @@
+{
+  "manifest_version": 3,
+  "name": "Ultimate AI Player",
+  "version": "0.3.0",
+  "description": "Открывает выбранную страницу или ссылку в Ultimate AI Player.",
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAqnx2JspO8W9Vb7HdXV+MGc3ywtUj35dKDvVFvO5UqehRMs9jNg30zPXDPG9+cS41cYrApWY4yeVqZLt2rbkgElICtXfvT/wLjMFtSQ7sDAwmCsgyWx3oyJ0AjjIX8gx7G6xhbOVrVcrW3P0zwtvamAGJ+xcT3QoMTBYzg80K9VoWFq8/8zbRLW+oGtoQpU4jy76MSsY5Wd9x61p0gZ6+fpfEbvt0feg5cqRJt7H8JFgQJWg+XyL9zLqmXcnbJIncgi1w0aTT/gMfh4n2ZBANM/3jIVX0Yz3s2/A6UTyOAniQHuuODDJ51Yc6bLWDGGPvbF9v1MTgLADNYynETyi40QIDAQAB",
+  "permissions": ["contextMenus", "nativeMessaging", "activeTab"],
+  "action": {
+    "default_title": "Открыть страницу в Ultimate AI Player"
+  },
+  "background": {
+    "service_worker": "background.js"
+  }
+}

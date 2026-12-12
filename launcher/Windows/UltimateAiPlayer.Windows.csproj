@@ -1,0 +1,21 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net10.0-windows</TargetFramework>
+    <UseWPF>true</UseWPF>
+    <EnableWindowsTargeting>true</EnableWindowsTargeting>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <AssemblyName>UltimateAIPlayer</AssemblyName>
+    <RootNamespace>UltimateAiPlayer.Windows</RootNamespace>
+    <Version>0.3.0</Version>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <ApplicationManifest>app.manifest</ApplicationManifest>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../App/UltimateAiPlayer.App.csproj"/>
+    <ProjectReference Include="../Updates/UltimateAiPlayer.Updates.csproj"/>
+    <Compile Include="../BrowserHost/BrowserWire.cs" Link="Browser/BrowserWire.cs"/>
+    <Compile Include="../BrowserHost/BrowserPipe.cs" Link="Browser/BrowserPipe.cs"/>
+  </ItemGroup>
+</Project>

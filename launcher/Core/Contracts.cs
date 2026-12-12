@@ -1,0 +1,52 @@
+namespace UltimateAiPlayer.Core;
+
+public enum VideoQuality { Auto = 0, P480 = 480, P720 = 720, P1080 = 1080, P1440 = 1440, P2160 = 2160 }
+public enum PlaybackMode { Auto, Cinema, Anime, Original }
+public enum ResolveError
+{
+    InvalidInput, Unsupported, AccessDenied, RateLimited, Network, MissingDependency,
+    Timeout, NoFormats, UnsafeAddress, Unknown
+}
+
+public sealed class ResolveException(ResolveError reason, string message) : Exception(message)
+{
+    public ResolveError Reason { get; } = reason;
+}
+
+public sealed record ResolverOptions(string PlayerRoot, string? Proxy = null);
+public sealed record MediaSubtitle(string Url, string Language);
+public sealed record MediaCandidate(
+    string Video, string? Audio, int? Width, int? Height, double? Fps,
+    IReadOnlyDictionary<string, string> Headers, DateTimeOffset? ExpiresAt = null,
+    IReadOnlyList<MediaSubtitle>? Subtitles = null, IReadOnlyDictionary<string, string>? AudioHeaders = null);
+public sealed record ResolvedMedia(string Source, string Title, IReadOnlyList<MediaCandidate> Candidates,
+    bool IsLocal);
+
+public sealed record PlayerSettings(string PlayerRoot, PlaybackMode Mode = PlaybackMode.Auto,
+    VideoQuality Quality = VideoQuality.Auto, bool HistoryEnabled = true, string? Proxy = null,
+    string? PreferredAudioLanguage = null, string? PreferredSubtitleLanguage = null, bool? SubtitlesEnabled = null);
+public sealed record PlaybackRequest(string Source, PlayerSettings Settings, double ResumeSeconds = 0);
+public sealed record PlaybackUpdate(string Status, string? Title = null, string? SelectedQuality = null,
+    string? Actual = null, string? Expected = null, double? PositionSeconds = null,
+    bool Started = false, PlaybackFailure? Notice = null, double? DurationSeconds = null,
+    IReadOnlyList<PlaybackTrack>? Tracks = null);
+
+public enum PlaybackEndKind { NaturalEnd, Stopped }
+public sealed record PlaybackCompletion(PlaybackEndKind Kind, double PositionSeconds, double? DurationSeconds);
+public enum PlaybackTrackKind { Audio, Subtitle }
+public sealed record PlaybackTrack(int Id, PlaybackTrackKind Kind, string? Language, string? Title, bool Selected);
+
+public sealed record PlaylistEpisode(string Source, string Title, string? Series = null, int? SeasonNumber = null,
+    int? EpisodeNumber = null, double? DurationSeconds = null);
+public sealed record PlaylistInfo(string Title, IReadOnlyList<PlaylistEpisode> Episodes, bool Truncated = false);
+
+public sealed record PlaybackFailure(string Code, string Stage, string ExceptionType, string Detail,
+    string Recommendation, int? ExitCode = null, string? IpcCommand = null,
+    IReadOnlyList<string>? Events = null);
+
+public sealed class PlaybackFailureException(PlaybackFailure failure) : Exception(failure.Detail)
+{
+    public PlaybackFailure Failure { get; } = failure;
+}
+
+public sealed record DiagnosticItem(string Name, string Status);

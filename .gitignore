@@ -1,0 +1,9 @@
+/output/*
+!/output/.gitkeep
+/reports/*
+!/reports/.gitkeep
+__pycache__/
+*.pyc
+bin/
+obj/
+/launcher/artifacts/
