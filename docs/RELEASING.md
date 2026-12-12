@@ -71,14 +71,35 @@ if ($LASTEXITCODE -ne 0) { throw 'OpenSSL не экспортировал отк
 
 ## Настройки GitHub и черновик выпуска
 
-1. В новом репозитории откройте **Settings → Secrets and variables → Actions → Variables**. Создайте **repository variable** `UAI_RELEASE_PUBLIC_KEY` и вставьте одну строку из `release-public-spki.base64`. Переменная репозитория нужна, чтобы открытый ключ был доступен сборке без доступа к закрытому ключу.
-2. Откройте **Settings → Environments** и создайте `public-release`. Ограничьте развёртывания веткой `main`. Включите обязательное одобрение доверенным проверяющим и запрет самостоятельного одобрения при наличии этих настроек. Если текущий режим GitHub не позволяет ввести необходимую защиту, отложите настройку производственного секрета.
+1. В новом репозитории откройте **Settings → Secrets and variables → Actions → Variables**. В **repository variable** `UAI_RELEASE_PUBLIC_KEY` должна быть одна строка из `release-public-spki.base64` существующего ключа. Сверьте отпечаток SPKI SHA-256 с сообщением `Package release pin SHA-256` в журнале Windows CI.
+2. Откройте **Settings → Environments → public-release**. Проверьте, что развёртывания разрешены только из `main`. Защитите `main` от неавторизованных изменений. Если план GitHub позволяет, настройте **Required reviewers**, запрет самостоятельного одобрения и выключите **Allow administrators to bypass configured protection rules**. Если нужные правила недоступны, используйте локальную подпись по инструкции ниже и храните закрытый ключ на своём компьютере.
 3. В **Environment secrets** среды `public-release` добавьте `UAI_RELEASE_SIGNING_KEY`. Значение — весь PEM из `release-private.pem`, включая начальную и конечную строки. Секрет среды нужен только шагу подписи. Сборка и проверки работают отдельно с открытым ключом и правом чтения.
-4. После проверки [аудита публикации](../PUBLIC_RELEASE_AUDIT.md) дождитесь успешного прогона **Windows x64 launcher** на том же commit в `main`. Затем откройте **Actions → Prepare signed GitHub release → Run workflow**. Выберите `main`, задайте нужную версию и введите `PREPARE DRAFT`. Проверьте разрешение на использование среды, точный commit, имя и версию архива, контрольные суммы и подписанное описание в готовом черновике. Публикацию выполняет владелец отдельным действием. При наличии настройки включите неизменяемые релизы до первой публикации.
+4. После проверки [аудита публикации](../PUBLIC_RELEASE_AUDIT.md) дождитесь успешного прогона **Windows x64 launcher** для текущего коммита `main`. В **Actions → Prepare signed GitHub release → Run workflow** выберите `main`, укажите `version` равным `0.3.1` и введите `PREPARE DRAFT` в поле `confirm`. Если настроено обязательное одобрение, проверяющий одобряет задание среды `public-release`. Откройте черновик `v0.3.1` и проверьте его коммит, ZIP, `SHA256SUMS.txt` и `Ultimate-AI-Player-0.3.1-win-x64.zip.release.json`. Публикацию выполняет владелец отдельным действием. При наличии настройки включите неизменяемые релизы до первой публикации.
 
 Файл `<archive>.release.json` содержит подпись ECDSA P-256 с SHA-256 для идентификатора репозитория, версии, архитектуры, имени архива, его SHA-256 и commit. При установке лаунчер также сверяет файловый манифест. `SHA256SUMS.txt` удобен для сверки скачивания, а происхождение пакета подтверждает подпись с закреплённым открытым ключом.
 
 Сборка без закреплённого ключа сохраняет ручную установку и показывает, что установка из интерфейса недоступна. Для первой проверки автообновления установите вручную сборку 0.3.1, собранную с постоянным открытым ключом. При ротации ключа распространяйте новую доверенную сборку для ручной установки и публикуйте следующие пакеты с её ключом.
+
+## Черновик с локальной подписью
+
+Этот вариант сохраняет закрытый ключ исключительно на компьютере владельца. Из успешного Windows CI на текущем коммите `main` возьмите ZIP, `SHA256SUMS.txt` и остальные файлы артефакта. Сравните SHA-256 ZIP с журналом и каталогом контрольных сумм. Отпечаток закреплённого ключа в том же журнале должен совпасть с отпечатком вашего открытого SPKI. В примере `$publicFile` и `$privateFile` уже указывают на существующие файлы, а `$assets` — на папку с артефактом.
+
+```powershell
+$archive = Join-Path $assets 'Ultimate-AI-Player-0.3.1-win-x64.zip'
+$revision = (git rev-parse HEAD).Trim()
+$env:UAI_RELEASE_PUBLIC_KEY = [IO.File]::ReadAllText($publicFile).Trim()
+try {
+    $env:UAI_RELEASE_SIGNING_KEY = [IO.File]::ReadAllText($privateFile)
+    .\launcher\Installer\Sign-Release.ps1 -Archive $archive -Version '0.3.1' -Revision $revision
+} finally {
+    Remove-Item Env:UAI_RELEASE_SIGNING_KEY -ErrorAction SilentlyContinue
+}
+$proof = Get-Item -LiteralPath "${archive}.release.json"
+"$((Get-FileHash -LiteralPath $proof.FullName).Hash.ToLowerInvariant())  $($proof.Name)" |
+    Add-Content -LiteralPath (Join-Path $assets 'SHA256SUMS.txt')
+```
+
+Запускайте команды из проверенной копии того же коммита. В GitHub выберите **Releases → Draft a new release**. Укажите новый тег `v0.3.1` и проверенный коммит как цель, загрузите файлы артефакта вместе с подписью и сохраните черновик через **Save draft**.
 
 ## Проверка канала без стабильной публикации
 

@@ -26,6 +26,8 @@ jobs:
     permissions:
       actions: read
       contents: read
+    outputs:
+      pin-sha256: ${{ steps.package.outputs.pin-sha256 }}
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
@@ -45,6 +47,7 @@ jobs:
             throw 'Complete the Windows CI workflow successfully on this commit before preparing a release.'
           }
       - name: Build and run release validation
+        id: package
         shell: pwsh
         env:
           UAI_VERSION: ${{ inputs.version }}
@@ -68,6 +71,11 @@ jobs:
           $env:ARCHIVE = Join-Path $PWD "launcher/artifacts/Ultimate-AI-Player-$env:UAI_VERSION-win-x64.zip"
           python tests/review_release_archive.py
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          dotnet run --project tests/UpdateClientAcceptance -c Release -- --check-release-pin $env:ARCHIVE
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $keyHash = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData(
+            [Convert]::FromBase64String($env:UAI_RELEASE_PUBLIC_KEY))).ToLowerInvariant()
+          "pin-sha256=$keyHash" | Add-Content -LiteralPath $env:GITHUB_OUTPUT
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: release-input
@@ -109,7 +117,13 @@ jobs:
           UAI_VERSION: ${{ inputs.version }}
           UAI_RELEASE_PUBLIC_KEY: ${{ vars.UAI_RELEASE_PUBLIC_KEY }}
           UAI_RELEASE_SIGNING_KEY: ${{ secrets.UAI_RELEASE_SIGNING_KEY }}
+          BUILD_PIN_SHA256: ${{ needs.build.outputs.pin-sha256 }}
         run: |
+          $keyHash = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData(
+            [Convert]::FromBase64String($env:UAI_RELEASE_PUBLIC_KEY))).ToLowerInvariant()
+          if ($keyHash -cne $env:BUILD_PIN_SHA256) {
+            throw 'The release public key changed after the package was built.'
+          }
           $zip = "launcher/artifacts/Ultimate-AI-Player-$env:UAI_VERSION-win-x64.zip"
           ./launcher/Installer/Sign-Release.ps1 -Archive $zip -Version $env:UAI_VERSION -Revision $env:GITHUB_SHA
           $signature = Get-Item -LiteralPath "$zip.release.json"

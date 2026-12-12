@@ -58,7 +58,7 @@ try {
         throw 'Сборка компонента обновления завершилась ошибкой.'
     }
     Copy-Item -LiteralPath (Join-Path $worker 'UltimateAIPlayer.Updater.exe') -Destination $app
-    foreach ($file in @('Install-Launcher.ps1','Rollback-Launcher.ps1','README.md','CHANGELOG.md',
+    foreach ($file in @('Install-Launcher.ps1','Rollback-Launcher.ps1','LICENSE','README.md','CHANGELOG.md',
             'COMPATIBILITY.md','REPORT.md','REVIEW.md','PROGRESS.md','SOURCES.md','README.en.md',
             'THIRD_PARTY_NOTICES.md','SECURITY.md','PUBLIC_RELEASE_AUDIT.md','RELEASE_NOTES.md')) {
         Copy-Item -LiteralPath (Join-Path $PSScriptRoot $file) -Destination $package

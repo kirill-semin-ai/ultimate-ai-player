@@ -6,7 +6,7 @@
 
 ## Ручное обновление с 0.3.0 и чистая установка
 
-Для предварительной сборки скачайте авторизованный артефакт [Windows CI](https://github.com/kirill-semin-ai/ultimate-ai-player/actions) и распакуйте внешний ZIP GitHub Actions. После публикации берите ZIP и `SHA256SUMS.txt` вместе со страницы [GitHub Releases](https://github.com/kirill-semin-ai/ultimate-ai-player/releases). Переход с 0.3.0 выполняется вручную, поскольку она обращается к прежнему репозиторию. Закройте лаунчер и откройте PowerShell 7.4+ в папке со скачанными файлами.
+Для приёмки используйте ZIP из успешного [Windows CI](https://github.com/kirill-semin-ai/ultimate-ai-player/actions/workflows/launcher-windows.yml). Распакуйте внешний архив GitHub Actions, чтобы получить установочный ZIP и `SHA256SUMS.txt`. После публикации официальный подписанный пакет будет доступен в [GitHub Releases](https://github.com/kirill-semin-ai/ultimate-ai-player/releases). Переход с 0.3.0 выполняется вручную, поскольку она обращается к прежнему репозиторию. Закройте лаунчер и откройте PowerShell 7.4+ в папке со скачанными файлами.
 
 ```powershell
 $zip = '.\Ultimate-AI-Player-0.3.1-win-x64.zip'
@@ -44,6 +44,12 @@ Set-Location '.\uai-0.3.1\Ultimate-AI-Player-0.3.1'
 ## Сборка из исходников
 
 Откройте PowerShell 7.4+ с установленным .NET SDK 10.0.405 и запустите `.\Build-Launcher.ps1` в корне репозитория. ZIP, манифест, SHA-256 и пакеты расширений появятся в `launcher/artifacts`. [Сторонние компоненты](THIRD_PARTY_NOTICES.md) · [Аудит публикации](PUBLIC_RELEASE_AUDIT.md) · [Изменения](CHANGELOG.md)
+
+Windows CI проверяет установленный лаунчер без расширений, воспроизведение, переход с 0.3.0 и откат. Подписанное предварительное обновление `0.3.2-test.1` проверяется с одноразовым ключом в изолированной среде. [Первый успешный прогон 0.3.1](https://github.com/kirill-semin-ai/ultimate-ai-player/actions/runs/48997129534)
+
+## Лицензия
+
+Оригинальный код проекта, права на который принадлежат владельцу, распространяется по MIT. У сторонних компонентов действуют их собственные условия и уведомления. [MIT License](LICENSE) · [Сторонние уведомления](THIRD_PARTY_NOTICES.md)
 
 ## Команды базового пакета 0.1.3
 

@@ -1,0 +1,45 @@
+name: Audit retained CI package
+
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/audit-ci-package.yml']
+  workflow_dispatch:
+    inputs:
+      audit_run_id:
+        description: Windows CI run ID for the package built before the project license was added
+        type: string
+        required: true
+
+permissions:
+  actions: read
+  contents: read
+
+jobs:
+  audit:
+    if: ${{ github.repository == 'kirill-semin-ai/ultimate-ai-player' && github.ref == 'refs/heads/main' && (github.event_name == 'workflow_dispatch' || github.event.before == '62186eff4520a43ca666905eb28022c55164d8ad') }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      actions: read
+      contents: read
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Validate run ID
+        env:
+          AUDIT_RUN_ID: ${{ inputs.audit_run_id || '48997129534' }}
+        run: |
+          [[ "$AUDIT_RUN_ID" =~ ^[0-9]+$ ]]
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          run-id: ${{ inputs.audit_run_id || '48997129534' }}
+          github-token: ${{ github.token }}
+          name: Ultimate-AI-Player-0.3.1-win-x64
+          path: existing-package
+      - name: Audit installer and extension ZIPs
+        env:
+          ARCHIVE: existing-package/Ultimate-AI-Player-0.3.1-win-x64.zip
+          AUDIT_PRELICENSE_PACKAGE: "1"
+        run: python3 tests/review_release_archive.py

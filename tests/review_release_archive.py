@@ -1,13 +1,16 @@
 """Inspect a CI release ZIP without extracting entries or printing matched text."""
 
+import hashlib
+import json
 import os
-from pathlib import PurePosixPath
+from pathlib import Path, PurePosixPath
 import re
 from zipfile import ZipFile
 
 TEXT = {".cmd", ".config", ".cs", ".json", ".md", ".ps1", ".psm1", ".txt", ".xml", ".yaml", ".yml"}
 EXCLUDED = {".avi", ".bin", ".ckpt", ".engine", ".flac", ".gguf", ".jpg", ".log", ".m4a", ".mkv",
-            ".mov", ".mp3", ".mp4", ".onnx", ".pdf", ".png", ".pt", ".safetensors", ".wav", ".webm"}
+            ".mov", ".mp3", ".mp4", ".onnx", ".pdf", ".png", ".pt", ".safetensors", ".wav", ".webm",
+            ".7z", ".rar", ".tar", ".zip"}
 EXTERNAL = re.compile(r"(?:mpv|mpvnet|ffmpeg|ffprobe|yt-dlp|cublas.*|cudart.*|nvinfer.*)\.(?:dll|exe)\Z", re.I)
 SCANS = {
     "credential signature": re.compile(
@@ -18,7 +21,12 @@ SCANS = {
     "user directory": re.compile(r"[A-Z]:[\\/]Users[\\/][\w.-]+[\\/]|/home/[\w.-]+/", re.I),
 }
 
-with ZipFile(os.environ["ARCHIVE"]) as package:
+archive_path = Path(os.environ["ARCHIVE"])
+project = Path(__file__).resolve().parent.parent
+legacy = os.environ.get("AUDIT_PRELICENSE_PACKAGE") == "1"
+license_text = (project / "LICENSE").read_text(encoding="utf-8")
+
+with ZipFile(archive_path) as package:
     files = [entry for entry in package.infolist() if not entry.is_dir()]
     counts = {name: 0 for name in SCANS}
     review_count = 0
@@ -35,7 +43,7 @@ with ZipFile(os.environ["ARCHIVE"]) as package:
         roots.add(path.parts[0])
         suffix = path.suffix.casefold()
         excluded += suffix in EXCLUDED or bool(EXTERNAL.fullmatch(path.name))
-        if suffix in TEXT:
+        if suffix in TEXT or path.name in {"LICENSE", "NOTICE"}:
             review_count += 1
             if entry.file_size > 4 * 1024 * 1024:
                 raise ValueError("Package contains unexpectedly large text")
@@ -52,3 +60,55 @@ with ZipFile(os.environ["ARCHIVE"]) as package:
     if (len(roots) != 1 or any(f"{root.casefold()}/{name}" not in names for root in roots for name in required)
             or review_count == 0 or excluded or private_text or counts["credential signature"] or counts["signed query"]):
         raise SystemExit("Archive requires owner review")
+
+    root = roots.pop()
+    if not legacy and package.read(f"{root}/LICENSE").decode().replace("\r\n", "\n") != license_text:
+        raise ValueError("The installer must include the project license unchanged")
+    for runtime in ("microsoft.netcore.app.runtime.win-x64", "microsoft.windowsdesktop.app.runtime.win-x64"):
+        if not any(name.startswith(f"{root.casefold()}/licenses/{runtime}/license") for name in names):
+            raise ValueError("Runtime license missing from the installer")
+
+    manifest_data = package.read(f"{root}/package-manifest.json")
+    installed = {path: digest for path, digest in json.loads(manifest_data).items() if not path.endswith("/")}
+    prefix = f"{root}/app/"
+    entries = {file.filename.removeprefix(prefix) for file in files if file.filename.startswith(prefix)}
+    if entries != installed.keys():
+        raise ValueError("Installer manifest does not cover exactly the app payload")
+    for name, digest in installed.items():
+        with package.open(prefix + name) as stream:
+            if hashlib.file_digest(stream, "sha256").hexdigest() != digest:
+                raise ValueError("Installer payload hash mismatch")
+    print(f"Verified all {len(installed)} installer payload hashes.")
+
+catalog = archive_path.parent / "SHA256SUMS.txt"
+checksums = dict((name, digest) for digest, name in
+                 (line.split(maxsplit=1) for line in catalog.read_text(encoding="utf-8-sig").splitlines()))
+manifest = archive_path.parent / "package-manifest.json"
+if manifest.read_bytes() != manifest_data:
+    raise ValueError("The standalone manifest differs from the installer manifest")
+if checksums.get(f"{prefix}UltimateAIPlayer.exe") != installed["UltimateAIPlayer.exe"]:
+    raise ValueError("Launcher hash differs from the checksum catalog")
+
+assets = {archive_path, manifest}
+for browser in ("chromium", "firefox"):
+    expected = project / "browser" / browser / "manifest.json"
+    version = json.loads(expected.read_text(encoding="utf-8"))["version"]
+    extension = archive_path.parent / f"Ultimate-AI-Player-{version}-{browser}-extension.zip"
+    assets.add(extension)
+    with ZipFile(extension) as package:
+        names = {"manifest.json", "background.js"} | (set() if legacy else {"LICENSE"})
+        if package.testzip() is not None or sorted(package.namelist()) != sorted(names):
+            raise ValueError("Unexpected or invalid browser package contents")
+        for name, source in (("manifest.json", expected), ("background.js", project / "browser/background.js")):
+            if package.read(name).decode().replace("\r\n", "\n") != source.read_text(encoding="utf-8"):
+                raise ValueError("Browser package differs from reviewed sources")
+        if not legacy and package.read("LICENSE").decode().replace("\r\n", "\n") != license_text:
+            raise ValueError("Browser package is missing the project license")
+if {path for path in archive_path.parent.iterdir() if path.is_file()} != assets | {catalog}:
+    raise ValueError("Unexpected files in the release artifact")
+for path in assets:
+    with path.open("rb") as stream:
+        if hashlib.file_digest(stream, "sha256").hexdigest() != checksums.get(path.name):
+            raise ValueError("Published asset hash differs from the checksum catalog")
+print("Standalone manifest, checksums and both browser packages verified.")
+print(f"Installer ZIP SHA-256: {checksums[archive_path.name]}")

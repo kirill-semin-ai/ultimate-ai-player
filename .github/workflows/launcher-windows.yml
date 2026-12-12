@@ -9,6 +9,7 @@ on:
       - 'docs/**'
       - 'tests/**'
       - '.gitattributes'
+      - 'LICENSE'
       - '.github/workflows/launcher-windows.yml'
       - '*Launcher.ps1'
       - '*.md'
@@ -56,9 +57,15 @@ jobs:
           Get-Content -LiteralPath launcher/artifacts/SHA256SUMS.txt
       - name: Run package content audit
         if: ${{ !cancelled() && steps.package.outcome == 'success' }}
+        shell: pwsh
         env:
           ARCHIVE: launcher/artifacts/Ultimate-AI-Player-0.3.1-win-x64.zip
-        run: python tests/review_release_archive.py
+          UAI_RELEASE_PUBLIC_KEY: ${{ vars.UAI_RELEASE_PUBLIC_KEY }}
+        run: |
+          python tests/review_release_archive.py
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          dotnet run --project tests/UpdateClientAcceptance -c Release -- --check-release-pin $env:ARCHIVE
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Install and verify the packaged app, visuals and real Windows playback
         if: ${{ !cancelled() && steps.package.outcome == 'success' }}
         shell: pwsh

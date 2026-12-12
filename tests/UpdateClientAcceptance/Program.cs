@@ -1,4 +1,23 @@
+using System.IO.Compression;
 using System.Reflection;
+using System.Security.Cryptography;
+
+if (args is ["--check-release-pin", var package])
+{
+    var expected = Environment.GetEnvironmentVariable("UAI_RELEASE_PUBLIC_KEY") ?? "";
+    using var zip = ZipFile.OpenRead(package);
+    using var entry = zip.Entries.Single(item =>
+        item.FullName.EndsWith("/app/UltimateAiPlayer.Updates.dll", StringComparison.Ordinal)).Open();
+    using var bytes = new MemoryStream();
+    entry.CopyTo(bytes);
+    var embedded = Assembly.Load(bytes.ToArray()).GetCustomAttributes<AssemblyMetadataAttribute>()
+        .Single(attribute => attribute.Key == "ReleasePublicKey").Value ?? "";
+    if (!string.Equals(expected, embedded, StringComparison.Ordinal))
+        throw new InvalidOperationException("The package release pin differs from the configured public key.");
+    Console.WriteLine(expected.Length == 0 ? "Package has no release pin." :
+        $"Package release pin SHA-256: {Convert.ToHexStringLower(SHA256.HashData(Convert.FromBase64String(expected)))}");
+    return;
+}
 
 if (args is not [var assembly, var archive, var version])
     throw new ArgumentException("Pass the installed Updates assembly, ZIP, and expected version or 'reject'.");

@@ -6,7 +6,7 @@ A Windows 11 x64 launcher for an existing mpv-AnimeJaNai 3.13.0 installation. Op
 
 ## Install or upgrade manually from 0.3.0
 
-Use the x64 ZIP and SHA-256 published together on the repository’s [Releases page](https://github.com/kirill-semin-ai/ultimate-ai-player/releases). Authorized testers can obtain the candidate from the private [Windows build](https://github.com/kirill-semin-ai/ultimate-ai-player/actions). The application and installer run as the current user. PowerShell 7.4+ is required for setup, updates and rollback, and the ZIP includes the .NET runtime.
+For testing, use the ZIP from a successful [Windows CI run](https://github.com/kirill-semin-ai/ultimate-ai-player/actions/workflows/launcher-windows.yml). Extract the GitHub Actions archive to get the installer ZIP and `SHA256SUMS.txt`. The [Releases page](https://github.com/kirill-semin-ai/ultimate-ai-player/releases) will carry the official signed package once published. The application and installer run as the current user. PowerShell 7.4+ is required for setup, updates and rollback, and the ZIP includes the .NET runtime.
 
 Version 0.3.0 points to the previous update repository, so this migration uses the installer once. Close the application. Compare the ZIP’s SHA-256 with the entry for its filename in `SHA256SUMS.txt`. Extract it and run `Install-Launcher.ps1` in PowerShell 7.4+ to preview the operation, then `Install-Launcher.ps1 -Apply` to install. Use the same installation folder as before. The existing shortcut and local settings, history, queues and playback positions are retained. Administrator privileges are unnecessary for the default location. Standard setup works without extensions and leaves Native Messaging registration untouched. To register the optional browser host, use `-Apply -RegisterBrowser`. For the full command sequence, see the [Russian installation instructions](README.md#ручное-обновление-с-030-и-чистая-установка).
 
@@ -20,3 +20,9 @@ Set the location of your existing mpv-AnimeJaNai in **Настройки** (Sett
 - **Обновления** (Updates) checks GitHub Releases in the new repository when available and asks before installing. Install a build with the owner’s pinned key to use signed updates. Prepared updates can also be read from a local ZIP with its matching `<archive>.release.json`. The launcher is restarted following installation. For rollback, use **Вернуть предыдущую версию** or run `Rollback-Launcher.ps1 -Apply` while the application is closed. Local user state is stored separately in `%LOCALAPPDATA%\UltimateAIPlayer`.
 
 The browser extension is optional. Consult [browser setup](docs/BROWSER.md) for Chrome/Brave and Firefox, including signing and temporary testing. Read the [release process](docs/RELEASING.md), [third-party notices](THIRD_PARTY_NOTICES.md), and [security policy](SECURITY.md).
+
+Windows CI verifies playback without browser extensions, migration from 0.3.0, and rollback. An isolated test uses a disposable key to verify the signed `0.3.2-test.1` preview update. [First successful 0.3.1 run](https://github.com/kirill-semin-ai/ultimate-ai-player/actions/runs/48997129534)
+
+## License
+
+The original project code for which the project owner holds the rights is available under MIT. Third-party components retain their own licenses and notices. [MIT License](LICENSE) · [Third-party notices](THIRD_PARTY_NOTICES.md)
