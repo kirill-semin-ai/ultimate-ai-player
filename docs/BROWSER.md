@@ -15,8 +15,8 @@ $app = "$env:LOCALAPPDATA\Programs\UltimateAIPlayer\app"
 
 ## Пакеты расширений
 
-- **Brave, Chrome и Edge** используют `Ultimate-AI-Player-0.3.1-chromium-extension.zip`. Пакет для публикации содержит один MV3-манифест. Для проверки распакуйте ZIP, откройте `brave://extensions`, `chrome://extensions` или `edge://extensions`, включите режим разработчика и выберите распакованную папку. Идентификатор тестовой сборки `lgbmppdhcminikdagbdlamffkoednpek` закреплён публичным ключом манифеста.
-- **Firefox 142+** использует `Ultimate-AI-Player-0.3.1-firefox-extension.zip`. Для временной проверки распакуйте ZIP, перейдите в `about:debugging#/runtime/this-firefox`, выберите **Load Temporary Add-on** и укажите `manifest.json`. Временная установка завершается при закрытии Firefox.
+- **Brave, Chrome и Edge** используют `Ultimate-AI-Player-0.3.2-chromium-extension.zip`. Пакет для публикации содержит один MV3-манифест. Для проверки распакуйте ZIP, откройте `brave://extensions`, `chrome://extensions` или `edge://extensions`, включите режим разработчика и выберите распакованную папку. Идентификатор тестовой сборки `lgbmppdhcminikdagbdlamffkoednpek` закреплён публичным ключом манифеста.
+- **Firefox 142+** использует `Ultimate-AI-Player-0.3.2-firefox-extension.zip`. Для временной проверки распакуйте ZIP, перейдите в `about:debugging#/runtime/this-firefox`, выберите **Load Temporary Add-on** и укажите `manifest.json`. Временная установка завершается при закрытии Firefox.
 
 ## Действия владельца для постоянной установки
 

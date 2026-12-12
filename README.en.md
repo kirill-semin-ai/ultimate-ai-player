@@ -1,4 +1,4 @@
-# Ultimate AI Player 0.3.1
+# Ultimate AI Player 0.3.2
 
 [Русский](README.md)
 
@@ -17,11 +17,11 @@ Set the location of your existing mpv-AnimeJaNai in **Настройки** (Sett
 - **Очередь и эпизоды** (Queue and episodes) accepts a supported playlist URL or a manually ordered list of files and links. Open a particular episode, resume the latest unfinished one, or configure automatic advancement and skipping. Each episode is resolved when it is played. For a site without playlist metadata, assemble a queue manually or open the original page in your browser.
 - **Продолжить просмотр** (Continue watching) shows recent items and saved progress. History can be disabled or entries deleted. Local playback, settings, queue and progress stay on this device. Expiring URLs and credentials are excluded from persistent history and exports.
 - While mpv is playing, use the track controls to select available audio or subtitles. Saved preferences apply when a matching track exists. Temporary network interruptions can trigger bounded recovery from the last position. Live playback resumes at the live edge when earlier playback cannot be restored.
-- **Обновления** (Updates) checks GitHub Releases in the new repository when available and asks before installing. Install a build with the owner’s pinned key to use signed updates. Prepared updates can also be read from a local ZIP with its matching `<archive>.release.json`. The launcher is restarted following installation. For rollback, use **Вернуть предыдущую версию** or run `Rollback-Launcher.ps1 -Apply` while the application is closed. Local user state is stored separately in `%LOCALAPPDATA%\UltimateAIPlayer`.
+- **Обновления** (Updates) checks GitHub Releases and asks before installing. Select the stable channel to upgrade from the preview. Starting with `0.3.2-test.1`, the launcher checks the GitHub Releases website if the API is rate-limited and shows when it can retry. If `0.3.1` hits the API limit, open the official ZIP using **Выбрать локальный ZIP…** (Choose local ZIP) with its matching `<archive>.release.json` in the same folder. Signed updates require a build with the owner’s pinned public key. The launcher is restarted following installation. For rollback, use **Вернуть предыдущую версию** or run `Rollback-Launcher.ps1 -Apply` while the application is closed. Local user state is stored separately in `%LOCALAPPDATA%\UltimateAIPlayer`.
 
 The browser extension is optional. Consult [browser setup](docs/BROWSER.md) for Chrome/Brave and Firefox, including signing and temporary testing. Read the [release process](docs/RELEASING.md), [third-party notices](THIRD_PARTY_NOTICES.md), and [security policy](SECURITY.md).
 
-Windows CI verifies playback without browser extensions, migration from 0.3.0, and rollback. An isolated test uses a disposable key to verify the signed `0.3.2-test.1` preview update. [First successful 0.3.1 run](https://github.com/kirill-semin-ai/ultimate-ai-player/actions/runs/48997129534)
+Windows CI verifies playback without browser extensions, manual migration from 0.3.0, and signed upgrades from 0.3.1 and 0.3.2-test.1. The isolated signature and rollback tests use a disposable key. [Windows CI](https://github.com/kirill-semin-ai/ultimate-ai-player/actions/workflows/launcher-windows.yml)
 
 ## License
 

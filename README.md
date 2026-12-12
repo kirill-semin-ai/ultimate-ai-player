@@ -1,4 +1,4 @@
-# Ultimate AI Player 0.3.1
+# Ultimate AI Player 0.3.2
 
 [English](README.en.md)
 
@@ -9,7 +9,7 @@
 Для приёмки используйте ZIP из успешного [Windows CI](https://github.com/kirill-semin-ai/ultimate-ai-player/actions/workflows/launcher-windows.yml). Распакуйте внешний архив GitHub Actions, чтобы получить установочный ZIP и `SHA256SUMS.txt`. После публикации официальный подписанный пакет будет доступен в [GitHub Releases](https://github.com/kirill-semin-ai/ultimate-ai-player/releases). Переход с 0.3.0 выполняется вручную, поскольку она обращается к прежнему репозиторию. Закройте лаунчер и откройте PowerShell 7.4+ в папке со скачанными файлами.
 
 ```powershell
-$zip = '.\Ultimate-AI-Player-0.3.1-win-x64.zip'
+$zip = '.\Ultimate-AI-Player-0.3.2-win-x64.zip'
 $name = Split-Path -Leaf $zip
 $row = Get-Content -LiteralPath '.\SHA256SUMS.txt' | Where-Object { ($_ -split '\s+', 2)[-1] -eq $name }
 $expected = ($row -split '\s+', 2)[0]
@@ -17,8 +17,8 @@ if ($expected -notmatch '^[0-9a-fA-F]{64}$' -or (Get-FileHash -Algorithm SHA256 
     throw 'SHA-256 ZIP отличается от опубликованного'
 }
 Unblock-File -LiteralPath $zip
-Expand-Archive -LiteralPath $zip -DestinationPath '.\uai-0.3.1'
-Set-Location '.\uai-0.3.1\Ultimate-AI-Player-0.3.1'
+Expand-Archive -LiteralPath $zip -DestinationPath '.\uai-0.3.2'
+Set-Location '.\uai-0.3.2\Ultimate-AI-Player-0.3.2'
 .\Install-Launcher.ps1
 .\Install-Launcher.ps1 -Apply
 & "$env:LOCALAPPDATA\Programs\UltimateAIPlayer\app\UltimateAIPlayer.exe"
@@ -37,7 +37,7 @@ Set-Location '.\uai-0.3.1\Ultimate-AI-Player-0.3.1'
 
 ## Встроенные обновления и откат
 
-После ручного перехода на сборку 0.3.1 с закреплённым ключом раздел **Обновления** проверяет GitHub Releases репозитория `kirill-semin-ai/ultimate-ai-player` в фоне. Для установки требуется подтверждение, а также завершение текущего воспроизведения. Официальный ZIP можно проверить из этого раздела и без сети, если рядом лежит его подписанный файл `<имя ZIP>.release.json`. Подлинность проверяется закреплённым ключом. Предварительная сборка CI может быть собрана без ключа. Для включения подписанных обновлений установите сборку с закреплённым ключом владельца. [Подготовка выпуска](docs/RELEASING.md)
+В разделе **Обновления** выберите стабильный канал. Версии `0.3.2-test.1` и новее используют сайт GitHub Releases при исчерпании квоты API и показывают время следующей попытки. Если в `0.3.1` квота исчерпана, скачайте официальный ZIP и его файл `<имя ZIP>.release.json` в одну папку и выберите **Выбрать локальный ZIP…**. Для установки из лаунчера нужна сборка с закреплённым открытым ключом владельца. Завершите текущее воспроизведение и подтвердите установку. [Подготовка выпуска](docs/RELEASING.md)
 
 Для возврата используйте **Вернуть предыдущую версию** в лаунчере или закройте лаунчер и выполните `.\Rollback-Launcher.ps1 -Apply` из текущего пакета. Предыдущий лаунчер восстанавливается из `transactions`. После первой установки скрипт отката удаляет установленный лаунчер. Данные пользователя хранятся в `%LOCALAPPDATA%\UltimateAIPlayer`.
 
@@ -45,7 +45,7 @@ Set-Location '.\uai-0.3.1\Ultimate-AI-Player-0.3.1'
 
 Откройте PowerShell 7.4+ с установленным .NET SDK 10.0.405 и запустите `.\Build-Launcher.ps1` в корне репозитория. ZIP, манифест, SHA-256 и пакеты расширений появятся в `launcher/artifacts`. [Сторонние компоненты](THIRD_PARTY_NOTICES.md) · [Аудит публикации](PUBLIC_RELEASE_AUDIT.md) · [Изменения](CHANGELOG.md)
 
-Windows CI проверяет установленный лаунчер без расширений, воспроизведение, переход с 0.3.0 и откат. Подписанное предварительное обновление `0.3.2-test.1` проверяется с одноразовым ключом в изолированной среде. [Первый успешный прогон 0.3.1](https://github.com/kirill-semin-ai/ultimate-ai-player/actions/runs/48997129534)
+Windows CI проверяет воспроизведение без расширений, ручной переход с 0.3.0 и подписанные обновления с 0.3.1 и 0.3.2-test.1. Для проверок подписи и отката изолированная среда использует одноразовый ключ. [Windows CI](https://github.com/kirill-semin-ai/ultimate-ai-player/actions/workflows/launcher-windows.yml)
 
 ## Лицензия
 

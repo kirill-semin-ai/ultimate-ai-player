@@ -76,17 +76,18 @@ try
     Check(UpdateService.IsTrustedEndpoint(new Uri("https://api.github.com/repos/kirill-semin-ai/ultimate-ai-player/releases"), true) &&
           UpdateService.IsTrustedEndpoint(new Uri("https://github.com/kirill-semin-ai/ultimate-ai-player/releases/download/v0.3.1/app.zip"), false),
         "the release API and archive paths are pinned to the new repository");
-    Check(ReleaseFormat.Current == "0.3.1", "the imported build reports version 0.3.1");
+    Check(ReleaseFormat.Current == "0.3.2", "the imported build reports version 0.3.2");
     using var document = JsonDocument.Parse(JsonSerializer.Serialize(new[]
     {
         Release("0.4.0", false, true, true), Release("0.3.3", false, false, false),
         Release("0.3.2-test.1", true, false, true), Release("0.3.2-test.2", true, false, true),
-        Release("0.3.1", false, false, true), Release("0.2.1", false, false, true)
+        Release("0.3.1", false, false, true), Release("0.3.2", false, false, true)
     }));
-    Check(UpdateService.SelectRelease(document.RootElement, "0.3.0", false)?.Version == "0.3.1",
+    Check(UpdateService.SelectRelease(document.RootElement, "0.3.1", false)?.Version == "0.3.2" &&
+          UpdateService.SelectRelease(document.RootElement, "0.3.2-test.1", false)?.Version == "0.3.2",
         "stable channel ignores drafts, previews, incomplete assets and downgrades");
-    Check(UpdateService.SelectRelease(document.RootElement, null, false)?.Version == "0.3.1" &&
-          UpdateService.SelectRelease(document.RootElement, "0.3.1", false) is null,
+    Check(UpdateService.SelectRelease(document.RootElement, null, false)?.Version == "0.3.2" &&
+          UpdateService.SelectRelease(document.RootElement, "0.3.2", false) is null,
         "catalog shows the latest stable release even if it is already installed");
     Check(UpdateService.SelectRelease(document.RootElement, "0.3.0", true)?.Version == "0.3.2-test.2",
         "explicit test channel chooses latest test on same semantic version");

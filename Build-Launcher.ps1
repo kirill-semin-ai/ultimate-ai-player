@@ -4,7 +4,7 @@ param(
     [string]$OutputDir = (Join-Path $PSScriptRoot 'launcher/artifacts'),
     [string]$DotnetPath = 'dotnet',
     [ValidatePattern('^(?:0|[1-9][0-9]{0,3})\.(?:0|[1-9][0-9]{0,3})\.(?:0|[1-9][0-9]{0,3})(?:-test\.[1-9][0-9]{0,5})?$')]
-    [string]$Version = '0.3.1',
+    [string]$Version = '0.3.2',
     [string]$ReleasePublicKey = $env:UAI_RELEASE_PUBLIC_KEY
 )
 $ErrorActionPreference = 'Stop'
