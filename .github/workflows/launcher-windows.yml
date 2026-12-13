@@ -174,8 +174,7 @@ jobs:
       - name: Install through actual setup windows, retry, and watch a local video
         shell: pwsh
         run: |
-          dotnet run --project tests/SetupAcceptance -c Release -- launcher/artifacts/Ultimate-AI-Player-0.4.0-setup-win-x64.zip "$env:RUNNER_TEMP/setup-evidence"
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          ./tests/Invoke-GuiSetupAcceptance.ps1 -Archive 'launcher/artifacts/Ultimate-AI-Player-0.4.0-setup-win-x64.zip' -Evidence "$env:RUNNER_TEMP/setup-evidence"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         if: always()
         with:

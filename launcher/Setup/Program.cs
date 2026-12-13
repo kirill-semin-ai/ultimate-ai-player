@@ -122,6 +122,7 @@ internal sealed class SetupWindow : Window
             button.Margin = new Thickness(8, 0, 0, 8);
             actions.Children.Add(button);
         }
+        body.Children.Add(actions);
         install.Background = launch.Background = Accent;
         install.Foreground = launch.Foreground = BackgroundColor;
         install.IsDefault = true;

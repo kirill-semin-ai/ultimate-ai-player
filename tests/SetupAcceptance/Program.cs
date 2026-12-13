@@ -5,6 +5,7 @@ using System.IO;
 using System.IO.Compression;
 using System.Net;
 using System.Net.Sockets;
+using System.Security.Principal;
 using System.Text;
 using System.Windows.Automation;
 
@@ -26,6 +27,9 @@ using var proxy = new RefusingProxy();
 var allowed = "github.com,objects.githubusercontent.com,release-assets.githubusercontent.com,raw.githubusercontent.com";
 var deployed = Path.Combine(downloads, "7zip.e80db2dad715a6c5adabe292d31ed54e11f4e9b99ca349827b50573b175891bc.part");
 var state = Path.Combine(data, "state.json");
+using var identity = WindowsIdentity.GetCurrent();
+Check(!new WindowsPrincipal(identity).IsInRole(WindowsBuiltInRole.Administrator),
+    "Run the whole graphical test under a standard Windows account");
 try
 {
     using var normal = OpenSetup(setup, appRoot, allowed);
@@ -41,6 +45,28 @@ try
     Wait(() => Status(normal).Contains("SHA-256 check", StringComparison.Ordinal), 45, () => Status(normal));
     Check(!File.Exists(deployed) && !File.Exists(executable), "Bad cached download was deleted and did not install the app");
     Close(normal);
+
+    var nested = Path.Combine(source, "Ultimate-AI-Player-0.4.0-win-x64.zip");
+    int firstByte;
+    using (var modified = File.Open(nested, FileMode.Open, FileAccess.ReadWrite))
+    {
+        firstByte = modified.ReadByte();
+        modified.Position = 0;
+        modified.WriteByte((byte)(firstByte ^ 1));
+    }
+    try
+    {
+        using var invalid = OpenSetup(setup, appRoot, allowed);
+        Click(invalid, "Install");
+        Wait(() => Status(invalid).Contains("ZIP is damaged", StringComparison.Ordinal), 40, () => Status(invalid));
+        Check(!File.Exists(executable), "Modified nested installer ZIP stopped before installation");
+        Close(invalid);
+    }
+    finally
+    {
+        using var restored = File.Open(nested, FileMode.Open, FileAccess.Write);
+        restored.WriteByte((byte)firstByte);
+    }
 
     using var offline = OpenSetup(setup, appRoot, bypass: "");
     Click(offline, "Install");
