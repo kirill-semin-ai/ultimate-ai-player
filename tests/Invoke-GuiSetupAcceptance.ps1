@@ -23,8 +23,21 @@ try {
     $result = Join-Path $work 'evidence'
     $stdout = Join-Path $work 'stdout.txt'
     $stderr = Join-Path $work 'stderr.txt'
+    # Start-Process can inherit the runner's profile variables even with different credentials.
+    $profileRoot = Join-Path "$env:SystemDrive/Users" $user
+    $localData = Join-Path $profileRoot 'AppData/Local'
+    $environment = @{
+        USERNAME = $user
+        USERPROFILE = $profileRoot
+        HOMEDRIVE = $env:SystemDrive
+        HOMEPATH = "\Users\$user"
+        LOCALAPPDATA = $localData
+        APPDATA = (Join-Path $profileRoot 'AppData/Roaming')
+        TEMP = (Join-Path $localData 'Temp')
+        TMP = (Join-Path $localData 'Temp')
+    }
     $process = Start-Process -FilePath (Join-Path $build 'SetupAcceptance.exe') -Credential ([pscredential]::new($identity, $password)) `
-        -LoadUserProfile -WorkingDirectory $work -ArgumentList ('"{0}" "{1}"' -f $copy, $result) `
+        -LoadUserProfile -Environment $environment -WorkingDirectory $work -ArgumentList ('"{0}" "{1}"' -f $copy, $result) `
         -RedirectStandardOutput $stdout -RedirectStandardError $stderr -PassThru
     if (!$process.WaitForExit(720000)) {
         $process.Kill($true)
