@@ -9,6 +9,7 @@ using System.Security.Principal;
 using System.Text;
 using System.Windows.Automation;
 
+Console.OutputEncoding = Encoding.UTF8;
 if (args is not [var archive, var evidence])
     throw new ArgumentException("Pass the built setup archive and evidence directory.");
 Directory.CreateDirectory(evidence);
@@ -108,8 +109,9 @@ try
     using (var media = Process.Start(new ProcessStartInfo(ffmpeg)
     {
         UseShellExecute = false,
-        ArgumentList = { "-hide_banner", "-loglevel", "error", "-f", "lavfi", "-i", "testsrc2=s=640x360:r=24:d=6",
-            "-c:v", "libx264", "-threads", "2", "-pix_fmt", "yuv420p", clip }
+        ArgumentList = { "-hide_banner", "-loglevel", "error", "-f", "lavfi", "-i", "testsrc2=s=640x360:r=24:d=10",
+            "-c:v", "libx264", "-threads", "2", "-pix_fmt", "yuv420p", "-color_primaries", "bt709",
+            "-color_trc", "bt709", "-colorspace", "bt709", clip }
     })!)
     {
         Check(media.WaitForExit(30000) && media.ExitCode == 0, "The newly installed FFmpeg generated a local video");
@@ -131,7 +133,7 @@ try
         Wait(() => Process.GetProcessesByName("mpvnet").Any() || Process.GetProcessesByName("mpv").Any(), 20,
             () => Status(player, "PlaybackStatus"));
         Wait(() => Status(player, "PlaybackStatus").StartsWith("Воспроизведение", StringComparison.OrdinalIgnoreCase),
-            25, () => Status(player, "PlaybackStatus"));
+            25, () => $"{Status(player, "PlaybackStatus")} {Status(player, "PlaybackIssueDetails")}");
         Check(true, "The GUI-installed app played a local clip on real mpv with no preconfigured player path");
     }
     finally { Close(player); }
@@ -236,6 +238,8 @@ static void WaitReady(Process process, int seconds)
     var prior = "";
     Wait(() =>
     {
+        if (process.HasExited)
+            throw new InvalidOperationException($"Setup exited during installation with code {process.ExitCode}.");
         var status = Find(process, "SetupStatus")?.Current;
         var message = status?.Name ?? "";
         if (message != prior && !message.StartsWith("Downloading ", StringComparison.Ordinal))

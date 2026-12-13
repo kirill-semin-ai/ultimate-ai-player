@@ -21,7 +21,7 @@ internal sealed class Deployment : IDisposable
         AutomaticDecompression = DecompressionMethods.None
     }) { Timeout = Timeout.InfiniteTimeSpan };
     private Downloads Downloads => new(Path.Combine(ManagedSetup.Tools, "Downloads"), client);
-    private static string ManagedPlayer => Path.Combine(ManagedSetup.Tools, "player");
+    private static string ManagedPlayer => ManagedSetup.Player;
     public static string DefaultRoot => Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
         "Programs", "UltimateAIPlayer");
     public static string AppName => Path.GetFileName(Environment.ProcessPath) ?? "UltimateAIPlayer.Setup.exe";

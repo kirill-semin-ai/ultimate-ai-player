@@ -6,6 +6,7 @@ public static class ManagedSetup
 {
     public static string Data => Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "UltimateAIPlayer");
     public static string Tools => Path.Combine(Data, "SetupTools");
+    public static string Player => Path.Combine(Tools, "player");
     public static string Tool(string component, string file) => Path.Combine(Tools, component, file);
     public const string DefaultsFile = "setup-defaults.json";
 
