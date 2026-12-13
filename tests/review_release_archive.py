@@ -62,6 +62,9 @@ with ZipFile(archive_path) as package:
         raise SystemExit("Archive requires owner review")
 
     root = roots.pop()
+    installer = re.fullmatch(r"Ultimate-AI-Player-(\d+\.\d+\.\d+)(-test\.\d+)?-win-x64\.zip", archive_path.name)
+    if installer is None or root != archive_path.name.removesuffix("-win-x64.zip"):
+        raise ValueError("The installer filename and its root folder must identify the same release")
     if not legacy and package.read(f"{root}/LICENSE").decode().replace("\r\n", "\n") != license_text:
         raise ValueError("The installer must include the project license unchanged")
     for runtime in ("microsoft.netcore.app.runtime.win-x64", "microsoft.windowsdesktop.app.runtime.win-x64"):
@@ -92,16 +95,24 @@ if checksums.get(f"{prefix}UltimateAIPlayer.exe") != installed["UltimateAIPlayer
 assets = {archive_path, manifest}
 for browser in ("chromium", "firefox"):
     expected = project / "browser" / browser / "manifest.json"
-    version = json.loads(expected.read_text(encoding="utf-8"))["version"]
+    source_manifest = json.loads(expected.read_text(encoding="utf-8"))
+    version = installer[1] if legacy else source_manifest["version"]
+    if not legacy and installer[2] is None and version != installer[1]:
+        raise ValueError("The stable browser manifest version must match the installer version")
     extension = archive_path.parent / f"Ultimate-AI-Player-{version}-{browser}-extension.zip"
     assets.add(extension)
     with ZipFile(extension) as package:
         names = {"manifest.json", "background.js"} | (set() if legacy else {"LICENSE"})
         if package.testzip() is not None or sorted(package.namelist()) != sorted(names):
             raise ValueError("Unexpected or invalid browser package contents")
-        for name, source in (("manifest.json", expected), ("background.js", project / "browser/background.js")):
-            if package.read(name).decode().replace("\r\n", "\n") != source.read_text(encoding="utf-8"):
-                raise ValueError("Browser package differs from reviewed sources")
+        manifest_text = package.read("manifest.json").decode().replace("\r\n", "\n")
+        if legacy:
+            manifest_matches = json.loads(manifest_text) == {**source_manifest, "version": version}
+        else:
+            manifest_matches = manifest_text == expected.read_text(encoding="utf-8")
+        if (not manifest_matches or package.read("background.js").decode().replace("\r\n", "\n") !=
+                (project / "browser/background.js").read_text(encoding="utf-8")):
+            raise ValueError("Browser package differs from reviewed sources")
         if not legacy and package.read("LICENSE").decode().replace("\r\n", "\n") != license_text:
             raise ValueError("Browser package is missing the project license")
 if {path for path in archive_path.parent.iterdir() if path.is_file()} != assets | {catalog}:
