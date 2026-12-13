@@ -15,6 +15,23 @@ namespace UltimateAiPlayer.Windows;
 
 public partial class MainWindow : Window
 {
+    private void RepairSetupClicked(object sender, RoutedEventArgs e)
+    {
+        var root = Directory.GetParent(Path.TrimEndingDirectorySeparator(AppContext.BaseDirectory));
+        var setup = root is null ? "" : Path.Combine(root.FullName, "UltimateAIPlayer.Setup.exe");
+        try
+        {
+            if (File.Exists(setup))
+                Process.Start(new ProcessStartInfo(setup) { UseShellExecute = true });
+            else
+                WindowStatus.Text = "Скачайте графический установщик из последнего релиза GitHub и запустите его для восстановления.";
+        }
+        catch (Win32Exception)
+        {
+            WindowStatus.Text = "Windows не удалось открыть установщик. Запустите Ultimate AI Player Setup из меню «Пуск».";
+        }
+    }
+
     private static readonly Choice<VideoQuality>[] Qualities =
     [
         new(VideoQuality.Auto, "Авто"), new(VideoQuality.P480, "480p"), new(VideoQuality.P720, "720p"),

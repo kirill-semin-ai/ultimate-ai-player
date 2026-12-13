@@ -41,11 +41,12 @@ internal sealed partial class PlayerSession : IDisposable
             if (!File.Exists(version) || new FileInfo(version).Length > 128 || File.ReadAllText(version).Trim() != "3.13.0")
                 throw FailureException("MPV_VERSION", "player.lookup", nameof(FileNotFoundException),
                     "Не обнаружена установка mpv-AnimeJaNai 3.13.0.", "Проверьте путь к уже установленному плееру.");
-            // The approved Play-Cinema.ps1 uses the package's mpv.net frontend
-            // if present. A standalone mpv is supported in portable copies.
+            // Keep the owner's mpv.net setup. The managed portable copy can use its
+            // native executable directly, without a second UI frontend on first launch.
             var frontend = Path.Combine(root, "mpvnet.exe");
             var native = Path.Combine(root, OperatingSystem.IsWindows() ? "mpv.exe" : "mpv");
-            isMpvNet = OperatingSystem.IsWindows() && test?.PreferNative != true && File.Exists(frontend);
+            var portable = string.Equals(Path.TrimEndingDirectorySeparator(root), ManagedSetup.Player, StringComparison.OrdinalIgnoreCase);
+            isMpvNet = OperatingSystem.IsWindows() && !portable && test?.PreferNative != true && File.Exists(frontend);
             executable = isMpvNet ? frontend : native;
             alternateExecutable = isMpvNet && File.Exists(native) ? native : null;
             if (!File.Exists(executable) || !File.Exists(cinema))

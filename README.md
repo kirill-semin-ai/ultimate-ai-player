@@ -1,6 +1,14 @@
-# Ultimate AI Player 0.3.2
+# Ultimate AI Player 0.4.0
 
-[English](README.en.md)
+**[Скачать последнюю версию для Windows](https://github.com/kirill-semin-ai/ultimate-ai-player/releases/latest)** · [English](README.en.md)
+
+## Установка за три шага
+
+1. На странице релиза скачайте файл с окончанием `-setup-win-x64.zip` и полностью распакуйте его.
+2. Запустите **UltimateAIPlayer.Setup.exe**, выберите язык и папку. Нажмите **Установить**. Рядом с EXE должен лежать вложенный ZIP.
+3. Нажмите **Открыть плеер**, выберите файл или вставьте поддерживаемую ссылку.
+
+Нужны Windows 11 x64 и интернет для недостающих компонентов. На чистой системе стандартные загрузки составляют около 464 МиБ, модели AI добавляют до 443 МиБ. Рекомендуется до 5 ГиБ свободного места. Регистрация, терминал и расширения браузера для установки по умолчанию не нужны. Поддержка сайтов зависит от источника. DRM-видео не поддерживается. [Установка, удаление и проверка оборудования](docs/SETUP.md)
 
 Лаунчер для Windows 11 x64 и установленного mpv-AnimeJaNai 3.13.0. Вставьте ссылку или выберите файл, укажите режим и нажмите **Смотреть**. В режиме **Автоматический** лаунчер включает CinemaBalanced после проверки подходящего SDR-источника. Для аниме самостоятельно выберите **Аниме AI**. Режим **Оригинал** использует исходный тракт воспроизведения, в том числе для нативного 4K и HDR.
 
@@ -9,7 +17,7 @@
 Для приёмки используйте ZIP из успешного [Windows CI](https://github.com/kirill-semin-ai/ultimate-ai-player/actions/workflows/launcher-windows.yml). Распакуйте внешний архив GitHub Actions, чтобы получить установочный ZIP и `SHA256SUMS.txt`. После публикации официальный подписанный пакет будет доступен в [GitHub Releases](https://github.com/kirill-semin-ai/ultimate-ai-player/releases). Переход с 0.3.0 выполняется вручную, поскольку она обращается к прежнему репозиторию. Закройте лаунчер и откройте PowerShell 7.4+ в папке со скачанными файлами.
 
 ```powershell
-$zip = '.\Ultimate-AI-Player-0.3.2-win-x64.zip'
+$zip = '.\Ultimate-AI-Player-0.4.0-win-x64.zip'
 $name = Split-Path -Leaf $zip
 $row = Get-Content -LiteralPath '.\SHA256SUMS.txt' | Where-Object { ($_ -split '\s+', 2)[-1] -eq $name }
 $expected = ($row -split '\s+', 2)[0]
@@ -17,8 +25,8 @@ if ($expected -notmatch '^[0-9a-fA-F]{64}$' -or (Get-FileHash -Algorithm SHA256 
     throw 'SHA-256 ZIP отличается от опубликованного'
 }
 Unblock-File -LiteralPath $zip
-Expand-Archive -LiteralPath $zip -DestinationPath '.\uai-0.3.2'
-Set-Location '.\uai-0.3.2\Ultimate-AI-Player-0.3.2'
+Expand-Archive -LiteralPath $zip -DestinationPath '.\uai-0.4.0'
+Set-Location '.\uai-0.4.0\Ultimate-AI-Player-0.4.0'
 .\Install-Launcher.ps1
 .\Install-Launcher.ps1 -Apply
 & "$env:LOCALAPPDATA\Programs\UltimateAIPlayer\app\UltimateAIPlayer.exe"
@@ -45,7 +53,7 @@ Set-Location '.\uai-0.3.2\Ultimate-AI-Player-0.3.2'
 
 Откройте PowerShell 7.4+ с установленным .NET SDK 10.0.405 и запустите `.\Build-Launcher.ps1` в корне репозитория. ZIP, манифест, SHA-256 и пакеты расширений появятся в `launcher/artifacts`. [Сторонние компоненты](THIRD_PARTY_NOTICES.md) · [Аудит публикации](PUBLIC_RELEASE_AUDIT.md) · [Изменения](CHANGELOG.md)
 
-Windows CI проверяет воспроизведение без расширений, ручной переход с 0.3.0 и подписанные обновления с 0.3.1 и 0.3.2-test.1. Для проверок подписи и отката изолированная среда использует одноразовый ключ. [Windows CI](https://github.com/kirill-semin-ai/ultimate-ai-player/actions/workflows/launcher-windows.yml)
+Windows CI проверяет воспроизведение без расширений, ручной переход с 0.3.0 и подписанные обновления до 0.4.0 с 0.3.1, 0.3.2 и 0.3.2-test.1. Для проверок подписи и отката изолированная среда использует одноразовый ключ. [Windows CI](https://github.com/kirill-semin-ai/ultimate-ai-player/actions/workflows/launcher-windows.yml)
 
 ## Лицензия
 

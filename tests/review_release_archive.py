@@ -115,6 +115,26 @@ for browser in ("chromium", "firefox"):
             raise ValueError("Browser package differs from reviewed sources")
         if not legacy and package.read("LICENSE").decode().replace("\r\n", "\n") != license_text:
             raise ValueError("Browser package is missing the project license")
+setup = archive_path.with_name(archive_path.name.removesuffix("-win-x64.zip") + "-setup-win-x64.zip")
+if not legacy and setup.is_file():
+    assets.add(setup)
+    prefix = f"{root}-setup/"
+    expected = {archive_path.name, "UltimateAIPlayer.Setup.exe", "INSTALL.txt", "УСТАНОВКА.txt",
+                "LICENSE", "THIRD_PARTY_NOTICES.md"}
+    with ZipFile(setup) as package:
+        if sorted(package.namelist()) != sorted(prefix + name for name in expected):
+            raise ValueError("Unexpected files in the graphical setup archive")
+        with package.open(prefix + archive_path.name) as nested, archive_path.open("rb") as original:
+            if hashlib.file_digest(nested, "sha256").digest() != hashlib.file_digest(original, "sha256").digest():
+                raise ValueError("The graphical setup includes a different launcher archive")
+        for name in expected - {archive_path.name, "UltimateAIPlayer.Setup.exe"}:
+            payload = package.read(prefix + name).decode("utf-8-sig").replace("\r\n", "\n")
+            if payload != (project / name).read_text(encoding="utf-8-sig"):
+                raise ValueError("Graphical setup instructions or license differ from reviewed sources")
+        with package.open(prefix + "UltimateAIPlayer.Setup.exe") as executable:
+            if executable.read(2) != b"MZ":
+                raise ValueError("The graphical setup executable does not have a Windows PE header")
+    print("Graphical setup contains the exact launcher ZIP, reviewed instructions, and license.")
 if {path for path in archive_path.parent.iterdir() if path.is_file()} != assets | {catalog}:
     raise ValueError("Unexpected files in the release artifact")
 for path in assets:

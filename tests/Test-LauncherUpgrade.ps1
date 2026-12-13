@@ -3,7 +3,7 @@
 param(
     [Parameter(Mandatory)][string]$PreviousZip,
     [Parameter(Mandatory)][string]$CurrentZip,
-    [string]$CurrentVersion = '0.3.2'
+    [string]$CurrentVersion = '0.4.0'
 )
 
 $ErrorActionPreference = 'Stop'

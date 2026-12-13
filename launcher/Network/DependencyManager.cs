@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Net;
 using System.Security.Cryptography;
 using System.Text.RegularExpressions;
@@ -35,13 +36,36 @@ public sealed partial class DependencyManager
         foreach (var folder in (Environment.GetEnvironmentVariable("PATH") ?? "").Split(Path.PathSeparator, StringSplitOptions.RemoveEmptyEntries))
             if (IsLocalAbsolutePath(folder) && TryFile(folder, fileName) is { } file)
                 return file;
+        if (OperatingSystem.IsWindows())
+        {
+            return name switch
+            {
+                "pwsh" => TryFile(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "PowerShell", "7"), fileName)
+                    ?? TryFile(Path.Combine(ManagedSetup.Tools, "powershell"), fileName),
+                "ffmpeg" or "ffprobe" => TryFile(Path.Combine(ManagedSetup.Tools, "ffmpeg", "bin"), fileName),
+                "yt-dlp" or "deno" => TryFile(Path.Combine(ManagedSetup.Tools, name), fileName),
+                _ => null
+            };
+        }
         return null;
     }
 
     private static string? TryFile(string folder, string name)
     {
         var file = Path.Combine(folder, name);
-        return File.Exists(file) ? file : null;
+        if (!File.Exists(file))
+            return null;
+        if (name == "pwsh.exe")
+        {
+            try
+            {
+                var version = FileVersionInfo.GetVersionInfo(file);
+                if (version.ProductMajorPart < 7 || version.ProductMajorPart == 7 && version.ProductMinorPart < 4)
+                    return null;
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.ComponentModel.Win32Exception) { return null; }
+        }
+        return file;
     }
 
     private static bool IsLocalAbsolutePath(string path) => !string.IsNullOrWhiteSpace(path) &&

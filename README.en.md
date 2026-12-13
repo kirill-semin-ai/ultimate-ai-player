@@ -1,6 +1,14 @@
-# Ultimate AI Player 0.3.2
+# Ultimate AI Player 0.4.0
 
-[Русский](README.md)
+**[Download the latest Windows release](https://github.com/kirill-semin-ai/ultimate-ai-player/releases/latest)** · [Русский](README.md)
+
+## Install in three steps
+
+1. Download the `-setup-win-x64.zip` asset from the release page and extract the entire archive.
+2. Open **UltimateAIPlayer.Setup.exe**, choose your language and folder, then select **Install**. Keep the enclosed ZIP alongside the EXE.
+3. Select **Open player** and choose a video file or paste a supported link.
+
+Setup requires Windows 11 x64 and internet access for missing components. A clean installation downloads about 464 MiB for standard tools plus up to 443 MiB for the optional AI models. Allow up to 5 GiB free. Standard setup needs no administrator, terminal, account or browser extension. Site availability varies and DRM video is unsupported. [Full instructions](docs/SETUP.md)
 
 A Windows 11 x64 launcher for an existing mpv-AnimeJaNai 3.13.0 installation. Open a file or paste a URL, choose Automatic, Cinema AI, Anime AI or Original, and select **Смотреть** (Watch). Automatic analyzes the decoded video and enables CinemaBalanced for eligible SDR sources. Choose Anime AI yourself when you want the configured anime profile. Original preserves the established playback path for native 4K and HDR.
 
@@ -21,7 +29,7 @@ Set the location of your existing mpv-AnimeJaNai in **Настройки** (Sett
 
 The browser extension is optional. Consult [browser setup](docs/BROWSER.md) for Chrome/Brave and Firefox, including signing and temporary testing. Read the [release process](docs/RELEASING.md), [third-party notices](THIRD_PARTY_NOTICES.md), and [security policy](SECURITY.md).
 
-Windows CI verifies playback without browser extensions, manual migration from 0.3.0, and signed upgrades from 0.3.1 and 0.3.2-test.1. The isolated signature and rollback tests use a disposable key. [Windows CI](https://github.com/kirill-semin-ai/ultimate-ai-player/actions/workflows/launcher-windows.yml)
+Windows CI verifies playback without browser extensions, manual migration from 0.3.0, and signed upgrades to 0.4.0 from 0.3.1, 0.3.2, and 0.3.2-test.1. The isolated signature and rollback tests use a disposable key. [Windows CI](https://github.com/kirill-semin-ai/ultimate-ai-player/actions/workflows/launcher-windows.yml)
 
 ## License
 
