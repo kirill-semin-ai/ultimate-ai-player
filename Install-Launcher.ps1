@@ -4,7 +4,8 @@ param(
     [string]$PackageRoot = $PSScriptRoot,
     [string]$InstallRoot = (Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) 'Programs/UltimateAIPlayer'),
     [switch]$Apply,
-    [switch]$RegisterBrowser
+    [switch]$RegisterBrowser,
+    [switch]$RecoverInterrupted
 )
 $ErrorActionPreference = 'Stop'
 $module = Join-Path $PSScriptRoot 'launcher/Installer/Launcher.Install.psm1'
@@ -18,7 +19,7 @@ if ($IsWindows) {
     }
 }
 Import-Module $module -Force
-Invoke-LauncherInstall -PackageRoot $PackageRoot -InstallRoot $InstallRoot -Apply:$Apply
+Invoke-LauncherInstall -PackageRoot $PackageRoot -InstallRoot $InstallRoot -Apply:$Apply -RecoverInterrupted:$RecoverInterrupted
 if ($RegisterBrowser) {
     if ($Apply) {
         & (Join-Path $PSScriptRoot 'browser/Register-BrowserHost.ps1') -InstalledApp (Join-Path $InstallRoot 'app')

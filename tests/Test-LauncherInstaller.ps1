@@ -20,8 +20,9 @@ function New-Package([string]$Name, [byte[]]$Contents) {
     [IO.File]::WriteAllText((Join-Path $package 'package-manifest.json'), (Get-TreeManifest $payload))
     $package
 }
-function Run-Install($Package, [switch]$Apply) {
-    & (Join-Path $repo 'Install-Launcher.ps1') -InstallRoot $install -PackageRoot $Package -Apply:$Apply | Out-Null
+function Run-Install($Package, [switch]$Apply, [switch]$RecoverInterrupted) {
+    & (Join-Path $repo 'Install-Launcher.ps1') -InstallRoot $install -PackageRoot $Package `
+        -Apply:$Apply -RecoverInterrupted:$RecoverInterrupted | Out-Null
 }
 function Run-Rollback([switch]$Apply) {
     & (Join-Path $repo 'Rollback-Launcher.ps1') -InstallRoot $install -Apply:$Apply | Out-Null
@@ -46,6 +47,10 @@ try {
     Run-Install $two -Apply
     $new = (Get-FileHash -LiteralPath $app).Hash
     Check ($new -cne $first) 'Установка новой сборки'
+    Run-Install $two -Apply -RecoverInterrupted
+    Check (((Get-FileHash -LiteralPath $app).Hash -ceq $new) -and
+        @(Get-ChildItem -LiteralPath (Join-Path $install 'transactions') -Directory).Count -eq 2) `
+        'Повтор с восстановлением оставляет завершённую установку без отката'
     Run-Rollback
     Check ((Get-FileHash -LiteralPath $app).Hash -ceq $new) 'Dry Run отката не пишет файлы'
     [IO.File]::WriteAllText($app, 'manual change')
@@ -63,6 +68,32 @@ try {
     [IO.File]::WriteAllText((Join-Path $transaction.FullName 'undo-started'), '')
     Run-Rollback -Apply
     Check ((Get-FileHash -LiteralPath $app).Hash -ceq $first) 'Восстановление после прерванного обмена каталогов'
+
+    Run-Install $two -Apply
+    $interrupted = Get-ChildItem -LiteralPath (Join-Path $install 'transactions') -Directory |
+        Sort-Object Name -Descending | Select-Object -First 1
+    Remove-Item -LiteralPath (Join-Path $interrupted.FullName 'committed')
+    $restored = Join-Path $interrupted.FullName 'restored'
+    $caught = $false
+    try { Run-Install $two -Apply } catch { $caught = $_.Exception.Message -like '*Предыдущая операция прервана*' }
+    Check ($caught -and !(Test-Path -LiteralPath $restored)) 'Обновление по умолчанию не восстанавливает прерванную транзакцию'
+    $caught = $false
+    try { Run-Install $two -RecoverInterrupted } catch { $caught = $_.Exception.Message -like '*Предыдущая операция прервана*' }
+    Check ($caught -and !(Test-Path -LiteralPath $restored)) 'Dry Run с восстановлением оставляет прерванную транзакцию нетронутой'
+
+    $heldLock = [IO.File]::Open((Join-Path $install 'install.lock'), [IO.FileMode]::Open, [IO.FileAccess]::ReadWrite, [IO.FileShare]::None)
+    try {
+        $caught = $false
+        try { Run-Install $two -Apply -RecoverInterrupted } catch { $caught = $true }
+        Check ($caught -and !(Test-Path -LiteralPath $restored) -and
+            ((Get-FileHash -LiteralPath $app).Hash -ceq $new)) 'Блокировка установки защищает прерванную транзакцию'
+    } finally { $heldLock.Dispose() }
+
+    Run-Install $two -Apply -RecoverInterrupted
+    Check ((Test-Path -LiteralPath $restored) -and ((Get-FileHash -LiteralPath $app).Hash -ceq $new)) `
+        'Графический повтор восстанавливает журнал и снова устанавливает проверенный пакет'
+    Run-Rollback -Apply
+    Check ((Get-FileHash -LiteralPath $app).Hash -ceq $first) 'После восстановления доступен побайтовый откат к прежней версии'
     Run-Rollback -Apply
     Check (!(Test-Path -LiteralPath $app)) 'Откат чистой установки'
     Check ((Get-FileHash -LiteralPath $baseline).Hash -ceq $origin) 'Конфигурация 0.1.3 сохранена побайтно'

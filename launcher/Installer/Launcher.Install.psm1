@@ -158,7 +158,12 @@ function Restore-Launcher([string]$Root, $Transaction, [switch]$Apply) {
 
 function Invoke-LauncherInstall {
     [CmdletBinding()]
-    param([Parameter(Mandatory)][string]$PackageRoot, [Parameter(Mandatory)][string]$InstallRoot, [switch]$Apply)
+    param(
+        [Parameter(Mandatory)][string]$PackageRoot,
+        [Parameter(Mandatory)][string]$InstallRoot,
+        [switch]$Apply,
+        [switch]$RecoverInterrupted
+    )
     $root = Assert-LocalDirectory $InstallRoot
     $package = Read-Package $PackageRoot
     $app = Join-Path $root 'app'
@@ -173,7 +178,14 @@ function Invoke-LauncherInstall {
     try {
         $last = Get-LatestTransaction $root
         if ($last -and (!$last.Committed -or $last.UndoStarted)) {
-            throw 'Предыдущая операция прервана. Выполните Rollback-Launcher.ps1 -Apply.'
+            if (!$Apply -or !$RecoverInterrupted) {
+                throw 'Предыдущая операция прервана. Выполните Rollback-Launcher.ps1 -Apply.'
+            }
+            Restore-Launcher $root $last -Apply
+            $last = Get-LatestTransaction $root
+            if ($last -and (!$last.Committed -or $last.UndoStarted)) {
+                throw 'Обнаружено несколько прерванных операций. Проверьте резервные копии.'
+            }
         }
         $before = Get-TreeSignature $app
         if (($last -and $before -cne $last.After) -or (!$last -and $before)) {

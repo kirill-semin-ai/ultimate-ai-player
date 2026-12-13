@@ -235,16 +235,20 @@ internal sealed class Deployment : IDisposable
         var replace = File.Exists(setup);
         if (replace)
         {
+            await using var installed = File.OpenRead(setup);
+            await using var running = File.OpenRead(source);
+            if (installed.Length == running.Length)
+            {
+                var installedDigest = await SHA256.HashDataAsync(installed, ct);
+                var sourceDigest = await SHA256.HashDataAsync(running, ct);
+                if (installedDigest.SequenceEqual(sourceDigest))
+                    return (setup, null, false);
+            }
             var current = FileVersionInfo.GetVersionInfo(setup);
             var product = FileVersionInfo.GetVersionInfo(source);
             if (string.IsNullOrEmpty(current.ProductName) || current.ProductName != product.ProductName)
                 throw new SetupFailure("A different file occupies the application's maintenance path.",
                     "Место для средства обслуживания занято другим файлом.");
-            await using var installed = File.OpenRead(setup);
-            await using var running = File.OpenRead(source);
-            if (installed.Length == running.Length &&
-                (await SHA256.HashDataAsync(installed, ct)).SequenceEqual(await SHA256.HashDataAsync(running, ct)))
-                return (setup, null, false);
         }
         Directory.CreateDirectory(root);
         var pending = Path.Combine(root, "setup-" + Guid.NewGuid().ToString("N") + ".tmp");
@@ -379,15 +383,8 @@ internal sealed class Deployment : IDisposable
     {
         var arguments = new List<string> { "-NoLogo", "-NoProfile", "-NonInteractive", "-File", Path.Combine(stage, script), "-InstallRoot", target, "-Apply" };
         if (package is not null)
-            arguments.AddRange(["-PackageRoot", package]);
+            arguments.AddRange(["-PackageRoot", package, "-RecoverInterrupted"]);
         var result = await SetupFiles.RunAsync(shell, stage, arguments, ct);
-        if (script == "Install-Launcher.ps1" && result.ExitCode != 0 &&
-            result.Error.Contains("Предыдущая операция прервана.", StringComparison.Ordinal))
-        {
-            // The existing rollback validates an interrupted transaction before changing its files.
-            await RunInstallerAsync(shell, stage, target, null, "Rollback-Launcher.ps1", ct);
-            result = await SetupFiles.RunAsync(shell, stage, arguments, ct);
-        }
         if (result.ExitCode != 0)
         {
             var failed = new SetupFailure("Windows stopped the installation transaction. Check permissions, the disk and any changes to installed files.",
