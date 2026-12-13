@@ -76,7 +76,7 @@ try
     Check(UpdateService.IsTrustedEndpoint(new Uri("https://api.github.com/repos/kirill-semin-ai/ultimate-ai-player/releases"), true) &&
           UpdateService.IsTrustedEndpoint(new Uri("https://github.com/kirill-semin-ai/ultimate-ai-player/releases/download/v0.3.1/app.zip"), false),
         "the release API and archive paths are pinned to the new repository");
-    Check(ReleaseFormat.Current == "0.4.0", "the build reports version 0.4.0");
+    Check(ReleaseFormat.Current == "0.4.1", "the build reports version 0.4.1");
     using var document = JsonDocument.Parse(JsonSerializer.Serialize(new[]
     {
         Release("0.4.0", false, true, true), Release("0.3.3", false, false, false),
@@ -94,6 +94,12 @@ try
     Check(UpdateService.SelectRelease(document.RootElement, "0.3.2-test.1", true)?.Version == "0.3.2-test.2" &&
           ReleaseFormat.IsNewer("0.3.2", "0.3.2-test.2") && !ReleaseFormat.IsNewer("0.3.2-test.3", "0.3.2"),
         "preview advances to next preview or same-number stable, stable never downgrades");
+    using var stablePointRelease = JsonDocument.Parse(JsonSerializer.Serialize(new[]
+    {
+        Release("0.4.0", false, false, true), Release("0.4.1", false, false, true)
+    }));
+    Check(UpdateService.SelectRelease(stablePointRelease.RootElement, "0.4.0", false)?.Version == "0.4.1",
+        "the 0.4.1 stable point release is discoverable by 0.4.0");
     await ThrowsAsync(() => VerifiedPackage.CopyBoundedAsync(new MemoryStream(new byte[100]), Stream.Null, 25, null, default),
         "bound enforced independently of Content-Length");
     using var cancelled = new CancellationTokenSource();

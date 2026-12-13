@@ -6,6 +6,7 @@ using System.Runtime.InteropServices;
 using System.Text.Json;
 using System.Text;
 using System.Windows;
+using System.Windows.Automation;
 using System.Windows.Controls;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
@@ -17,7 +18,7 @@ namespace UltimateAiPlayer.Playback.Tests;
 
 internal static class PackagedWindow
 {
-    private static readonly string ExpectedVersion = Environment.GetEnvironmentVariable("UAI_CI_VERSION") ?? "0.4.0";
+    private static readonly string ExpectedVersion = Environment.GetEnvironmentVariable("UAI_CI_VERSION") ?? "0.4.1";
 
     public static void VerifyExecutable(string executable)
     {
@@ -144,6 +145,8 @@ internal static class PackagedWindow
                 .GetValue(window)!;
             WaitUntil(window, () => window.IsLoaded && loading.IsCompleted,
                 "The installed WPF window did not complete startup.");
+            Check(app.Windows.Cast<Window>().All(item => AutomationProperties.GetAutomationId(item) != "WelcomeWindow"),
+                "An installation without the graphically created first-run marker must not display a welcome.");
             var navigation = Find<TabControl>(window, "Navigation");
             var home = Find<TabItem>(window, "HomeTab");
             var nativeHost = Path.Combine(Path.GetDirectoryName(launcherAssembly)!, "UltimateAIPlayer.BrowserHost.exe");
@@ -172,6 +175,22 @@ internal static class PackagedWindow
             VerifyScroll(window, "SettingsScroll");
             CheckContrast(Find<Button>(window, "SaveSettingsButton"));
             Capture(window, Path.Combine(evidence, "wpf-settings-150pct-render.png"), 144);
+
+            navigation.SelectedItem = Find<TabItem>(window, "HelpTab");
+            Refresh(window);
+            var help = Find<ListBox>(window, "HelpCategories");
+            var topics = help.Items.OfType<ListBoxItem>().ToArray();
+            Check(topics.Length == 8 && topics.Select(AutomationProperties.GetAutomationId).Distinct().Count() == 8,
+                "The installed help is missing a topic or has duplicate navigation IDs.");
+            help.SelectedItem = topics.Single(topic => AutomationProperties.GetAutomationId(topic) == "HelpCategory-online");
+            Refresh(window);
+            Check(Find<TextBlock>(window, "HelpCategoryTitle").IsVisible && Find<Button>(window, "HelpShowWelcome").IsVisible,
+                "Help content and Welcome control must stay usable at the minimum window size.");
+            VerifyScroll(window, "HelpArticle");
+            Find<ScrollViewer>(window, "HelpArticle").ScrollToTop();
+            Refresh(window);
+            Capture(window, Path.Combine(evidence, "wpf-help-150pct-render.png"), 144);
+            Console.WriteLine("PASS offline Help has eight categories, scrolls at the minimum size and rendered at 150% DPI.");
 
             navigation.SelectedItem = home;
             Refresh(window);

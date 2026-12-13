@@ -1,0 +1,36 @@
+<Window x:Class="UltimateAiPlayer.Windows.WelcomeWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Width="520" MinWidth="360" MinHeight="260" SizeToContent="Height"
+        WindowStartupLocation="CenterOwner" ShowInTaskbar="False"
+        Background="{StaticResource Background}" Foreground="{StaticResource Foreground}"
+        FontFamily="Segoe UI" FontSize="14" UseLayoutRounding="True"
+        AutomationProperties.AutomationId="WelcomeWindow">
+    <Grid Margin="20">
+        <Grid.RowDefinitions><RowDefinition/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+        <Border Background="{StaticResource Panel}" BorderBrush="{StaticResource Stroke}"
+                BorderThickness="1" CornerRadius="10">
+            <ScrollViewer HorizontalScrollBarVisibility="Disabled" VerticalScrollBarVisibility="Auto" Padding="15,13">
+                <StackPanel>
+                    <TextBlock x:Name="WelcomeHeading" Style="{StaticResource SectionTitle}" TextWrapping="Wrap"/>
+                    <TextBlock x:Name="WelcomeDescription" Style="{StaticResource Hint}" Margin="0,7,0,12"/>
+                    <ItemsControl x:Name="WelcomeSteps">
+                        <ItemsControl.ItemTemplate>
+                            <DataTemplate>
+                                <TextBlock Text="{Binding}" TextWrapping="Wrap" Margin="0,0,0,8"/>
+                            </DataTemplate>
+                        </ItemsControl.ItemTemplate>
+                    </ItemsControl>
+                </StackPanel>
+            </ScrollViewer>
+        </Border>
+        <WrapPanel Grid.Row="1" HorizontalAlignment="Right" Margin="0,13,0,-6">
+            <Button x:Name="WelcomeStart" Click="StartClicked" Margin="0,0,8,6" IsDefault="True"
+                    Style="{StaticResource PrimaryButton}" AutomationProperties.AutomationId="WelcomeStart"/>
+            <Button x:Name="WelcomeOpenHelp" Click="HelpClicked" Margin="0,0,8,6"
+                    AutomationProperties.AutomationId="WelcomeOpenHelp"/>
+            <Button x:Name="WelcomeSkip" IsCancel="True" Margin="0,0,0,6"
+                    AutomationProperties.AutomationId="WelcomeSkip"/>
+        </WrapPanel>
+    </Grid>
+</Window>

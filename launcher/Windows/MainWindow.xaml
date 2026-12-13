@@ -78,11 +78,11 @@
                                         <TextBlock x:Name="SelectedQualityText" Text="—" TextWrapping="Wrap" Margin="0,4,0,0"/>
                                     </StackPanel>
                                     <StackPanel Grid.Column="1" Margin="0,0,12,0">
-                                        <TextBlock Text="Фактические параметры" Style="{StaticResource Hint}" FontSize="12"/>
+                                        <TextBlock x:Name="ActualCaption" Text="Фактические параметры" Style="{StaticResource Hint}" FontSize="12"/>
                                         <TextBlock x:Name="ActualText" Text="—" TextWrapping="Wrap" Margin="0,4,0,0"/>
                                     </StackPanel>
                                     <StackPanel Grid.Column="2">
-                                        <TextBlock Text="Ожидаемые параметры" Style="{StaticResource Hint}" FontSize="12"/>
+                                        <TextBlock x:Name="ExpectedCaption" Text="Ожидаемые параметры" Style="{StaticResource Hint}" FontSize="12"/>
                                         <TextBlock x:Name="ExpectedText" Text="—" TextWrapping="Wrap" Margin="0,4,0,0"/>
                                     </StackPanel>
                                 </Grid>
@@ -344,6 +344,103 @@
                         </WrapPanel>
                     </Grid>
                 </Border>
+            </TabItem>
+            <TabItem x:Name="HelpTab" Header="_Инструкция" AutomationProperties.AutomationId="HelpTab">
+                <TabItem.Resources>
+                    <Style x:Key="HelpDetailsStyle" TargetType="Expander">
+                        <Setter Property="Template">
+                            <Setter.Value>
+                                <ControlTemplate TargetType="Expander">
+                                    <StackPanel>
+                                        <ToggleButton x:Name="HeaderSite"
+                                                      IsChecked="{Binding IsExpanded, Mode=TwoWay, RelativeSource={RelativeSource TemplatedParent}}"
+                                                      FocusVisualStyle="{StaticResource Focus}"
+                                                      Foreground="{StaticResource Foreground}">
+                                            <ToggleButton.Template>
+                                                <ControlTemplate TargetType="ToggleButton">
+                                                    <Border x:Name="DetailsHeader" CornerRadius="6" Padding="10,7"
+                                                            Background="{StaticResource Field}" BorderBrush="{StaticResource Stroke}"
+                                                            BorderThickness="1">
+                                                        <DockPanel>
+                                                            <Path x:Name="Disclosure" DockPanel.Dock="Left" Margin="0,0,8,0"
+                                                                  Data="M 0 0 L 4 4 L 0 8" Width="9" VerticalAlignment="Center"
+                                                                  Stroke="{StaticResource Accent}" StrokeThickness="1.5"/>
+                                                            <ContentPresenter RecognizesAccessKey="True"/>
+                                                        </DockPanel>
+                                                    </Border>
+                                                    <ControlTemplate.Triggers>
+                                                        <Trigger Property="IsChecked" Value="True">
+                                                            <Setter TargetName="Disclosure" Property="Data" Value="M 0 0 L 4 4 L 8 0"/>
+                                                        </Trigger>
+                                                        <Trigger Property="IsMouseOver" Value="True">
+                                                            <Setter TargetName="DetailsHeader" Property="BorderBrush" Value="{StaticResource Accent}"/>
+                                                        </Trigger>
+                                                    </ControlTemplate.Triggers>
+                                                </ControlTemplate>
+                                            </ToggleButton.Template>
+                                            <ContentPresenter ContentSource="Header"/>
+                                        </ToggleButton>
+                                        <ContentPresenter x:Name="DetailsBody" Visibility="Collapsed" Margin="10,8,0,0"/>
+                                    </StackPanel>
+                                    <ControlTemplate.Triggers>
+                                        <Trigger Property="IsExpanded" Value="True">
+                                            <Setter TargetName="DetailsBody" Property="Visibility" Value="Visible"/>
+                                        </Trigger>
+                                    </ControlTemplate.Triggers>
+                                </ControlTemplate>
+                            </Setter.Value>
+                        </Setter>
+                    </Style>
+                </TabItem.Resources>
+                <Grid>
+                    <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition/></Grid.RowDefinitions>
+                    <Grid Margin="0,0,0,12">
+                        <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+                        <TextBlock x:Name="HelpHeading" Style="{StaticResource SectionTitle}" VerticalAlignment="Center"
+                                   TextWrapping="Wrap" Margin="0,0,10,0" AutomationProperties.HeadingLevel="Level1"/>
+                        <StackPanel Grid.Column="1" Orientation="Horizontal">
+                            <Label x:Name="HelpLanguageLabel" Target="{Binding ElementName=HelpLanguages}"
+                                   VerticalAlignment="Center" Style="{StaticResource FieldLabel}" Padding="0" Margin="0,0,10,0"/>
+                            <ComboBox x:Name="HelpLanguages" Width="112" AutomationProperties.AutomationId="HelpLanguages">
+                                <ComboBoxItem Content="Русский"/>
+                                <ComboBoxItem Content="English"/>
+                            </ComboBox>
+                        </StackPanel>
+                    </Grid>
+                    <Grid Grid.Row="1">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="174"/><ColumnDefinition Width="12"/><ColumnDefinition/>
+                        </Grid.ColumnDefinitions>
+                        <Border Background="{StaticResource Panel}" BorderBrush="{StaticResource Stroke}"
+                                BorderThickness="1" CornerRadius="10" Padding="8">
+                            <Grid>
+                                <Grid.RowDefinitions><RowDefinition/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+                                <ListBox x:Name="HelpCategories" SelectionChanged="HelpCategoryChanged"
+                                         AutomationProperties.AutomationId="HelpCategories" BorderThickness="0"
+                                         Background="Transparent" ScrollViewer.HorizontalScrollBarVisibility="Disabled"/>
+                                <Button x:Name="HelpShowWelcome" Grid.Row="1" Click="HelpShowWelcomeClicked"
+                                        AutomationProperties.AutomationId="HelpShowWelcome" Margin="0,8,0,0">
+                                    <TextBlock x:Name="HelpWelcomeButtonLabel" TextWrapping="Wrap" TextAlignment="Center"/>
+                                </Button>
+                            </Grid>
+                        </Border>
+                        <Border Grid.Column="2" Background="{StaticResource Panel}" BorderBrush="{StaticResource Stroke}"
+                                BorderThickness="1" CornerRadius="10">
+                            <ScrollViewer x:Name="HelpArticle" AutomationProperties.AutomationId="HelpArticle"
+                                          Padding="16,14" HorizontalScrollBarVisibility="Disabled"
+                                          VerticalScrollBarVisibility="Auto">
+                                <StackPanel>
+                                    <TextBlock x:Name="HelpCategoryTitle" AutomationProperties.AutomationId="HelpCategoryTitle"
+                                               FontWeight="SemiBold" FontSize="20" TextWrapping="Wrap"
+                                               AutomationProperties.HeadingLevel="Level2"/>
+                                    <TextBlock x:Name="HelpSummary" Style="{StaticResource Hint}" Margin="0,7,0,0"
+                                               Padding="0,0,6,0"/>
+                                    <StackPanel x:Name="HelpSections"/>
+                                </StackPanel>
+                            </ScrollViewer>
+                        </Border>
+                    </Grid>
+                </Grid>
             </TabItem>
         </TabControl>
         <TextBlock x:Name="WindowStatus" Grid.Row="2" MinHeight="18" Margin="0,9,0,0" FontSize="12"

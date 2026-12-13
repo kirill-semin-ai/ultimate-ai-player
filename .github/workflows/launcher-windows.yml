@@ -27,7 +27,7 @@ jobs:
     runs-on: windows-2025
     timeout-minutes: 30
     env:
-      UAI_CI_VERSION: 0.4.0
+      UAI_CI_VERSION: 0.4.1
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
@@ -59,7 +59,7 @@ jobs:
         run: |
           ./Build-Launcher.ps1 -Version $env:UAI_CI_VERSION
           Get-Content -LiteralPath launcher/artifacts/SHA256SUMS.txt
-      - name: Build the graphical setup ZIP
+      - name: Build the single-EXE graphical installer
         if: ${{ !cancelled() && steps.package.outcome == 'success' }}
         shell: pwsh
         run: ./Build-GuiSetup.ps1 -Version $env:UAI_CI_VERSION
@@ -144,7 +144,7 @@ jobs:
           } finally {
             git worktree remove $previousSource
           }
-      - name: Verify signed 0.4.0 upgrades, fallback downloads, and rollback
+      - name: Verify signed upgrades to 0.4.1, fallback downloads, and rollback
         if: ${{ !cancelled() && steps.package.outcome == 'success' }}
         shell: pwsh
         run: ./tests/Test-UpdateWorker.ps1 -TargetVersion $env:UAI_CI_VERSION
@@ -157,6 +157,8 @@ jobs:
   graphical-setup:
     runs-on: windows-2025
     timeout-minutes: 25
+    env:
+      UAI_CI_VERSION: 0.4.1
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
@@ -169,15 +171,17 @@ jobs:
         env:
           UAI_RELEASE_PUBLIC_KEY: ${{ vars.UAI_RELEASE_PUBLIC_KEY }}
         run: |
-          ./Build-Launcher.ps1
-          ./Build-GuiSetup.ps1 -Version 0.4.0
-      - name: Install through actual setup windows, retry, and watch a local video
+          ./Build-Launcher.ps1 -Version $env:UAI_CI_VERSION
+          ./Build-GuiSetup.ps1 -Version $env:UAI_CI_VERSION
+      - name: Verify single-EXE setup, offline help, first run, and real playback
         shell: pwsh
         run: |
-          ./tests/Invoke-GuiSetupAcceptance.ps1 -Archive 'launcher/artifacts/Ultimate-AI-Player-0.4.0-setup-win-x64.zip' -Evidence "$env:RUNNER_TEMP/setup-evidence"
+          $name = "Ultimate-AI-Player-$env:UAI_CI_VERSION"
+          ./tests/Invoke-GuiSetupAcceptance.ps1 -Installer "launcher/artifacts/$name-Setup-win-x64.exe" `
+            -UpdateArchive "launcher/artifacts/$name-win-x64.zip" -Evidence "$env:RUNNER_TEMP/setup-evidence"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         if: always()
         with:
-          name: Ultimate-AI-Player-0.4.0-setup-evidence
+          name: Ultimate-AI-Player-${{ env.UAI_CI_VERSION }}-setup-evidence
           path: ${{ runner.temp }}/setup-evidence/
           if-no-files-found: warn

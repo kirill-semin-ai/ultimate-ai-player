@@ -4,6 +4,7 @@ using System.IO.Compression;
 using System.Net;
 using System.Net.Http;
 using System.Reflection;
+using System.Security.Cryptography;
 using System.Text.Json;
 using UltimateAiPlayer.Core;
 
@@ -11,10 +12,11 @@ namespace UltimateAiPlayer.Setup;
 
 internal sealed record SetupPlan(string? Player, bool ManagedPlayer, string? PowerShell, IReadOnlyList<Asset> Missing);
 internal sealed record SetupProgress(string Phase, string Component = "", long Received = 0, long Total = 0);
-internal sealed record SetupResult(string Executable, bool? FastEnough, double? Fps);
+internal sealed record SetupResult(string Executable, bool? FastEnough, double? Fps, bool MaintenanceReady);
 
 internal sealed class Deployment : IDisposable
 {
+    private const string InstalledSetupName = "UltimateAIPlayer.Setup.exe";
     private readonly HttpClient client = new(new SocketsHttpHandler
     {
         AllowAutoRedirect = false, UseCookies = false, ConnectTimeout = TimeSpan.FromSeconds(15),
@@ -24,11 +26,11 @@ internal sealed class Deployment : IDisposable
     private static string ManagedPlayer => ManagedSetup.Player;
     public static string DefaultRoot => Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
         "Programs", "UltimateAIPlayer");
-    public static string AppName => Path.GetFileName(Environment.ProcessPath) ?? "UltimateAIPlayer.Setup.exe";
     public static string Version => typeof(Deployment).Assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>()!
         .InformationalVersion.Split('+')[0];
-    public static string Package => Path.Combine(AppContext.BaseDirectory, $"Ultimate-AI-Player-{Version}-win-x64.zip");
-    public bool HasPayload => File.Exists(Package);
+    public string? MaintenanceRoot { get; } = FindMaintenanceRoot();
+    public bool HasPayload => MaintenanceRoot is null && SetupPayload.Available;
+    public bool CanRemove => MaintenanceRoot is not null && File.Exists(AppExecutable(MaintenanceRoot));
     public long Remaining(SetupPlan plan) => plan.Missing.Sum(Downloads.Remaining);
 
     public SetupPlan Plan(bool includeAi)
@@ -67,11 +69,11 @@ internal sealed class Deployment : IDisposable
     public async Task<SetupResult> InstallAsync(string target, bool includeAi, IProgress<SetupProgress> progress,
         CancellationToken ct)
     {
-        target = SetupFiles.EnsureLocal(target);
-        var executable = Path.Combine(target, "app", "UltimateAIPlayer.exe");
+        target = SetupFiles.EnsureLocal(MaintenanceRoot ?? target);
+        var executable = AppExecutable(target);
         var oldDll = Path.ChangeExtension(executable, ".dll");
-        if (!HasPayload && !File.Exists(executable))
-            throw new SetupFailure("Open Setup from the extracted installation ZIP.", "Откройте установщик из распакованного ZIP.");
+        if (!HasPayload && (MaintenanceRoot is null || !File.Exists(executable)))
+            throw new SetupFailure("Download and run the complete graphical installer.", "Скачайте и запустите полный графический установщик.");
         if (HasPayload && File.Exists(oldDll) &&
             System.Version.TryParse(FileVersionInfo.GetVersionInfo(oldDll).ProductVersion?.Split('+', '-')[0], out var installed) &&
             installed > System.Version.Parse(Version.Split('-')[0]))
@@ -84,6 +86,11 @@ internal sealed class Deployment : IDisposable
         Directory.CreateDirectory(ManagedSetup.Tools);
         using var mutex = new FileStream(SetupFiles.EnsureLocal(Path.Combine(ManagedSetup.Tools, "setup.lock")),
             FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
+        var existingPreferences = new[] { "state.json", "convenience.json", ManagedSetup.DefaultsFile }
+            .Any(name => File.Exists(Path.Combine(ManagedSetup.Data, name)));
+        var isFirstInstallation = !existingPreferences && !File.Exists(executable) &&
+            !Directory.Exists(Path.Combine(target, "transactions")) &&
+            !File.Exists(Path.Combine(target, "welcome.seen"));
         var plan = Plan(includeAi);
         long downloadBytes = Remaining(plan);
         CheckSpace(target, downloadBytes, plan.Missing.Count > 0);
@@ -96,21 +103,7 @@ internal sealed class Deployment : IDisposable
             if (HasPayload)
             {
                 progress.Report(new("verify"));
-                var expected = typeof(Deployment).Assembly.GetCustomAttributes<AssemblyMetadataAttribute>()
-                    .Single(attribute => attribute.Key == "SetupPayloadSHA256").Value;
-                // Keep the exact file open across hashing and extraction.
-                await using var zip = new FileStream(Package, FileMode.Open, FileAccess.Read, FileShare.Read, 65536, true);
-                if (zip.Length is <= 0 or > 160L * 1024 * 1024)
-                    throw new SetupFailure("The installer ZIP has an unexpected size.", "Размер установочного ZIP отличается от ожидаемого.");
-                var actual = Convert.ToHexStringLower(await System.Security.Cryptography.SHA256.HashDataAsync(zip, ct));
-                if (actual != expected)
-                    throw new SetupFailure("The installer ZIP is damaged or belongs to a different setup version.",
-                        "Установочный ZIP повреждён или относится к другой версии установщика.");
-                zip.Position = 0;
-                using var archive = new ZipArchive(zip, ZipArchiveMode.Read, leaveOpen: true);
-                var payload = Path.Combine(stage, "payload");
-                archive.ExtractToDirectory(payload);
-                packageRoot = Path.Combine(payload, $"Ultimate-AI-Player-{Version}");
+                packageRoot = await SetupPayload.ExtractAsync(Path.Combine(stage, "payload"), Version, ct);
             }
 
             string? extractor = null;
@@ -141,20 +134,35 @@ internal sealed class Deployment : IDisposable
             MountInstallScripts(stage);
             ct.ThrowIfCancellationRequested();
             progress.Report(new("commit"));
+            var maintenanceReady = true;
             if (packageRoot is not null)
             {
                 using var transactionBudget = new CancellationTokenSource(TimeSpan.FromMinutes(3));
-                await RunInstallerAsync(shell, stage, target, packageRoot, "Install-Launcher.ps1", transactionBudget.Token);
-                var setupCopy = Path.Combine(target, "UltimateAIPlayer.Setup.exe");
-                if (!File.Exists(setupCopy))
-                    File.Copy(Environment.ProcessPath!, setupCopy);
-                ShellShortcuts.Update(executable, setupCopy, remove: false);
+                var (setupCopy, pending, replace) = await StageMaintenanceCopyAsync(target, transactionBudget.Token);
+                try
+                {
+                    await RunInstallerAsync(shell, stage, target, packageRoot, "Install-Launcher.ps1", transactionBudget.Token);
+                    try
+                    {
+                        if (pending is not null)
+                            File.Move(pending, SetupFiles.EnsureLocal(setupCopy), overwrite: replace);
+                        ShellShortcuts.Update(executable, setupCopy, remove: false);
+                    }
+                    catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+                    {
+                        maintenanceReady = false;
+                    }
+                }
+                finally
+                {
+                    if (pending is not null)
+                        File.Delete(pending);
+                }
             }
 
             bool? fast = null;
             double? fps = null;
-            var firstRun = !File.Exists(Path.Combine(ManagedSetup.Data, "state.json"));
-            if (firstRun && plan.ManagedPlayer)
+            if (!existingPreferences && !File.Exists(Path.Combine(ManagedSetup.Data, "state.json")) && plan.ManagedPlayer)
             {
                 var mode = PlaybackMode.Original;
                 // Write a safe default before the optional hardware assessment.
@@ -167,10 +175,16 @@ internal sealed class Deployment : IDisposable
                         WriteDefaults(player, PlaybackMode.Auto);
                 }
             }
-            else if (firstRun)
+            else if (!existingPreferences && !File.Exists(Path.Combine(ManagedSetup.Data, "state.json")))
                 WriteDefaults(player, PlaybackMode.Auto);
 
-            return new(executable, fast, fps);
+            if (isFirstInstallation && packageRoot is not null)
+            {
+                try { MarkWelcomePending(target); }
+                catch (Exception error) when (error is IOException or UnauthorizedAccessException) { }
+            }
+
+            return new(executable, fast, fps, maintenanceReady);
         }
         finally
         {
@@ -178,10 +192,11 @@ internal sealed class Deployment : IDisposable
         }
     }
 
-    public async Task UninstallAsync(string target)
+    public async Task UninstallAsync()
     {
-        target = SetupFiles.EnsureLocal(target);
-        var executable = Path.Combine(target, "app", "UltimateAIPlayer.exe");
+        var target = SetupFiles.EnsureLocal(MaintenanceRoot ??
+            throw new SetupFailure("Open Ultimate AI Player Setup from the Start menu.", "Откройте Ultimate AI Player Setup из меню «Пуск»."));
+        var executable = AppExecutable(target);
         if (Process.GetProcessesByName("UltimateAIPlayer").Any(p => IsRunningAt(p, executable)))
             throw new SetupFailure("Close the player before uninstalling.", "Закройте приложение перед удалением.");
         var shell = DetectShell() ??
@@ -196,9 +211,60 @@ internal sealed class Deployment : IDisposable
             MountInstallScripts(stage);
             using var budget = new CancellationTokenSource(TimeSpan.FromMinutes(5));
             await RunInstallerAsync(shell, stage, target, null, "Uninstall-Launcher.ps1", budget.Token);
-            ShellShortcuts.Update(executable, Path.Combine(target, "UltimateAIPlayer.Setup.exe"), remove: true);
+            ShellShortcuts.Update(executable, Path.Combine(target, InstalledSetupName), remove: true);
         }
         finally { SetupFiles.DeleteTemporary(stage); }
+    }
+
+    private static string AppExecutable(string root) => Path.Combine(root, "app", "UltimateAIPlayer.exe");
+
+    private static string? FindMaintenanceRoot()
+    {
+        if (!string.Equals(Path.GetFileName(Environment.ProcessPath), InstalledSetupName, StringComparison.OrdinalIgnoreCase))
+            return null;
+        var directory = Path.TrimEndingDirectorySeparator(AppContext.BaseDirectory);
+        return Directory.Exists(Path.Combine(directory, "transactions")) ? directory : null;
+    }
+
+    private static async Task<(string Destination, string? Pending, bool Replace)> StageMaintenanceCopyAsync(string root, CancellationToken ct)
+    {
+        var setup = SetupFiles.EnsureLocal(Path.Combine(root, InstalledSetupName));
+        var source = Environment.ProcessPath ?? throw new InvalidOperationException("The installer path is unavailable.");
+        if (string.Equals(source, setup, StringComparison.OrdinalIgnoreCase))
+            return (setup, null, false);
+        var replace = File.Exists(setup);
+        if (replace)
+        {
+            var current = FileVersionInfo.GetVersionInfo(setup);
+            var product = FileVersionInfo.GetVersionInfo(source);
+            if (string.IsNullOrEmpty(current.ProductName) || current.ProductName != product.ProductName)
+                throw new SetupFailure("A different file occupies the application's maintenance path.",
+                    "Место для средства обслуживания занято другим файлом.");
+            await using var installed = File.OpenRead(setup);
+            await using var running = File.OpenRead(source);
+            if (installed.Length == running.Length &&
+                (await SHA256.HashDataAsync(installed, ct)).SequenceEqual(await SHA256.HashDataAsync(running, ct)))
+                return (setup, null, false);
+        }
+        Directory.CreateDirectory(root);
+        var pending = Path.Combine(root, "setup-" + Guid.NewGuid().ToString("N") + ".tmp");
+        try
+        {
+            File.Copy(source, pending);
+            return (setup, pending, replace);
+        }
+        catch
+        {
+            File.Delete(pending);
+            throw;
+        }
+    }
+
+    private static void MarkWelcomePending(string root)
+    {
+        var path = SetupFiles.EnsureLocal(Path.Combine(root, "welcome.pending"));
+        if (!File.Exists(path))
+            File.Open(path, FileMode.CreateNew, FileAccess.Write, FileShare.None).Dispose();
     }
 
     public static long Free(string path) => new DriveInfo(Path.GetPathRoot(SetupFiles.EnsureLocal(path))!).AvailableFreeSpace;
@@ -315,6 +381,13 @@ internal sealed class Deployment : IDisposable
         if (package is not null)
             arguments.AddRange(["-PackageRoot", package]);
         var result = await SetupFiles.RunAsync(shell, stage, arguments, ct);
+        if (script == "Install-Launcher.ps1" && result.ExitCode != 0 &&
+            result.Error.Contains("Предыдущая операция прервана.", StringComparison.Ordinal))
+        {
+            // The existing rollback validates an interrupted transaction before changing its files.
+            await RunInstallerAsync(shell, stage, target, null, "Rollback-Launcher.ps1", ct);
+            result = await SetupFiles.RunAsync(shell, stage, arguments, ct);
+        }
         if (result.ExitCode != 0)
         {
             var failed = new SetupFailure("Windows stopped the installation transaction. Check permissions, the disk and any changes to installed files.",

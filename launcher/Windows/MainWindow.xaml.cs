@@ -71,6 +71,7 @@ public partial class MainWindow : Window
         QualityInput.ItemsSource = DefaultQualityInput.ItemsSource = Qualities;
         ModeInput.ItemsSource = DefaultModeInput.ItemsSource = Modes;
         InitializeQueueFields();
+        InitializeHelp();
         Navigation.SelectionChanged += NavigationChanged;
         _ready = true;
         LoadSettingsFields();
@@ -88,6 +89,7 @@ public partial class MainWindow : Window
         DisplayLastUpdateResult();
         _updateWork = CheckUpdatesAsync();
         SourceInput.Focus();
+        ShowWelcomeIfPending();
     }
 
     private void NavigationChanged(object sender, SelectionChangedEventArgs e)
@@ -122,6 +124,12 @@ public partial class MainWindow : Window
 
     private void WindowKeyDown(object sender, KeyEventArgs e)
     {
+        if (e.Key == Key.F1)
+        {
+            OpenHelp();
+            e.Handled = true;
+            return;
+        }
         if (e.Key == Key.Escape && _playbackCancellation is not null)
         {
             if (Keyboard.FocusedElement is ComboBox { IsDropDownOpen: true })
@@ -144,6 +152,7 @@ public partial class MainWindow : Window
     {
         if (_ready && !_choosingMode)
             _explicitMode = true;
+        UpdateViewingModeTooltips();
     }
 
     private void ChooseModeForSource()

@@ -1,25 +1,26 @@
-Ultimate AI Player 0.4.0 · Windows 11 x64
+Ultimate AI Player 0.4.1 · Windows 11 x64
 
-1. Extract this whole ZIP into a local folder.
-2. Open UltimateAIPlayer.Setup.exe. Keep the enclosed installer ZIP next to it.
-3. Choose the language and destination, then select Install. Setup lists the
-   missing components, download size and free space. Leave the components
-   selected if you want to try AI playback on a supported setup.
-4. Select Open player. Choose a video file or paste a supported public link.
+1. Download Ultimate-AI-Player-0.4.1-Setup-win-x64.exe from the release
+   assets. Run the EXE.
+2. Choose the language and destination, then select Install. Setup lists
+   missing components, download size and free space.
+3. Select Open player. On Home (Главная), choose a file or paste a supported
+   public link and select Watch (Смотреть).
+4. Open Help (Инструкция) or press F1 for the offline guide. Switch between
+   Russian and English or reopen the welcome from Help.
 
-The first setup needs internet access when required tools are missing.
-The standard tools can download about 464 MiB. The optional AI models
-add about 443 MiB. Allow up to 5 GiB free for setup and download files.
-Browser extensions, a GitHub account and administrator access are unnecessary
-for the default folders. A working display driver is required for GPU playback.
-Sites with DRM are not supported.
+Missing components need internet access. Allow about 464 MiB for standard
+downloads, up to another 443 MiB for optional AI models, and up to 5 GiB
+of free space. The default install works under a standard Windows account.
+Setup can download portable PowerShell itself and includes the .NET runtime.
+Standard setup needs no browser extension. DRM video is unsupported.
 
-To repair missing components, open Ultimate AI Player Setup in the Start
-menu and select Repair components. Retry resumes eligible downloads.
-To remove, close the player, open Ultimate AI Player Setup and select
-Uninstall. Settings, viewing history, queue and progress stay on this PC.
-The installer keeps download files and repair resources for a later reinstall.
+To repair missing components, open Ultimate AI Player Setup from the Start
+menu and choose Repair components. Retry resumes eligible downloads.
+To uninstall, close the player and choose Uninstall from the same Setup menu.
+Settings, viewing history, the queue and playback progress remain on this PC.
 
-The setup executable's Windows publisher status is separate from the ECDSA
-signature checked by the in-app updater. Keep Windows protections enabled.
-Only download from kirill-semin-ai/ultimate-ai-player on GitHub.
+For updates and rollback, use Updates (Обновления) in the app. The ECDSA
+signature protects signed updates. Windows checks the EXE publisher separately.
+Keep Windows protections enabled and download from the official repository
+at https://github.com/kirill-semin-ai/ultimate-ai-player/releases/latest.

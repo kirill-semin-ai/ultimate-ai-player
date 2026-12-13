@@ -7,6 +7,8 @@ from pathlib import Path, PurePosixPath
 import re
 from zipfile import ZipFile
 
+from setup_payload import verified_payload_offset
+
 TEXT = {".cmd", ".config", ".cs", ".json", ".md", ".ps1", ".psm1", ".txt", ".xml", ".yaml", ".yml"}
 EXCLUDED = {".avi", ".bin", ".ckpt", ".engine", ".flac", ".gguf", ".jpg", ".log", ".m4a", ".mkv",
             ".mov", ".mp3", ".mp4", ".onnx", ".pdf", ".png", ".pt", ".safetensors", ".wav", ".webm",
@@ -115,8 +117,15 @@ for browser in ("chromium", "firefox"):
             raise ValueError("Browser package differs from reviewed sources")
         if not legacy and package.read("LICENSE").decode().replace("\r\n", "\n") != license_text:
             raise ValueError("Browser package is missing the project license")
-setup = archive_path.with_name(archive_path.name.removesuffix("-win-x64.zip") + "-setup-win-x64.zip")
-if not legacy and setup.is_file():
+first_run_exe = archive_path.with_name(f"{root}-Setup-win-x64.exe")
+setup = archive_path.with_name(f"{root}-setup-win-x64.zip")
+if not legacy and tuple(map(int, installer[1].split("."))) >= (0, 4, 1):
+    if not first_run_exe.is_file():
+        raise ValueError("The standalone first-install EXE is missing")
+    verified_payload_offset(first_run_exe, archive_path)
+    assets.add(first_run_exe)
+    print("The standalone Windows setup EXE contains the exact audited update ZIP.")
+elif not legacy and setup.is_file():
     assets.add(setup)
     prefix = f"{root}-setup/"
     expected = {archive_path.name, "UltimateAIPlayer.Setup.exe", "INSTALL.txt", "УСТАНОВКА.txt",
@@ -143,3 +152,5 @@ for path in assets:
             raise ValueError("Published asset hash differs from the checksum catalog")
 print("Standalone manifest, checksums and both browser packages verified.")
 print(f"Installer ZIP SHA-256: {checksums[archive_path.name]}")
+if first_run_exe in assets:
+    print(f"Standalone setup EXE SHA-256: {checksums[first_run_exe.name]}")

@@ -2,7 +2,7 @@
 [CmdletBinding()]
 param(
     [string]$DotnetPath = 'dotnet',
-    [string]$TargetVersion = '0.4.0'
+    [string]$TargetVersion = '0.4.1'
 )
 $ErrorActionPreference = 'Stop'
 if (!$IsWindows) { throw 'Updater acceptance requires Windows.' }
@@ -25,6 +25,7 @@ $published = [ordered]@{
     '0.3.1' = '82a4722d6ce7535b318f448622c281d9884ce949'
     '0.3.2' = '692b58a7fbd9fcd8f778894fb5e61e222e7ce6c1'
     '0.3.2-test.1' = 'dc402f325d6091c17dd133a108ae6bf1d6471acf'
+    '0.4.0' = '1d839e5fbda6394602cc58e7a8d2c5d1dcef4a4b'
 }
 $name = "Ultimate-AI-Player-$TargetVersion-win-x64.zip"
 $acceptance = Join-Path $root 'client/UpdateClientAcceptance.dll'
@@ -179,6 +180,8 @@ try {
             Invoke-UpdateWorker -Action install -Expected 0 -StagingId $stagingId
             Assert-Opened
             Assert-InstalledVersion $TargetVersion
+            $welcomeMarkers = 'welcome.pending', 'welcome.seen' | ForEach-Object { Join-Path $installation $_ }
+            Check (!($welcomeMarkers | Where-Object { Test-Path -LiteralPath $_ })) 'The signed upgrade did not create or consume a first-run marker on an existing installation'
             Check (Test-UpdateUserStateFixture $state) "User settings, history, queue and progress survived upgrade via $path"
             Invoke-UpdateWorker -Action rollback -Expected 0 -AlreadyOpen
             Assert-Opened
