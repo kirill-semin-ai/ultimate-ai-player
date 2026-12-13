@@ -193,7 +193,8 @@ internal sealed class LocalStateStore(string directory)
 
     public LauncherState Load()
     {
-        var state = ReadState<LauncherState>(StatePath) ?? LauncherState.Default;
+        var state = ReadState<LauncherState>(StatePath) ??
+            LauncherState.Default with { Settings = ManagedSetup.InitialSettings(directory) };
         // 0.2.1 rewrites state.json without preserving new fields. Keep the
         // 0.3-only queue and track preferences independently across rollback.
         if (ReadState<ConvenienceState>(ConveniencePath) is { } convenience)

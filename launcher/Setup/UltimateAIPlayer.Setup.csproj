@@ -1,0 +1,23 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net10.0-windows</TargetFramework>
+    <UseWPF>true</UseWPF>
+    <EnableWindowsTargeting>true</EnableWindowsTargeting>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <AssemblyName>UltimateAIPlayer.Setup</AssemblyName>
+    <RootNamespace>UltimateAiPlayer.Setup</RootNamespace>
+    <ApplicationManifest>../Windows/app.manifest</ApplicationManifest>
+    <Version>0.4.0</Version>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../Core/UltimateAiPlayer.Core.csproj"/>
+    <EmbeddedResource Include="../../Install-Launcher.ps1" LogicalName="Install-Launcher.ps1" />
+    <EmbeddedResource Include="../../Rollback-Launcher.ps1" LogicalName="Rollback-Launcher.ps1" />
+    <EmbeddedResource Include="Uninstall-Launcher.ps1" LogicalName="Uninstall-Launcher.ps1" />
+    <EmbeddedResource Include="../Installer/Launcher.Install.psm1" LogicalName="Launcher.Install.psm1" />
+    <AssemblyMetadata Include="SetupPayloadSHA256" Value="$(SetupPayloadSHA256)" />
+  </ItemGroup>
+</Project>

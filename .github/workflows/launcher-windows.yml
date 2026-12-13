@@ -12,6 +12,8 @@ on:
       - 'LICENSE'
       - '.github/workflows/launcher-windows.yml'
       - '*Launcher.ps1'
+      - 'Build-GuiSetup.ps1'
+      - '*.txt'
       - '*.md'
   pull_request:
     branches: [main]
@@ -25,7 +27,7 @@ jobs:
     runs-on: windows-2025
     timeout-minutes: 30
     env:
-      UAI_CI_VERSION: 0.3.2
+      UAI_CI_VERSION: 0.4.0
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
@@ -68,6 +70,10 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           dotnet run --project tests/UpdateClientAcceptance -c Release -- --check-release-pin $env:ARCHIVE
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Build the graphical setup ZIP
+        if: ${{ !cancelled() && steps.package.outcome == 'success' }}
+        shell: pwsh
+        run: ./Build-GuiSetup.ps1 -Version $env:UAI_CI_VERSION
       - name: Install and verify the packaged app, visuals and real Windows playback
         if: ${{ !cancelled() && steps.package.outcome == 'success' }}
         shell: pwsh
@@ -138,7 +144,7 @@ jobs:
           } finally {
             git worktree remove $previousSource
           }
-      - name: Verify signed 0.3.2 upgrades, fallback downloads, and rollback
+      - name: Verify signed 0.4.0 upgrades, fallback downloads, and rollback
         if: ${{ !cancelled() && steps.package.outcome == 'success' }}
         shell: pwsh
         run: ./tests/Test-UpdateWorker.ps1 -TargetVersion $env:UAI_CI_VERSION
@@ -147,3 +153,32 @@ jobs:
           name: Ultimate-AI-Player-${{ env.UAI_CI_VERSION }}-win-x64
           path: launcher/artifacts/
           if-no-files-found: error
+
+  graphical-setup:
+    runs-on: windows-2025
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9
+        with:
+          dotnet-version: 10.0.405
+      - name: Build the graphical installer
+        shell: pwsh
+        env:
+          UAI_RELEASE_PUBLIC_KEY: ${{ vars.UAI_RELEASE_PUBLIC_KEY }}
+        run: |
+          ./Build-Launcher.ps1
+          ./Build-GuiSetup.ps1 -Version 0.4.0
+      - name: Install through actual setup windows, retry, and watch a local video
+        shell: pwsh
+        run: |
+          dotnet run --project tests/SetupAcceptance -c Release -- launcher/artifacts/Ultimate-AI-Player-0.4.0-setup-win-x64.zip "$env:RUNNER_TEMP/setup-evidence"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: Ultimate-AI-Player-0.4.0-setup-evidence
+          path: ${{ runner.temp }}/setup-evidence/
+          if-no-files-found: warn

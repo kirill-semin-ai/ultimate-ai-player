@@ -35,6 +35,17 @@ public sealed partial class DependencyManager
         foreach (var folder in (Environment.GetEnvironmentVariable("PATH") ?? "").Split(Path.PathSeparator, StringSplitOptions.RemoveEmptyEntries))
             if (IsLocalAbsolutePath(folder) && TryFile(folder, fileName) is { } file)
                 return file;
+        if (OperatingSystem.IsWindows())
+        {
+            return name switch
+            {
+                "pwsh" => TryFile(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "PowerShell", "7"), fileName)
+                    ?? TryFile(Path.Combine(ManagedSetup.Tools, "powershell"), fileName),
+                "ffmpeg" or "ffprobe" => TryFile(Path.Combine(ManagedSetup.Tools, "ffmpeg", "bin"), fileName),
+                "yt-dlp" or "deno" => TryFile(Path.Combine(ManagedSetup.Tools, name), fileName),
+                _ => null
+            };
+        }
         return null;
     }
 

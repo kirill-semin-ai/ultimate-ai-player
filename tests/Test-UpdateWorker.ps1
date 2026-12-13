@@ -2,7 +2,7 @@
 [CmdletBinding()]
 param(
     [string]$DotnetPath = 'dotnet',
-    [string]$TargetVersion = '0.3.2'
+    [string]$TargetVersion = '0.4.0'
 )
 $ErrorActionPreference = 'Stop'
 if (!$IsWindows) { throw 'Updater acceptance requires Windows.' }
@@ -23,6 +23,7 @@ $staged = [Collections.Generic.List[string]]::new()
 $revision = (git -C $repo rev-parse HEAD).Trim()
 $published = [ordered]@{
     '0.3.1' = '82a4722d6ce7535b318f448622c281d9884ce949'
+    '0.3.2' = '692b58a7fbd9fcd8f778894fb5e61e222e7ce6c1'
     '0.3.2-test.1' = 'dc402f325d6091c17dd133a108ae6bf1d6471acf'
 }
 $name = "Ultimate-AI-Player-$TargetVersion-win-x64.zip"

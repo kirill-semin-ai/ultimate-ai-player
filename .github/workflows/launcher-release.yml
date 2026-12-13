@@ -73,6 +73,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           dotnet run --project tests/UpdateClientAcceptance -c Release -- --check-release-pin $env:ARCHIVE
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          ./Build-GuiSetup.ps1 -Version $env:UAI_VERSION
           $keyHash = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData(
             [Convert]::FromBase64String($env:UAI_RELEASE_PUBLIC_KEY))).ToLowerInvariant()
           "pin-sha256=$keyHash" | Add-Content -LiteralPath $env:GITHUB_OUTPUT

@@ -76,7 +76,7 @@ try
     Check(UpdateService.IsTrustedEndpoint(new Uri("https://api.github.com/repos/kirill-semin-ai/ultimate-ai-player/releases"), true) &&
           UpdateService.IsTrustedEndpoint(new Uri("https://github.com/kirill-semin-ai/ultimate-ai-player/releases/download/v0.3.1/app.zip"), false),
         "the release API and archive paths are pinned to the new repository");
-    Check(ReleaseFormat.Current == "0.3.2", "the imported build reports version 0.3.2");
+    Check(ReleaseFormat.Current == "0.4.0", "the build reports version 0.4.0");
     using var document = JsonDocument.Parse(JsonSerializer.Serialize(new[]
     {
         Release("0.4.0", false, true, true), Release("0.3.3", false, false, false),

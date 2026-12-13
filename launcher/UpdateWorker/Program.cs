@@ -173,8 +173,10 @@ static async Task<bool> CheckStartupAsync(string app, CancellationToken ct)
 static string? FindPowerShell()
 {
     var standard = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "PowerShell", "7");
+    var portable = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+        "UltimateAIPlayer", "SetupTools", "powershell");
     var search = (Environment.GetEnvironmentVariable("PATH") ?? "").Split(Path.PathSeparator, StringSplitOptions.RemoveEmptyEntries);
-    return search.Prepend(standard).Where(Path.IsPathFullyQualified).Select(folder => Path.Combine(folder, "pwsh.exe"))
+    return search.Prepend(portable).Prepend(standard).Where(Path.IsPathFullyQualified).Select(folder => Path.Combine(folder, "pwsh.exe"))
         .FirstOrDefault(file => !file.StartsWith(@"\\", StringComparison.Ordinal) && File.Exists(file));
 }
 
