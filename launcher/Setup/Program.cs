@@ -44,11 +44,13 @@ internal sealed class SetupWindow : Window
     private readonly Button cancel = MakeButton("Cancel");
     private readonly Button launch = MakeButton("Launch");
     private readonly Button remove = MakeButton("Uninstall");
+    private readonly Button confirmRemove = MakeButton("ConfirmUninstall");
     private readonly ComboBox language = new() { ItemsSource = new[] { "Русский", "English" }, MinWidth = 106 };
     private CancellationTokenSource? operation;
     private HardwareInfo? hardwareInfo;
     private string? ready;
     private bool attempted;
+    private bool askingToRemove;
     private bool ru;
 
     public SetupWindow()
@@ -117,7 +119,7 @@ internal sealed class SetupWindow : Window
         AutomationProperties.SetLiveSetting(status, AutomationLiveSetting.Polite);
         body.Children.Add(status);
         var actions = new WrapPanel { HorizontalAlignment = HorizontalAlignment.Right, Margin = new Thickness(0, 10, 0, 0) };
-        foreach (var button in new[] { remove, cancel, install, launch })
+        foreach (var button in new[] { remove, cancel, install, confirmRemove, launch })
         {
             button.Margin = new Thickness(8, 0, 0, 8);
             actions.Children.Add(button);
@@ -126,7 +128,7 @@ internal sealed class SetupWindow : Window
         install.Background = launch.Background = Accent;
         install.Foreground = launch.Foreground = BackgroundColor;
         install.IsDefault = true;
-        launch.Visibility = cancel.Visibility = Visibility.Collapsed;
+        launch.Visibility = cancel.Visibility = confirmRemove.Visibility = Visibility.Collapsed;
         remove.Visibility = installed ? Visibility.Visible : Visibility.Collapsed;
         Content = new ScrollViewer { VerticalScrollBarVisibility = ScrollBarVisibility.Auto, Content = body };
 
@@ -141,9 +143,29 @@ internal sealed class SetupWindow : Window
                 folder.Text = dialog.FolderName;
         };
         install.Click += InstallAsync;
-        cancel.Click += (_, _) => operation?.Cancel();
+        cancel.Click += (_, _) =>
+        {
+            if (!askingToRemove)
+            {
+                operation?.Cancel();
+                return;
+            }
+            askingToRemove = false;
+            confirmRemove.Visibility = Visibility.Collapsed;
+            SetBusy(false);
+            status.Text = L("Removal cancelled.", "Удаление отменено.");
+        };
         launch.Click += (_, _) => StartPlayer();
-        remove.Click += RemoveAsync;
+        remove.Click += (_, _) =>
+        {
+            askingToRemove = true;
+            SetBusy(true);
+            confirmRemove.Visibility = Visibility.Visible;
+            status.Text = L("Remove the app and its shortcuts? Settings and history will be kept.",
+                "Удалить приложение и ярлыки? Настройки и история сохранятся.");
+            confirmRemove.Focus();
+        };
+        confirmRemove.Click += RemoveAsync;
         Closing += (_, args) =>
         {
             if (operation is not null) { args.Cancel = true; if (cancel.IsEnabled) operation.Cancel(); }
@@ -175,6 +197,7 @@ internal sealed class SetupWindow : Window
         cancel.Content = L("Cancel", "Отмена");
         launch.Content = L("Open player", "Открыть плеер");
         remove.Content = L("Uninstall", "Удалить");
+        confirmRemove.Content = L("Confirm uninstall", "Подтвердить удаление");
         install.Content = ready is not null ? L("Check again", "Проверить снова") :
             attempted ? L("Retry / resume", "Повторить / продолжить") :
             deployment.HasPayload ? L("Install", "Установить") : L("Repair components", "Восстановить компоненты");
@@ -301,10 +324,10 @@ internal sealed class SetupWindow : Window
 
     private async void RemoveAsync(object sender, RoutedEventArgs args)
     {
-        if (MessageBox.Show(this, L("Remove the application and its shortcuts? Settings and history will be kept.",
-                "Удалить приложение и его ярлыки? Настройки и история сохранятся."),
-                Title, MessageBoxButton.YesNo, MessageBoxImage.Question) != MessageBoxResult.Yes)
+        if (!askingToRemove || operation is not null)
             return;
+        askingToRemove = false;
+        confirmRemove.Visibility = Visibility.Collapsed;
         var target = folder.Text;
         using var removing = new CancellationTokenSource();
         operation = removing;

@@ -133,7 +133,7 @@ try
         Wait(() => Process.GetProcessesByName("mpvnet").Any() || Process.GetProcessesByName("mpv").Any(), 20,
             () => Status(player, "PlaybackStatus"));
         Wait(() => Status(player, "PlaybackStatus").StartsWith("Воспроизведение", StringComparison.OrdinalIgnoreCase),
-            25, () => $"{Status(player, "PlaybackStatus")} {Status(player, "PlaybackIssueDetails")}");
+            25, () => $"{Status(player, "PlaybackStatus")} {Status(player, "IssueIdentity")}");
         Check(true, "The GUI-installed app played a local clip on real mpv with no preconfigured player path");
     }
     finally { Close(player); }
@@ -154,18 +154,9 @@ try
     WaitReady(maintenance, 110);
     Check(File.Exists(deno), "Installed Setup restored a missing executable from the verified download");
 
-    var requestRemoval = Task.Run(() => Click(maintenance, "Uninstall"));
-    Wait(() =>
-    {
-        var dialog = AutomationElement.RootElement.FindFirst(TreeScope.Children, new AndCondition(
-            new PropertyCondition(AutomationElement.ProcessIdProperty, maintenance.Id),
-            new PropertyCondition(AutomationElement.ClassNameProperty, "#32770")));
-        var confirm = dialog?.FindFirst(TreeScope.Descendants, new PropertyCondition(AutomationElement.NameProperty, "Yes"));
-        if (confirm is null) return false;
-        ((InvokePattern)confirm.GetCurrentPattern(InvokePattern.Pattern)).Invoke();
-        return true;
-    }, 20, () => "Could not confirm graphical removal.");
-    requestRemoval.GetAwaiter().GetResult();
+    Click(maintenance, "Uninstall");
+    Wait(() => Find(maintenance, "ConfirmUninstall") is not null, 10, () => "The confirmation did not open.");
+    Click(maintenance, "ConfirmUninstall");
     Wait(() => Status(maintenance).StartsWith("Application removed.", StringComparison.Ordinal),
         60, () => Status(maintenance));
     Check(!File.Exists(executable) && !File.Exists(appLink) && !File.Exists(setupLink) &&
