@@ -403,9 +403,15 @@ internal sealed class Deployment : IDisposable
 
     private static IEnumerable<(string Link, string Target)> Shortcuts(string executable, string setup)
     {
-        yield return (Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory), "Ultimate AI Player.lnk"), executable);
-        yield return (Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Programs), "Ultimate AI Player.lnk"), executable);
-        yield return (Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Programs), "Ultimate AI Player Setup.lnk"), setup);
+        var desktop = Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory, Environment.SpecialFolderOption.Create);
+        var programs = Environment.GetFolderPath(Environment.SpecialFolder.Programs, Environment.SpecialFolderOption.Create);
+        if (desktop.Length > 0)
+            yield return (Path.Combine(desktop, "Ultimate AI Player.lnk"), executable);
+        if (programs.Length > 0)
+        {
+            yield return (Path.Combine(programs, "Ultimate AI Player.lnk"), executable);
+            yield return (Path.Combine(programs, "Ultimate AI Player Setup.lnk"), setup);
+        }
     }
 
     private static void CreateShortcuts(string executable, string setup) => UpdateShortcuts(executable, setup, remove: false);

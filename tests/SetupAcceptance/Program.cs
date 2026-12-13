@@ -12,13 +12,18 @@ using System.Windows.Automation;
 if (args is not [var archive, var evidence])
     throw new ArgumentException("Pass the built setup archive and evidence directory.");
 Directory.CreateDirectory(evidence);
-var workspace = Directory.CreateTempSubdirectory("Ultimate AI Player — установка ").FullName;
+var local = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+var disposableTemp = Directory.CreateDirectory(Path.Combine(local, "Temp")).FullName;
+// A process started with explicit credentials may inherit the caller's TEMP.
+Environment.SetEnvironmentVariable("TEMP", disposableTemp);
+Environment.SetEnvironmentVariable("TMP", disposableTemp);
+var workspace = Directory.CreateDirectory(Path.Combine(disposableTemp, "Ultimate AI Player — установка " + Guid.NewGuid().ToString("N"))).FullName;
 ZipFile.ExtractToDirectory(archive, workspace);
 var source = Directory.GetDirectories(workspace).Single();
 var setup = Path.Combine(source, "UltimateAIPlayer.Setup.exe");
 var appRoot = Path.Combine(workspace, "Установленный плеер");
 var executable = Path.Combine(appRoot, "app", "UltimateAIPlayer.exe");
-var data = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "UltimateAIPlayer");
+var data = Path.Combine(local, "UltimateAIPlayer");
 var tools = Path.Combine(data, "SetupTools");
 var downloads = Path.Combine(tools, "Downloads");
 Check(!Directory.Exists(data) && !File.Exists(executable), "Start with a clean app and managed dependency directory");
@@ -33,10 +38,12 @@ Check(!new WindowsPrincipal(identity).IsInRole(WindowsBuiltInRole.Administrator)
 try
 {
     using var normal = OpenSetup(setup, appRoot, allowed);
+    SetValue(normal, "InstallFolder", @"C:\Users\Public\Documents\Ultimate AI Player");
     SelectLanguage(normal, "Русский");
     Capture(normal, Path.Combine(evidence, "setup-ru.png"));
     SelectLanguage(normal, "English");
     Capture(normal, Path.Combine(evidence, "setup-en.png"));
+    SetValue(normal, "InstallFolder", appRoot);
 
     // Corrupt a completed partial file before the client validates it. The client must refuse it.
     Directory.CreateDirectory(downloads);

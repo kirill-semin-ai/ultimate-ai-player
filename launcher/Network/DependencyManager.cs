@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Net;
 using System.Security.Cryptography;
 using System.Text.RegularExpressions;
@@ -52,7 +53,19 @@ public sealed partial class DependencyManager
     private static string? TryFile(string folder, string name)
     {
         var file = Path.Combine(folder, name);
-        return File.Exists(file) ? file : null;
+        if (!File.Exists(file))
+            return null;
+        if (name == "pwsh.exe")
+        {
+            try
+            {
+                var version = FileVersionInfo.GetVersionInfo(file);
+                if (version.ProductMajorPart < 7 || version.ProductMajorPart == 7 && version.ProductMinorPart < 4)
+                    return null;
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.ComponentModel.Win32Exception) { return null; }
+        }
+        return file;
     }
 
     private static bool IsLocalAbsolutePath(string path) => !string.IsNullOrWhiteSpace(path) &&

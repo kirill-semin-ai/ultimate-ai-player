@@ -196,7 +196,7 @@ internal sealed class SetupWindow : Window
                 $"Загрузка {Size(bytes)}  ·  Свободно {Size(Deployment.Free(folder.Text))}  ·  Диск компонентов {Size(systemFree)}");
             components.Text = plan.Missing.Count == 0
                 ? L("Required components found.", "Необходимые компоненты найдены.")
-                : L("To get: ", "Будут загружены: ") + string.Join(", ", plan.Missing.Select(asset => asset.Label));
+                : L("Missing components · ", "Недостающие компоненты · ") + string.Join(", ", plan.Missing.Select(asset => asset.Label));
             install.IsEnabled = true;
         }
         catch (Exception error) when (error is IOException or ArgumentException or UnauthorizedAccessException or NotSupportedException)
