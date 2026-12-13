@@ -86,11 +86,15 @@ internal static partial class Hardware
             await File.WriteAllTextAsync(lua, """
                 local mp = require 'mp'
                 local scaled = false
+                local interpolated = false
                 mp.observe_property("video-out-params/w", "number", function(_, width)
                     if width and width >= 3840 then scaled = true end
                 end)
+                mp.observe_property("estimated-vf-fps", "number", function(_, fps)
+                    if fps and fps >= 46 and fps <= 50 then interpolated = true end
+                end)
                 mp.register_event("end-file", function(event)
-                    if scaled and event.reason == "eof" then mp.msg.info("UAI_AI_SAMPLE_EOF") end
+                    if scaled and interpolated and event.reason == "eof" then mp.msg.info("UAI_AI_SAMPLE_EOF") end
                 end)
                 """, token);
             var anime = Path.Combine(player, "animejanai");
@@ -101,8 +105,12 @@ internal static partial class Hardware
             var watch = Stopwatch.StartNew();
             var test = await SetupFiles.RunAsync(Path.Combine(player, "mpv.exe"), session, ["--no-config", "--no-audio", "--untimed",
                 "--vo=null", "--vo-null-accept-hwframes=yes", "--framedrop=no", "--script=" + lua, "--vf=" + filter, "--", clip], token);
-            if (test.ExitCode != 0 || !test.Output.Contains("UAI_AI_SAMPLE_EOF", StringComparison.Ordinal) ||
-                !File.Exists(stats) || !NativeKernel().IsMatch(await File.ReadAllTextAsync(stats, token)))
+            if (test.ExitCode != 0 || !test.Output.Contains("UAI_AI_SAMPLE_EOF", StringComparison.Ordinal) || !File.Exists(stats))
+                return (false, null);
+            var nativeSteps = NativeKernel().Matches(await File.ReadAllTextAsync(stats, token))
+                .Select(match => match.Groups["step"].Value).ToArray();
+            if (!nativeSteps.Any(step => step.StartsWith("Applied Model: 2xLiveActionV1_SPAN_490000", StringComparison.Ordinal)) ||
+                !nativeSteps.Any(step => step.Contains("applied RIFE v4262 Interpolation", StringComparison.OrdinalIgnoreCase)))
                 return (false, null);
 
             var fps = 120 / watch.Elapsed.TotalSeconds;
@@ -118,6 +126,6 @@ internal static partial class Hardware
 
     private static string Quote(string path) => "%" + Encoding.UTF8.GetByteCount(path).ToString(CultureInfo.InvariantCulture) + "%" + path;
 
-    [GeneratedRegex(@"(?mi)^\s*native kernels:\s+\S")]
+    [GeneratedRegex(@"(?m)^[ \t]*\d+\.[ \t]+(?<step>[^\r\n]+)\r?\n[ \t]+native kernels:[ \t]+\S")]
     private static partial Regex NativeKernel();
 }

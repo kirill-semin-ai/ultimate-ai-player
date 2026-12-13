@@ -53,7 +53,7 @@ Set-Location '.\uai-0.4.0\Ultimate-AI-Player-0.4.0'
 
 Откройте PowerShell 7.4+ с установленным .NET SDK 10.0.405 и запустите `.\Build-Launcher.ps1` в корне репозитория. ZIP, манифест, SHA-256 и пакеты расширений появятся в `launcher/artifacts`. [Сторонние компоненты](THIRD_PARTY_NOTICES.md) · [Аудит публикации](PUBLIC_RELEASE_AUDIT.md) · [Изменения](CHANGELOG.md)
 
-Windows CI проверяет воспроизведение без расширений, ручной переход с 0.3.0 и подписанные обновления с 0.3.1 и 0.3.2-test.1. Для проверок подписи и отката изолированная среда использует одноразовый ключ. [Windows CI](https://github.com/kirill-semin-ai/ultimate-ai-player/actions/workflows/launcher-windows.yml)
+Windows CI проверяет воспроизведение без расширений, ручной переход с 0.3.0 и подписанные обновления до 0.4.0 с 0.3.1, 0.3.2 и 0.3.2-test.1. Для проверок подписи и отката изолированная среда использует одноразовый ключ. [Windows CI](https://github.com/kirill-semin-ai/ultimate-ai-player/actions/workflows/launcher-windows.yml)
 
 ## Лицензия
 

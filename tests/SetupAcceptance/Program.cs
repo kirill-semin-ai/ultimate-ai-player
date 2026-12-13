@@ -91,7 +91,7 @@ try
     Check(!File.Exists(executable), "Cancelling before commit left the application uninstalled");
 
     Click(clean, "Install");
-    Wait(() => Status(clean).StartsWith("Ready.", StringComparison.Ordinal), 460, () => Status(clean));
+    WaitReady(clean, 460);
     Check(File.Exists(executable), "Both real downloads and actual graphical installation completed");
     Check(proxy.Connections == connections, "Setup never contacted a GitHub API host while the proxy blocked it");
     Check(Directory.Exists(Path.Combine(tools, "player")) && File.Exists(Path.Combine(tools, "yt-dlp", "yt-dlp.exe")) &&
@@ -135,7 +135,7 @@ try
     var settings = File.Exists(state) ? File.ReadAllBytes(state) : [];
     using var repeat = OpenSetup(setup, appRoot, allowed);
     Click(repeat, "Install");
-    Wait(() => Status(repeat).StartsWith("Ready.", StringComparison.Ordinal), 110, () => Status(repeat));
+    WaitReady(repeat, 110);
     Check(File.Exists(executable) && (settings.Length == 0 || File.ReadAllBytes(state).SequenceEqual(settings)),
         "Repeating graphical setup preserves existing launcher settings");
     Close(repeat);
@@ -199,6 +199,24 @@ static void Click(Process process, string id)
 }
 
 static string Status(Process process, string id = "SetupStatus") => Find(process, id)?.Current.Name ?? "";
+
+static void WaitReady(Process process, int seconds)
+{
+    var prior = "";
+    Wait(() =>
+    {
+        var status = Find(process, "SetupStatus")?.Current;
+        var message = status?.Name ?? "";
+        if (message != prior && !message.StartsWith("Downloading ", StringComparison.Ordinal))
+        {
+            Console.WriteLine("Setup status: " + message);
+            prior = message;
+        }
+        if (!string.IsNullOrEmpty(status?.HelpText))
+            throw new InvalidOperationException($"{message} ({status?.HelpText})");
+        return message.StartsWith("Ready.", StringComparison.Ordinal);
+    }, seconds, () => Status(process));
+}
 
 static AutomationElement? Find(Process process, string id) => process.HasExited || process.MainWindowHandle == IntPtr.Zero
     ? null

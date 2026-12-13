@@ -231,6 +231,7 @@ internal sealed class SetupWindow : Window
         SetBusy(true);
         progress.Value = 0;
         status.Text = L("Preparing setup…", "Подготавливаем установку…");
+        AutomationProperties.SetHelpText(status, "");
         try
         {
             var reporter = new Progress<SetupProgress>(ShowProgress);
@@ -251,17 +252,23 @@ internal sealed class SetupWindow : Window
         {
             status.Text = L("Cancelled. Retry to continue from the downloaded bytes.", "Отменено. Повторите попытку, чтобы продолжить загрузку.");
         }
-        catch (SetupFailure error) { status.Text = ru ? error.Russian : error.Message; }
-        catch (HttpRequestException)
+        catch (SetupFailure error)
+        {
+            status.Text = ru ? error.Russian : error.Message;
+            AutomationProperties.SetHelpText(status, error.Data["detail"] as string ?? error.Message);
+        }
+        catch (HttpRequestException error)
         {
             status.Text = L("Could not reach an official download server. Check your internet connection and retry.",
                 "Нет соединения с официальным сервером. Проверьте интернет и повторите попытку.");
+            AutomationProperties.SetHelpText(status, error.HttpRequestError.ToString());
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException or InvalidOperationException or
                                       Win32Exception or System.Runtime.InteropServices.COMException)
         {
             status.Text = L("Setup could not finish. Check disk space, folder permissions and close any running player.",
                 "Установка прервана. Проверьте место на диске и доступ к папке, закройте плеер и повторите.");
+            AutomationProperties.SetHelpText(status, $"{error.GetType().Name} (0x{error.HResult:X8})");
         }
         finally
         {

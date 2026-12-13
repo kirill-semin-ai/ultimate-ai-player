@@ -29,7 +29,7 @@ Set the location of your existing mpv-AnimeJaNai in **Настройки** (Sett
 
 The browser extension is optional. Consult [browser setup](docs/BROWSER.md) for Chrome/Brave and Firefox, including signing and temporary testing. Read the [release process](docs/RELEASING.md), [third-party notices](THIRD_PARTY_NOTICES.md), and [security policy](SECURITY.md).
 
-Windows CI verifies playback without browser extensions, manual migration from 0.3.0, and signed upgrades from 0.3.1 and 0.3.2-test.1. The isolated signature and rollback tests use a disposable key. [Windows CI](https://github.com/kirill-semin-ai/ultimate-ai-player/actions/workflows/launcher-windows.yml)
+Windows CI verifies playback without browser extensions, manual migration from 0.3.0, and signed upgrades to 0.4.0 from 0.3.1, 0.3.2, and 0.3.2-test.1. The isolated signature and rollback tests use a disposable key. [Windows CI](https://github.com/kirill-semin-ai/ultimate-ai-player/actions/workflows/launcher-windows.yml)
 
 ## License
 

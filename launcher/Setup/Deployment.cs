@@ -317,8 +317,14 @@ internal sealed class Deployment : IDisposable
             arguments.AddRange(["-PackageRoot", package]);
         var result = await SetupFiles.RunAsync(shell, stage, arguments, ct);
         if (result.ExitCode != 0)
-            throw new SetupFailure("Windows stopped the installation transaction. Check permissions, the disk and any changes to installed files.",
+        {
+            var failed = new SetupFailure("Windows stopped the installation transaction. Check permissions, the disk and any changes to installed files.",
                 "Операция установки остановлена. Проверьте права доступа, свободное место и изменения файлов установленной программы.");
+            failed.Data["detail"] = result.Error.Contains("UAI-INSTALL-ZONE", StringComparison.Ordinal)
+                ? "UAI-INSTALL-ZONE"
+                : $"PowerShell exit code {result.ExitCode}";
+            throw failed;
+        }
     }
 
     private static void WriteDefaults(string player, PlaybackMode mode)
