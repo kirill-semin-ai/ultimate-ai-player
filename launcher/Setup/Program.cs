@@ -263,12 +263,13 @@ internal sealed class SetupWindow : Window
                 "Нет соединения с официальным сервером. Проверьте интернет и повторите попытку.");
             AutomationProperties.SetHelpText(status, error.HttpRequestError.ToString());
         }
-        catch (Exception error) when (error is IOException or UnauthorizedAccessException or InvalidOperationException or
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or InvalidOperationException or ArgumentException or
                                       Win32Exception or System.Runtime.InteropServices.COMException)
         {
             status.Text = L("Setup could not finish. Check disk space, folder permissions and close any running player.",
                 "Установка прервана. Проверьте место на диске и доступ к папке, закройте плеер и повторите.");
-            AutomationProperties.SetHelpText(status, $"{error.GetType().Name} (0x{error.HResult:X8})");
+            var reason = error.InnerException ?? error;
+            AutomationProperties.SetHelpText(status, $"{reason.GetType().Name} (0x{reason.HResult:X8})");
         }
         finally
         {

@@ -4,7 +4,6 @@ using System.IO.Compression;
 using System.Net;
 using System.Net.Http;
 using System.Reflection;
-using System.Runtime.InteropServices;
 using System.Text.Json;
 using UltimateAiPlayer.Core;
 
@@ -149,7 +148,7 @@ internal sealed class Deployment : IDisposable
                 var setupCopy = Path.Combine(target, "UltimateAIPlayer.Setup.exe");
                 if (!File.Exists(setupCopy))
                     File.Copy(Environment.ProcessPath!, setupCopy);
-                CreateShortcuts(executable, setupCopy);
+                ShellShortcuts.Update(executable, setupCopy, remove: false);
             }
 
             bool? fast = null;
@@ -197,7 +196,7 @@ internal sealed class Deployment : IDisposable
             MountInstallScripts(stage);
             using var budget = new CancellationTokenSource(TimeSpan.FromMinutes(5));
             await RunInstallerAsync(shell, stage, target, null, "Uninstall-Launcher.ps1", budget.Token);
-            RemoveShortcuts(executable, Path.Combine(target, "UltimateAIPlayer.Setup.exe"));
+            ShellShortcuts.Update(executable, Path.Combine(target, "UltimateAIPlayer.Setup.exe"), remove: true);
         }
         finally { SetupFiles.DeleteTemporary(stage); }
     }
@@ -405,52 +404,6 @@ internal sealed class Deployment : IDisposable
         var path = (Environment.GetEnvironmentVariable("PATH") ?? "").Split(Path.PathSeparator, StringSplitOptions.RemoveEmptyEntries);
         return first.Concat(path).Where(folder => Path.IsPathFullyQualified(folder) && !folder.StartsWith(@"\\", StringComparison.Ordinal))
             .Select(folder => Path.Combine(folder, name)).Where(File.Exists).Distinct(StringComparer.OrdinalIgnoreCase);
-    }
-
-    private static IEnumerable<(string Link, string Target)> Shortcuts(string executable, string setup)
-    {
-        var desktop = Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory, Environment.SpecialFolderOption.Create);
-        var programs = Environment.GetFolderPath(Environment.SpecialFolder.Programs, Environment.SpecialFolderOption.Create);
-        if (desktop.Length > 0)
-            yield return (Path.Combine(desktop, "Ultimate AI Player.lnk"), executable);
-        if (programs.Length > 0)
-        {
-            yield return (Path.Combine(programs, "Ultimate AI Player.lnk"), executable);
-            yield return (Path.Combine(programs, "Ultimate AI Player Setup.lnk"), setup);
-        }
-    }
-
-    private static void CreateShortcuts(string executable, string setup) => UpdateShortcuts(executable, setup, remove: false);
-    private static void RemoveShortcuts(string executable, string setup) => UpdateShortcuts(executable, setup, remove: true);
-
-    private static void UpdateShortcuts(string executable, string setup, bool remove)
-    {
-        var type = Type.GetTypeFromProgID("WScript.Shell", throwOnError: true)!;
-        dynamic shell = Activator.CreateInstance(type)!;
-        try
-        {
-            foreach (var (link, target) in Shortcuts(executable, setup))
-            {
-                if (remove && !File.Exists(link))
-                    continue;
-                dynamic shortcut = shell.CreateShortcut(link);
-                try
-                {
-                    if (File.Exists(link) && !string.Equals((string)shortcut.TargetPath, target, StringComparison.OrdinalIgnoreCase))
-                        continue;
-                    if (remove)
-                        File.Delete(link);
-                    else
-                    {
-                        shortcut.TargetPath = target;
-                        shortcut.WorkingDirectory = Path.GetDirectoryName(target);
-                        shortcut.Save();
-                    }
-                }
-                finally { Marshal.FinalReleaseComObject(shortcut); }
-            }
-        }
-        finally { Marshal.FinalReleaseComObject(shell); }
     }
 
     public void Dispose() => client.Dispose();

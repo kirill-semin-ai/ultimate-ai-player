@@ -59,6 +59,10 @@ jobs:
         run: |
           ./Build-Launcher.ps1 -Version $env:UAI_CI_VERSION
           Get-Content -LiteralPath launcher/artifacts/SHA256SUMS.txt
+      - name: Build the graphical setup ZIP
+        if: ${{ !cancelled() && steps.package.outcome == 'success' }}
+        shell: pwsh
+        run: ./Build-GuiSetup.ps1 -Version $env:UAI_CI_VERSION
       - name: Run package content audit
         if: ${{ !cancelled() && steps.package.outcome == 'success' }}
         shell: pwsh
@@ -70,10 +74,6 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           dotnet run --project tests/UpdateClientAcceptance -c Release -- --check-release-pin $env:ARCHIVE
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-      - name: Build the graphical setup ZIP
-        if: ${{ !cancelled() && steps.package.outcome == 'success' }}
-        shell: pwsh
-        run: ./Build-GuiSetup.ps1 -Version $env:UAI_CI_VERSION
       - name: Install and verify the packaged app, visuals and real Windows playback
         if: ${{ !cancelled() && steps.package.outcome == 'success' }}
         shell: pwsh

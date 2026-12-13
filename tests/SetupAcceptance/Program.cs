@@ -94,6 +94,10 @@ try
     WaitReady(clean, 460);
     Check(File.Exists(executable), "Both real downloads and actual graphical installation completed");
     Check(proxy.Connections == connections, "Setup never contacted a GitHub API host while the proxy blocked it");
+    var startMenu = Environment.GetFolderPath(Environment.SpecialFolder.Programs);
+    var appLink = Path.Combine(startMenu, "Ultimate AI Player.lnk");
+    var setupLink = Path.Combine(startMenu, "Ultimate AI Player Setup.lnk");
+    Check(File.Exists(appLink) && File.Exists(setupLink), "Setup created both Start menu shortcuts for the standard user");
     Check(Directory.Exists(Path.Combine(tools, "player")) && File.Exists(Path.Combine(tools, "yt-dlp", "yt-dlp.exe")) &&
         File.Exists(Path.Combine(tools, "ffmpeg", "bin", "ffprobe.exe")) && File.Exists(Path.Combine(tools, "deno", "deno.exe")),
         "Official portable playback, extraction tools and the YouTube runtime are present");
@@ -139,6 +143,33 @@ try
     Check(File.Exists(executable) && (settings.Length == 0 || File.ReadAllBytes(state).SequenceEqual(settings)),
         "Repeating graphical setup preserves existing launcher settings");
     Close(repeat);
+
+    var installedSetup = Path.Combine(appRoot, "UltimateAIPlayer.Setup.exe");
+    var deno = Path.Combine(tools, "deno", "deno.exe");
+    File.Move(deno, Path.Combine(workspace, "deno-before-repair.exe"));
+    using var maintenance = OpenSetup(installedSetup, appRoot, allowed);
+    Click(maintenance, "Install");
+    WaitReady(maintenance, 110);
+    Check(File.Exists(deno), "Installed Setup restored a missing executable from the verified download");
+
+    var requestRemoval = Task.Run(() => Click(maintenance, "Uninstall"));
+    Wait(() =>
+    {
+        var dialog = AutomationElement.RootElement.FindFirst(TreeScope.Children, new AndCondition(
+            new PropertyCondition(AutomationElement.ProcessIdProperty, maintenance.Id),
+            new PropertyCondition(AutomationElement.ClassNameProperty, "#32770")));
+        var confirm = dialog?.FindFirst(TreeScope.Descendants, new PropertyCondition(AutomationElement.NameProperty, "Yes"));
+        if (confirm is null) return false;
+        ((InvokePattern)confirm.GetCurrentPattern(InvokePattern.Pattern)).Invoke();
+        return true;
+    }, 20, () => "Could not confirm graphical removal.");
+    requestRemoval.GetAwaiter().GetResult();
+    Wait(() => Status(maintenance).StartsWith("Application removed.", StringComparison.Ordinal),
+        60, () => Status(maintenance));
+    Check(!File.Exists(executable) && !File.Exists(appLink) && !File.Exists(setupLink) &&
+        (settings.Length == 0 || File.ReadAllBytes(state).SequenceEqual(settings)),
+        "Graphical removal removed the launcher and shortcuts while keeping the user data");
+    Close(maintenance);
     Console.WriteLine("PASS Desktop setup acceptance.");
 }
 finally
