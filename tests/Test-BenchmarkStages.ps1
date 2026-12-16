@@ -27,6 +27,11 @@ Check ($null -eq (Get-CinemaRasterEvidence "$resize`n$rife`n$sr").rifeInputRaste
 Check ($null -eq (Get-CinemaRasterEvidence "$sr`n$resize`n$rife`n$resize").rifeInputRaster) 'Unexpected resize after RIFE is rejected'
 Check ($null -eq (Get-CinemaRasterEvidence ("$sr`n$resize`n$rife".Replace('2560x1472','2560x1088'))).rifeInputRaster) 'Wrong RIFE tensor alignment is rejected'
 
+$alignedSr = $sr.Replace('3840x2160','3840x1600')
+$alignedRife = '2. Applied RIFE v4262 Interpolation 2.000x;    New Video FPS: 48.000'
+$aligned = Get-CinemaRasterEvidence "$alignedSr`n$alignedRife"
+Check ($aligned.rifeInputRaster -eq '3840x1600' -and !$aligned.rifePaddedRaster) 'Aligned RIFE geometry needs no padding marker'
+
 $trace = [IO.Path]::GetTempFileName()
 try {
     $fixture = @(
