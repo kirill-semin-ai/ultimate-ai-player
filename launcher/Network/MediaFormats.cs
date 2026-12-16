@@ -72,7 +72,7 @@ internal static class MediaFormats
         }).DistinctBy(item => (item.Video, item.Audio)).Take(12).ToArray();
         if (candidates.Length == 0)
         {
-            var protectedFormats = inputs.ValueKind == JsonValueKind.Array && inputs.EnumerateArray().Any(HasDrm);
+            var protectedFormats = HasProtectedFormats(metadata);
             throw new ResolveException(protectedFormats ? ResolveError.AccessDenied : ResolveError.NoFormats,
                 protectedFormats ? "Доступные варианты требуют DRM." : "Источник не предоставил совместимые аудио и видео.");
         }
@@ -80,6 +80,12 @@ internal static class MediaFormats
         var title = String(metadata, "title");
         title = string.IsNullOrWhiteSpace(title) ? new Uri(source).IdnHost : new string(title.Where(c => !char.IsControl(c)).Take(240).ToArray()).Trim();
         return new ResolvedMedia(source, title, candidates, false);
+    }
+
+    internal static bool HasProtectedFormats(JsonElement metadata)
+    {
+        var formats = Get(metadata, "formats");
+        return formats.ValueKind == JsonValueKind.Array && formats.EnumerateArray().Any(HasDrm);
     }
 
     private static Format? ReadFormat(JsonElement item, JsonElement rootHeaders, int index, bool topLevel = false)

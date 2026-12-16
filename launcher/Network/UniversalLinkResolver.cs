@@ -78,7 +78,7 @@ public sealed class UniversalLinkResolver
                     try
                     {
                         var extracted = await ExtractAsync(executable, args, uri, quality, proxy, ct);
-                        return extracted.Generic && !knownPage
+                        return extracted.CanEnrichHtml && !knownPage
                             ? await AddSourceChoicesAsync(extracted.Media, uri, quality, proxy, ct, cancellationToken)
                             : extracted.Media;
                     }
@@ -86,7 +86,7 @@ public sealed class UniversalLinkResolver
                     {
                         args.Add("--force-generic-extractor");
                         var extracted = await ExtractAsync(executable, args, uri, quality, proxy, ct);
-                        return knownPage ? extracted.Media :
+                        return !extracted.CanEnrichHtml || knownPage ? extracted.Media :
                             await AddSourceChoicesAsync(extracted.Media, uri, quality, proxy, ct, cancellationToken);
                     }
                 }
@@ -326,7 +326,7 @@ public sealed class UniversalLinkResolver
         _ => new(ResolveError.Unsupported, $"Сервер не предоставил видеопоток (HTTP {(int)code}).")
     };
 
-    private static async Task<(ResolvedMedia Media, bool Generic)> ExtractAsync(string executable, List<string> args, Uri source,
+    private static async Task<(ResolvedMedia Media, bool CanEnrichHtml)> ExtractAsync(string executable, List<string> args, Uri source,
         VideoQuality quality, GuardedMediaProxy proxy, CancellationToken ct)
     {
         var response = await SafeProcess.RunAsync(executable, [.. args, "--", source.AbsoluteUri],
@@ -348,7 +348,7 @@ public sealed class UniversalLinkResolver
             var media = MediaFormats.Select(source.AbsoluteUri, root, quality);
             var generic = root.TryGetProperty("extractor_key", out var key) && key.ValueKind == JsonValueKind.String &&
                 string.Equals(key.GetString(), "Generic", StringComparison.OrdinalIgnoreCase);
-            return (media, generic);
+            return (media, generic && !MediaFormats.HasProtectedFormats(root));
         }
         catch (JsonException)
         {

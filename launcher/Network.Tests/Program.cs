@@ -14,15 +14,22 @@ if (args.Contains("--flat-playlist", StringComparer.Ordinal))
     return await PlaylistChecks.RunExtractorAsync(args);
 if (args.Contains("--no-playlist", StringComparer.Ordinal) && Uri.TryCreate(args[^1], UriKind.Absolute, out var extractorSource))
 {
+    var clear = new Uri(extractorSource, "/clips/small.mp4").AbsoluteUri;
+    var protectedUrl = new Uri(extractorSource, "/clips/next.mp4").AbsoluteUri;
     Console.WriteLine(JsonSerializer.Serialize(new
     {
         extractor_key = "Generic",
         title = "Extracted fixture",
         has_drm = extractorSource.AbsolutePath.EndsWith("-drm", StringComparison.Ordinal),
-        url = new Uri(extractorSource, "/clips/small.mp4").AbsoluteUri,
+        url = clear,
         vcodec = "avc1",
         acodec = "aac",
-        ext = "mp4"
+        ext = "mp4",
+        formats = extractorSource.AbsolutePath.EndsWith("-mixed", StringComparison.Ordinal) ? new[]
+        {
+            new { url = clear, vcodec = "avc1", acodec = "aac", has_drm = false, ext = "mp4" },
+            new { url = protectedUrl, vcodec = "avc1", acodec = "aac", has_drm = true, ext = "mp4" }
+        } : null
     }));
     return 0;
 }
@@ -213,6 +220,10 @@ AddAsync("A successful generic extractor can expose checked HTML5 alternatives w
         result.SourceChoices.Count == 2, "The successful generic extractor masked available HTML5 choices or changed its default.");
     await ExpectReason(ResolveError.AccessDenied, () => resolverWithExtractor.ResolveAsync(root + "-drm", VideoQuality.Auto, options, localProxy, default));
     Check(origin.Requests["/episode-choice-root-drm"] == 1, "A DRM result triggered another HTML request beyond the initial direct HEAD check.");
+    var mixed = await resolverWithExtractor.ResolveAsync(root + "-mixed", VideoQuality.Auto, options, localProxy, default);
+    Check(mixed.Candidates.Single().Video.EndsWith("/clips/small.mp4") && mixed.SourceChoices.Count == 0 &&
+        origin.Requests["/episode-choice-root-mixed"] == 1,
+        "HTML discovery put a DRM-marked format back into a mixed extractor result.");
 });
 
 AddAsync("HTML5 catalog stops on refusal or unsafe destination and respects missing and limited peers", async () =>
@@ -846,7 +857,7 @@ sealed class LocalFixture : IDisposable
                     "/html-outer" => """<iframe src="/html-inner" allowfullscreen></iframe>""",
                     "/html-loop" => """<iframe src="/html-loop"></iframe>""",
                     "/html-private" => """<video src="http://127.0.0.2/private.mp4"></video>""",
-                    "/episode-choice-root" => """
+                    "/episode-choice-root" or "/episode-choice-root-mixed" => """
                         <video><track src="/clips/ignored.vtt" kind="captions" srclang="es"></video>
                         <video><source src="/clips/large.mp4" data-res="2160p"><source src="/clips/small.mp4" data-res="1080p">
                         <track src="/clips/english.vtt" kind="subtitles" srclang="en"></video>
