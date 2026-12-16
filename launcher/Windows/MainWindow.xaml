@@ -151,6 +151,26 @@
                                             IsEnabled="False" IsDefault="True" HorizontalAlignment="Left" Margin="0,8,0,0"
                                             Style="{StaticResource PrimaryButton}"/>
                                 </StackPanel>
+                                <StackPanel x:Name="AdaptiveChoicePanel" Visibility="Collapsed" Margin="0,10,0,4">
+                                    <TextBlock x:Name="AdaptiveChoiceTitle" FontWeight="SemiBold"/>
+                                    <Grid Margin="0,5,0,0">
+                                        <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="13"/><ColumnDefinition/></Grid.ColumnDefinitions>
+                                        <StackPanel>
+                                            <Label Content="_Качество потока" Target="{Binding ElementName=AdaptiveQualityInput}"
+                                                   Style="{StaticResource FieldLabel}"/>
+                                            <ComboBox x:Name="AdaptiveQualityInput" DisplayMemberPath="Label" SelectionChanged="AdaptiveQualityChanged"
+                                                      AutomationProperties.Name="Качество потока"/>
+                                        </StackPanel>
+                                        <StackPanel Grid.Column="2">
+                                            <Label Content="_Аудиодорожка потока" Target="{Binding ElementName=AdaptiveAudioInput}"
+                                                   Style="{StaticResource FieldLabel}"/>
+                                            <ComboBox x:Name="AdaptiveAudioInput" DisplayMemberPath="Label"
+                                                      AutomationProperties.Name="Аудиодорожка потока"/>
+                                        </StackPanel>
+                                    </Grid>
+                                    <Button x:Name="PlayAdaptiveButton" Content="Запустить поток" Click="PlayAdaptiveClicked" IsDefault="True"
+                                            HorizontalAlignment="Left" Margin="0,8,0,0" Style="{StaticResource PrimaryButton}"/>
+                                </StackPanel>
                                 <Grid Margin="0,10,0,0">
                                     <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition/><ColumnDefinition/></Grid.ColumnDefinitions>
                                     <StackPanel Margin="0,0,12,0">

@@ -90,6 +90,7 @@ if (!(Test-Path -LiteralPath (Join-Path $dash 'stream.mpd') -PathType Leaf) -or
     !(Get-ChildItem -LiteralPath $dash -File -Filter 'chunk-stream0-*.m4s' | Select-Object -First 1)) {
     throw 'The synthetic DASH manifest and its initialization and media fragments must be in the same directory.'
 }
+& (Join-Path $PSScriptRoot 'New-AdaptiveFixtures.ps1') -Ffmpeg $ffmpegPath -Assets $assets
 & $ffmpegPath -y -hide_banner -loglevel error -f lavfi -i 'sine=frequency=440:sample_rate=48000:duration=6' -c:a aac (Join-Path $assets 'external-audio.m4a')
 if ($LASTEXITCODE -ne 0) { throw 'Could not generate the split-stream audio fixture.' }
 

@@ -23,9 +23,12 @@ internal static class Program
         if (args.Contains("--dump-single-json", StringComparer.Ordinal))
             return PlaybackConvenience.RunSyntheticExtractorAsync(args).GetAwaiter().GetResult();
 
+        var adaptiveOnly = args is ["--adaptive-playback-only", ..];
+        if (adaptiveOnly)
+            args = args[1..];
         if (args is not [var installedApp, var playerRoot, var fixture, var evidence])
         {
-            Console.Error.WriteLine("Usage: UltimateAiPlayer.Playback.Tests <installed app folder> <mpv-AnimeJaNai root> <synthetic mp4> <evidence folder>");
+            Console.Error.WriteLine("Usage: UltimateAiPlayer.Playback.Tests [--adaptive-playback-only] <installed app folder> <mpv-AnimeJaNai root> <synthetic mp4> <evidence folder>");
             return 2;
         }
 
@@ -40,6 +43,17 @@ internal static class Program
             Check(File.ReadAllText(Path.Combine(playerRoot, "version.txt")).Trim() == "3.13.0",
                 "Use the verified installed mpv-AnimeJaNai 3.13.0 distribution.");
             Console.WriteLine("Player distribution: mpv-AnimeJaNai 3.13.0.");
+            if (adaptiveOnly)
+            {
+                Task.Run(async () =>
+                {
+                    using var server = new MediaFixtureServer(Path.GetDirectoryName(fixture)!);
+                    var settings = new PlayerSettings(playerRoot, PlaybackMode.Original, HistoryEnabled: false);
+                    await PlaybackConvenience.VerifyAdaptiveChoiceAsync(Path.Combine(installedApp, "Session"), settings, server, AdaptiveManifestKind.Hls);
+                    await PlaybackConvenience.VerifyAdaptiveChoiceAsync(Path.Combine(installedApp, "Session"), settings, server, AdaptiveManifestKind.Dash);
+                }).GetAwaiter().GetResult();
+                return 0;
+            }
             AdaptiveSessionCases.Verify();
             Check(MpvIpc.HttpFailureStatus("https: HTTP error 403 Forbidden") == 403 &&
                 MpvIpc.HttpFailureStatus("HTTP error 404 Not Found") == 404 &&
@@ -179,6 +193,10 @@ internal static class Program
                     .Where(file => file.StartsWith("/dash/", StringComparison.Ordinal)).Order()));
             }
         });
+        await RunCase("Local HLS explicit quality and audio", () =>
+            PlaybackConvenience.VerifyAdaptiveChoiceAsync(sessions, settings, server, AdaptiveManifestKind.Hls));
+        await RunCase("Local DASH explicit quality and audio", () =>
+            PlaybackConvenience.VerifyAdaptiveChoiceAsync(sessions, settings, server, AdaptiveManifestKind.Dash));
         await RunCase("Separate HTTP audio and video", () => VerifySplitAsync(server, proxy, sessions, settings));
         await RunCase("Direct HTTPS MP4 (MDN CC0)", () => VerifyPublicStreamAsync(sessions, playerRoot, settings));
         await RunCase("Track selection and natural completion", () => PlaybackConvenience.VerifyTracksAsync(sessions,

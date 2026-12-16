@@ -17,7 +17,7 @@ internal sealed class HtmlVideoPage(Uri document)
     private const int MaxDocuments = 6;
     private static readonly TimeSpan AlternativeBudget = TimeSpan.FromSeconds(3);
     private static readonly IReadOnlyDictionary<string, string> NoHeaders = new Dictionary<string, string>();
-    private sealed record Source(Uri Uri, int? Width, int? Height);
+    private sealed record Source(Uri Uri, int? Width, int? Height, AdaptiveManifestKind? Adaptive);
     private sealed class Video(int number)
     {
         public int Number { get; } = number;
@@ -96,14 +96,17 @@ internal sealed class HtmlVideoPage(Uri document)
     private static async Task<MediaSourceChoice> ChoiceAsync(string document, Video video, VideoQuality quality,
         int remaining, GuardedMediaProxy proxy, CancellationToken ct)
     {
-        var ranked = MediaFormats.ByQuality(video.Sources, quality, item => MediaFormats.ResolutionTier(item.Width, item.Height))
+        var ranked = MediaFormats.ByQuality(video.Sources, quality, item => VideoQualityPolicy.ResolutionTier(item.Width, item.Height))
             .Take(remaining).ToArray();
         var subtitles = video.Subtitles.ToArray();
         var endpoints = ranked.Select(item => item.Uri).Concat(subtitles.Select(track => new Uri(track.Url)));
         foreach (var endpoint in endpoints.DistinctBy(uri => uri.IdnHost))
             await proxy.CheckAddressAsync(endpoint, ct);
         return new(document, video.Number, ranked.Select(item => new MediaCandidate(item.Uri.AbsoluteUri,
-            null, item.Width, item.Height, null, NoHeaders, MediaFormats.Expiry(item.Uri.AbsoluteUri), subtitles)).ToArray());
+            null, item.Width, item.Height, null, NoHeaders, MediaFormats.Expiry(item.Uri.AbsoluteUri), subtitles)
+        {
+            Adaptive = item.Adaptive is { } kind ? new AdaptiveMediaCatalog(kind, []) : null
+        }).ToArray());
     }
 
     private static async Task<HtmlVideoPage?> ReadAsync(Uri uri, HttpClient client,
@@ -179,7 +182,8 @@ internal sealed class HtmlVideoPage(Uri document)
                         attrs.GetValueOrDefault("data-res")) : null;
                     if (video.Sources.Count == 0)
                         page.videos.Add(video);
-                    video.Sources.Add(new(target, width, height));
+                    var mime = attrs.GetValueOrDefault("type")?.Split(';', 2)[0].Trim().ToLowerInvariant();
+                    video.Sources.Add(new(target, width, height, AdaptiveManifest.Identify(target, mime)));
                 }
                 if (video is not null && name == "track" && video.Subtitles.Count < 8 &&
                     attrs.GetValueOrDefault("kind")?.ToLowerInvariant() is "subtitles" or "captions")

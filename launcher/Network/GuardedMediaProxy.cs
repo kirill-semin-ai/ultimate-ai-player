@@ -8,7 +8,7 @@ namespace UltimateAiPlayer.Network;
 
 // A per-operation loopback proxy. Every new destination is resolved and pinned
 // before connecting. TLS stays end-to-end between the client and origin.
-public sealed class GuardedMediaProxy : IDisposable
+public sealed partial class GuardedMediaProxy : IDisposable
 {
     private const int MaxHeaders = 32 * 1024;
     private readonly TcpListener listener = new(IPAddress.Loopback, 0);
@@ -43,7 +43,9 @@ public sealed class GuardedMediaProxy : IDisposable
 
     public void RefreshConnections() => pins.Refresh();
     private void OnNetworkChanged(object? sender, EventArgs args) => RefreshConnections();
-    internal Task<IPAddress[]> CheckAddressAsync(Uri uri, CancellationToken ct) => pins.GetAsync(uri, ct);
+    internal Task<IPAddress[]> CheckAddressAsync(Uri uri, CancellationToken ct) => IsManifestHost(uri)
+        ? throw new ResolveException(ResolveError.UnsafeAddress, "Адрес зарезервирован для текущего сеанса проигрывателя.")
+        : pins.GetAsync(uri, ct);
     private readonly Uri? manualProxy;
     private readonly Task acceptLoop;
     private int disposed;
@@ -238,6 +240,11 @@ public sealed class GuardedMediaProxy : IDisposable
 
                 var header = await ReadHeaderAsync(clientStream, setup);
                 var request = ParseRequest(header);
+                if (IsManifestHost(request.Target))
+                {
+                    await ServeManifestAsync(request, clientStream, setup);
+                    return;
+                }
                 if (RetryAt(request.Target) is { } deadline)
                 {
                     Remember(deadline);
@@ -282,7 +289,7 @@ public sealed class GuardedMediaProxy : IDisposable
                     var quota = ex is ResolveException { RetryAtUtc: { } until } ? OriginRateLimits.SecondsRemaining(until) : null;
                     var code = ex is ResolveException { Reason: ResolveError.HttpServer } ? "503 Service Unavailable" :
                         quota is not null ? "429 Too Many Requests" :
-                        ex is ResolveException { Reason: ResolveError.UnsafeAddress } ? "403 Forbidden" :
+                        ex is ResolveException { Reason: ResolveError.UnsafeAddress or ResolveError.AccessDenied } ? "403 Forbidden" :
                         ex is ResolveException { Reason: ResolveError.InvalidInput } ? "400 Bad Request" :
                         ex is OperationCanceledException ? "504 Gateway Timeout" : "502 Bad Gateway";
                     try
@@ -316,7 +323,7 @@ public sealed class GuardedMediaProxy : IDisposable
     {
         var generation = pins.Generation;
         if (GetPendingFailure(target.AbsoluteUri) is { } held) throw held;
-        var addresses = await pins.GetAsync(target, ct);
+        var addresses = await CheckAddressAsync(target, ct);
         Uri? upstream;
         try { upstream = SelectUpstream(target); }
         catch (Exception ex) when (ex is ResolveException or HttpRequestException or InvalidOperationException or System.Net.Sockets.SocketException)
@@ -389,7 +396,7 @@ public sealed class GuardedMediaProxy : IDisposable
             !policy.IsOnline() ? ResolveError.Offline : last ?? ResolveError.ServerUnreachable);
     }
 
-    private sealed record ProxyRequest(Uri Target, bool Tunnel, string? Header, long BodyBytes);
+    private sealed record ProxyRequest(Uri Target, bool Tunnel, string? Header, long BodyBytes, string Method);
 
     private static ProxyRequest ParseRequest(string header)
     {
@@ -402,7 +409,7 @@ public sealed class GuardedMediaProxy : IDisposable
             if (parts[1].IndexOfAny(['/', '?', '#']) >= 0)
                 throw InvalidRequest();
             var target = NetworkAddressPolicy.Parse("https://" + parts[1]);
-            return new ProxyRequest(target, true, null, 0);
+            return new ProxyRequest(target, true, null, 0, parts[0]);
         }
 
         if (parts[0] is not ("GET" or "HEAD" or "POST" or "OPTIONS"))
@@ -432,7 +439,7 @@ public sealed class GuardedMediaProxy : IDisposable
             if (!hopHeaders.Contains(name, StringComparer.OrdinalIgnoreCase))
                 outbound.Append(line).Append("\r\n");
         }
-        return new ProxyRequest(uri, false, outbound.Append("\r\n").ToString(), length ?? 0);
+        return new ProxyRequest(uri, false, outbound.Append("\r\n").ToString(), length ?? 0, parts[0]);
     }
 
     private static ResolveException InvalidRequest() => new(ResolveError.InvalidInput, "Некорректный запрос прокси.");

@@ -78,16 +78,18 @@ public sealed class UniversalLinkResolver
                     try
                     {
                         var extracted = await ExtractAsync(executable, args, uri, quality, proxy, ct);
-                        return extracted.CanEnrichHtml && !knownPage
+                        var result = extracted.CanEnrichHtml && !knownPage
                             ? await AddSourceChoicesAsync(extracted.Media, uri, quality, proxy, ct, cancellationToken)
                             : extracted.Media;
+                        return await InspectAdaptiveCandidatesAsync(result, proxy, ct, cancellationToken);
                     }
                     catch (ResolveException ex) when (ex.Reason == ResolveError.Unsupported && !WasGeneric(ex))
                     {
                         args.Add("--force-generic-extractor");
                         var extracted = await ExtractAsync(executable, args, uri, quality, proxy, ct);
-                        return !extracted.CanEnrichHtml || knownPage ? extracted.Media :
+                        var result = !extracted.CanEnrichHtml || knownPage ? extracted.Media :
                             await AddSourceChoicesAsync(extracted.Media, uri, quality, proxy, ct, cancellationToken);
+                        return await InspectAdaptiveCandidatesAsync(result, proxy, ct, cancellationToken);
                     }
                 }
                 catch (ResolveException ex) when (ex.Reason is ResolveError.Unsupported or ResolveError.NoFormats)
@@ -98,7 +100,7 @@ public sealed class UniversalLinkResolver
 
             var html = await HtmlVideoPage.FindAsync(uri, quality, proxy, ct, cancellationToken);
             if (html is not null)
-                return html;
+                return await InspectAdaptiveCandidatesAsync(html, proxy, ct, cancellationToken);
             if (fallbackReason.Reason != ResolveError.Unsupported)
                 throw fallbackReason;
             throw new ResolveException(ResolveError.Unsupported,
@@ -120,6 +122,70 @@ public sealed class UniversalLinkResolver
         {
             throw new ResolveException(ResolveError.Timeout, "Время анализа источника истекло.");
         }
+    }
+
+    private static async Task<ResolvedMedia> InspectAdaptiveCandidatesAsync(ResolvedMedia media, GuardedMediaProxy proxy,
+        CancellationToken operation, CancellationToken caller)
+    {
+        const int maxManifests = 8;
+        using var budget = CancellationTokenSource.CreateLinkedTokenSource(operation);
+        budget.CancelAfter(TimeSpan.FromSeconds(8));
+        var catalogues = new Dictionary<(string Url, AdaptiveManifestKind Kind), AdaptiveMediaCatalog?>();
+        ResolveException? error = null;
+
+        async Task<MediaCandidate[]> InspectAsync(IReadOnlyList<MediaCandidate> candidates)
+        {
+            var result = new List<MediaCandidate>(candidates.Count);
+            foreach (var candidate in candidates)
+            {
+                caller.ThrowIfCancellationRequested();
+                if (Uri.TryCreate(candidate.Audio, UriKind.Absolute, out var audioAddress) && AdaptiveManifest.Identify(audioAddress) is not null)
+                {
+                    error ??= AdaptiveManifest.Unsupported();
+                    continue;
+                }
+                var kindHint = candidate.Adaptive?.Kind;
+                if (kindHint is null && Uri.TryCreate(candidate.Video, UriKind.Absolute, out var address))
+                    kindHint = AdaptiveManifest.Identify(address);
+                if (kindHint is not { } kind)
+                {
+                    result.Add(candidate);
+                    continue;
+                }
+                var key = (candidate.Video, kind);
+                if (!catalogues.TryGetValue(key, out var catalog) && catalogues.Count < maxManifests)
+                {
+                    try
+                    {
+                        catalog = (await proxy.InspectAdaptiveAsync(candidate, kind, budget.Token)).Adaptive;
+                    }
+                    catch (ResolveException failure) when (failure.Reason != ResolveError.RateLimited)
+                    {
+                        error ??= failure;
+                    }
+                    catch (OperationCanceledException) when (!caller.IsCancellationRequested)
+                    {
+                        error ??= NetworkFault.Error(ResolveError.Timeout);
+                    }
+                    catalogues.Add(key, catalog);
+                }
+                if (catalog is not null)
+                    result.Add(candidate with { Adaptive = catalog });
+            }
+            return result.ToArray();
+        }
+
+        var candidates = await InspectAsync(media.Candidates);
+        var groups = new List<MediaSourceChoice>(media.SourceChoices.Count);
+        foreach (var group in media.SourceChoices)
+        {
+            var checkedGroup = await InspectAsync(group.Candidates);
+            if (checkedGroup.Length > 0)
+                groups.Add(group with { Candidates = checkedGroup });
+        }
+        if (candidates.Length == 0)
+            candidates = groups.FirstOrDefault()?.Candidates.ToArray() ?? throw (error ?? AdaptiveManifest.Unsupported());
+        return media with { Candidates = candidates, SourceChoices = groups.ToArray() };
     }
 
     private static async Task<ResolvedMedia> AddSourceChoicesAsync(ResolvedMedia extracted, Uri source,
@@ -267,6 +333,7 @@ public sealed class UniversalLinkResolver
                 }
 
                 var mediaType = response.Content.Headers.ContentType?.MediaType?.ToLowerInvariant();
+                var manifestKind = AdaptiveManifest.Identify(current, mediaType);
                 if (!expectMedia && mediaType is null or "application/octet-stream" or "text/plain" or "text/xml" or "application/xml")
                 {
                     if (method == HttpMethod.Head)
@@ -275,21 +342,25 @@ public sealed class UniversalLinkResolver
                         redirects--;
                         continue;
                     }
-                    if (!await HasMediaSignatureAsync(response, ct))
+                    var signature = await CheckMediaSignatureAsync(response, ct);
+                    if (!signature.IsMedia)
                         return null;
+                    manifestKind ??= signature.Kind;
                 }
                 else if (!IsMediaType(mediaType) && !(IsMediaExtension(current) &&
                     mediaType is null or "application/octet-stream" or "application/xml" or "text/xml" or "text/plain"))
                     return null;
 
-                return new ResolvedMedia(source.AbsoluteUri, current.IdnHost,
-                    [new MediaCandidate(current.AbsoluteUri, null, null, null, null, NoHeaders, MediaFormats.Expiry(current.AbsoluteUri))], false);
+                var candidate = new MediaCandidate(current.AbsoluteUri, null, null, null, null, NoHeaders, MediaFormats.Expiry(current.AbsoluteUri));
+                if (manifestKind is { } kind)
+                    candidate = await proxy.InspectAdaptiveAsync(candidate, kind, ct);
+                return new ResolvedMedia(source.AbsoluteUri, current.IdnHost, [candidate], false);
             }
         }
         throw new ResolveException(ResolveError.Unsupported, "Слишком много перенаправлений видеоссылки.");
     }
 
-    private static async Task<bool> HasMediaSignatureAsync(HttpResponseMessage response, CancellationToken ct)
+    private static async Task<(bool IsMedia, AdaptiveManifestKind? Kind)> CheckMediaSignatureAsync(HttpResponseMessage response, CancellationToken ct)
     {
         using var body = await response.Content.ReadAsStreamAsync(ct);
         var buffer = new byte[512];
@@ -300,12 +371,14 @@ public sealed class UniversalLinkResolver
         var text = bytes.StartsWith(new byte[] { 0xef, 0xbb, 0xbf }) ? bytes[3..] : bytes;
         while (!text.IsEmpty && text[0] is 9 or 10 or 13 or 32)
             text = text[1..];
-        return text.StartsWith("#EXTM3U"u8) || bytes.StartsWith("OggS"u8) || bytes.StartsWith("FLV"u8) ||
+        if (text.StartsWith("#EXTM3U"u8))
+            return (true, AdaptiveManifestKind.Hls);
+        if (text.StartsWith("<MPD"u8) || text.StartsWith("<?xml"u8) && text.IndexOf("<MPD"u8) >= 0)
+            return (true, AdaptiveManifestKind.Dash);
+        return (bytes.StartsWith("OggS"u8) || bytes.StartsWith("FLV"u8) ||
                (bytes.Length >= 12 && bytes.StartsWith("RIFF"u8) && bytes.Slice(8, 4).SequenceEqual("AVI "u8)) ||
                bytes.StartsWith(new byte[] { 0x1a, 0x45, 0xdf, 0xa3 }) ||
-               (bytes.Length >= 8 && bytes.Slice(4, 4).SequenceEqual("ftyp"u8)) ||
-               (text.StartsWith("<?xml"u8) && text.IndexOf("<MPD"u8) >= 0) ||
-               text.StartsWith("<MPD"u8);
+               (bytes.Length >= 8 && bytes.Slice(4, 4).SequenceEqual("ftyp"u8)), null);
     }
 
     internal static bool IsMediaExtension(Uri uri) =>
@@ -314,7 +387,7 @@ public sealed class UniversalLinkResolver
 
     private static bool IsMediaType(string? contentType) =>
         contentType?.StartsWith("video/", StringComparison.OrdinalIgnoreCase) == true ||
-        contentType is "application/vnd.apple.mpegurl" or "application/x-mpegurl" or "application/dash+xml" or "audio/mpegurl" or "audio/x-mpegurl";
+        contentType is "application/vnd.apple.mpegurl" or "application/x-mpegurl" or "application/dash+xml" or "audio/mpegurl" or "audio/x-mpegurl" or "audio/vnd.apple.mpegurl";
 
     public static ResolveException HttpError(HttpStatusCode code) => (int)code switch
     {

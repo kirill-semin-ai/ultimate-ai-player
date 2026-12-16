@@ -241,6 +241,7 @@ internal static class PackagedWindow
 
             VerifyQueuePlayback(window, launcher, evidence, playerRoot, fixture, nativeHost);
             VerifySourceChoice(window, launcher, fixture);
+            VerifyAdaptiveChoice(window, launcher, fixture);
 
             navigation.SelectedItem = Find<TabItem>(window, "UpdatesTab");
             Refresh(window);
@@ -397,6 +398,67 @@ internal static class PackagedWindow
                 {
                     Click(window, stop);
                     WaitUntil(window, () => playback.IsCompleted, "The source chooser test did not stop cleanly.");
+                }
+            }
+            finally { appField.SetValue(window, originalApp); }
+        }
+    }
+
+    private static void VerifyAdaptiveChoice(Window window, Assembly launcher, string fixture)
+    {
+        using var server = new MediaFixtureServer(Path.GetDirectoryName(fixture)!);
+        var data = Path.Combine(Path.GetDirectoryName(launcher.Location)!, "Session");
+        var appField = window.GetType().GetField("_app", BindingFlags.Instance | BindingFlags.NonPublic)!;
+        var originalApp = appField.GetValue(window);
+        appField.SetValue(window, PlaybackConvenience.SourceFixtureApp(data));
+        var quality = Find<ComboBox>(window, "AdaptiveQualityInput");
+        var audio = Find<ComboBox>(window, "AdaptiveAudioInput");
+        var panel = Find<StackPanel>(window, "AdaptiveChoicePanel");
+        var play = Find<Button>(window, "PlayAdaptiveButton");
+        var stop = Find<Button>(window, "CancelButton");
+
+        static object GetRow(ComboBox box, string label) => box.Items.Cast<object>().Single(item =>
+            item.GetType().GetProperty(box.DisplayMemberPath)?.GetValue(item) is string text &&
+            text.Contains(label, StringComparison.Ordinal));
+        try
+        {
+            Find<TabControl>(window, "Navigation").SelectedItem = Find<TabItem>(window, "HomeTab");
+            Find<ComboBox>(window, "ModeInput").SelectedValue = PlaybackMode.Original;
+            Find<TextBox>(window, "SourceInput").Text = server.Address("hls-adaptive/master.m3u8");
+            Click(window, Find<Button>(window, "WatchButton"));
+            WaitUntil(window, () => panel.IsVisible && quality.Items.Count == 3 && audio.Items.Count == 3,
+                "Installed WPF did not offer Auto and two HLS resolutions and audio languages.");
+            var low = GetRow(quality, "640×360");
+            window.Dispatcher.InvokeAsync(() => quality.SelectedItem = low, DispatcherPriority.Input);
+            WaitUntil(window, () => ReferenceEquals(quality.SelectedItem, low) && audio.Items.Count == 3,
+                "Installed WPF did not update audio options for the selected quality.");
+            var russian = GetRow(audio, "Russian");
+            window.Dispatcher.InvokeAsync(() => audio.SelectedItem = russian, DispatcherPriority.Input);
+            WaitUntil(window, () => ReferenceEquals(audio.SelectedItem, russian) && play.IsEnabled,
+                "Installed WPF did not select the explicit second audio rendition.");
+            Check(!server.RequestedFiles.Any(file => file.EndsWith(".ts", StringComparison.Ordinal)),
+                "Installed WPF downloaded adaptive media before the explicit confirmation.");
+            Click(window, play);
+            var actual = Find<TextBlock>(window, "ActualText");
+            WaitUntil(window, () => !panel.IsVisible && actual.Text.Contains("640×360", StringComparison.Ordinal),
+                "Installed WPF did not start the explicit adaptive choice.", seconds: 25);
+            WaitUntil(window, () => WindowTask(window, "_playbackWork").IsCompleted,
+                "Playback from the adaptive chooser did not complete.");
+            Check(server.RequestedFiles.Any(file => file.StartsWith("/hls-adaptive/audio-ru-", StringComparison.Ordinal)) &&
+                !server.RequestedFiles.Any(file => file.StartsWith("/hls-adaptive/audio-en-", StringComparison.Ordinal)) &&
+                Find<TextBlock>(window, "PlaybackStatus").Text == "Воспроизведение завершено",
+                "Installed WPF did not play the explicit audio rendition to completion.");
+            Console.WriteLine("PASS installed WPF selected exact HLS resolution and audio before real mpv playback.");
+        }
+        finally
+        {
+            try
+            {
+                var playback = WindowTask(window, "_playbackWork");
+                if (!playback.IsCompleted)
+                {
+                    Click(window, stop);
+                    WaitUntil(window, () => playback.IsCompleted, "The adaptive chooser test did not stop cleanly.");
                 }
             }
             finally { appField.SetValue(window, originalApp); }

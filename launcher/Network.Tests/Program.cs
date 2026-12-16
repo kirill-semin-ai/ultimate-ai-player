@@ -42,6 +42,7 @@ void AddAsync(string name, Func<Task> test) => tests.Add((name, test));
 
 AddAsync("Interrupted component activation rolls back atomically and preserves newer user changes", ComponentMaintenanceChecks.RunAsync);
 AddAsync("User retry in a new process recovers after previous playback exhausted its network budget", RestartRecoveryChecks.RunAsync);
+foreach (var (name, test) in AdaptiveManifestChecks.Tests()) AddAsync(name, test);
 
 using var fixture = new LocalFixture();
 var policy = new NetworkAddressPolicy(address => address.Equals(IPAddress.Loopback));
@@ -805,6 +806,11 @@ sealed class LocalFixture : IDisposable
                     code = 302;
                     headers = "Location: http://127.0.0.2/file.mp4\r\n";
                 }
+                if (path == "/adaptive/redirect-internal.m3u8")
+                {
+                    code = 302;
+                    headers = "Location: http://universal-stream.invalid/unminted.m3u8\r\n";
+                }
                 if (path == "/episode-choice-redirect")
                 {
                     code = 302;
@@ -849,11 +855,11 @@ sealed class LocalFixture : IDisposable
                     code = path == "/maintenance.mp4" ? 503 : 429;
                     headers = "Retry-After: 60\r\n";
                 }
-                var body = path switch
+                var body = AdaptiveManifestChecks.Fixture(path, Requests[path]) ?? (path switch
                 {
                     "/binary-file" => "1234ftypisom",
-                    "/hls-no-extension" => "  #EXTM3U\n#EXT-X-VERSION:3",
-                    "/dash-no-extension" => "<?xml version=\"1.0\"?><MPD/>",
+                    "/hls-no-extension" or "/stream.m3u8" => AdaptiveManifestChecks.BasicHls,
+                    "/dash-no-extension" or "/stream.mpd" => AdaptiveManifestChecks.BasicDash,
                     "/html-outer" => """<iframe src="/html-inner" allowfullscreen></iframe>""",
                     "/html-loop" => """<iframe src="/html-loop"></iframe>""",
                     "/html-private" => """<video src="http://127.0.0.2/private.mp4"></video>""",
@@ -954,7 +960,7 @@ sealed class LocalFixture : IDisposable
                         <video src="unrelated.mp4"></video>
                         """,
                     _ => "MP4"
-                };
+                });
                 var wire = $"HTTP/1.1 {code} Fixture\r\n{headers}Content-Type: {media}\r\nContent-Length: {body.Length}\r\nConnection: close\r\n\r\n";
                 if (path.StartsWith("/limited.mp4", StringComparison.Ordinal) || path == "/early.mp4")
                     wire = "HTTP/1.1 103 Early Hints\r\nLink: </example>\r\n\r\n" + wire;

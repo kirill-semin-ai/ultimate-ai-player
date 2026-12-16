@@ -30,11 +30,12 @@ public sealed class PlayerApplication
 
     public async Task<PlaybackCompletion> PlayAsync(PlaybackRequest request, IProgress<PlaybackUpdate> progress,
         CancellationToken cancellationToken, PlaybackController? controller = null, RecoveryBudget? budget = null,
-        Func<IReadOnlyList<MediaSourceChoice>, CancellationToken, Task<MediaSourceChoice>>? chooseSource = null)
+        Func<IReadOnlyList<MediaSourceChoice>, CancellationToken, Task<MediaSourceChoice>>? chooseSource = null,
+        Func<AdaptiveMediaCatalog, CancellationToken, Task<AdaptiveSelection>>? chooseAdaptive = null)
     {
         // Tool discovery and native player setup perform synchronous filesystem checks.
         // Keep them off the window dispatcher; IProgress marshals updates to its owner.
-        try { return await Task.Run(() => PlayCoreAsync(request, progress, cancellationToken, controller, budget, chooseSource),
+        try { return await Task.Run(() => PlayCoreAsync(request, progress, cancellationToken, controller, budget, chooseSource, chooseAdaptive),
             cancellationToken).ConfigureAwait(false); }
         catch (ResolveException ex)
         {
@@ -44,7 +45,8 @@ public sealed class PlayerApplication
 
     private async Task<PlaybackCompletion> PlayCoreAsync(PlaybackRequest request, IProgress<PlaybackUpdate> progress,
         CancellationToken cancellationToken, PlaybackController? controller, RecoveryBudget? budget,
-        Func<IReadOnlyList<MediaSourceChoice>, CancellationToken, Task<MediaSourceChoice>>? chooseSource)
+        Func<IReadOnlyList<MediaSourceChoice>, CancellationToken, Task<MediaSourceChoice>>? chooseSource,
+        Func<AdaptiveMediaCatalog, CancellationToken, Task<AdaptiveSelection>>? chooseAdaptive)
     {
         var requestOptions = Options(request.Settings);
         var source = request.Source.Trim();
@@ -52,6 +54,8 @@ public sealed class PlayerApplication
         string? title = null;
         string? recoveryNote = null;
         MediaSourceChoice? selectedSource = null;
+        string? selectedManifest = null;
+        AdaptiveSelection adaptiveSelection = new();
         var initialResolution = true;
         using var route = new PlaybackNetworkRoute(source, request.Settings.Quality, requestOptions, resolver, startProxy);
         var recovery = new RecoveryEngine(attempt =>
@@ -80,13 +84,26 @@ public sealed class PlayerApplication
                     throw MissingSelectedSource();
                 // Saved positions on a page do not identify its individual video elements.
                 position = 0;
-                return result with { Title = title, Candidates = selectedSource.Candidates };
             }
-            if (selectedSource is null)
-                return result with { Title = title };
-
-            var matchingSource = MatchSource(selectedSource, result.SourceChoices) ?? throw MissingSelectedSource();
-            return result with { Title = title, Candidates = matchingSource.Candidates };
+            var candidates = result.Candidates;
+            if (selectedSource is not null)
+                candidates = (MatchSource(selectedSource, result.SourceChoices) ?? throw MissingSelectedSource()).Candidates;
+            if (offerChoices && chooseAdaptive is not null &&
+                candidates.FirstOrDefault(PlayerSession.CompatibleAudioHeaders) is { Adaptive: { } catalog } adaptive &&
+                (catalog.Video.Count > 1 || catalog.Video.Any(video => video.Audio.Count > 1)))
+            {
+                adaptiveSelection = await chooseAdaptive(catalog, cancellationToken);
+                cancellationToken.ThrowIfCancellationRequested();
+                selectedManifest = adaptive.Video;
+            }
+            if (selectedManifest is not null)
+            {
+                var match = candidates.FirstOrDefault(candidate => candidate.Video == selectedManifest && candidate.Adaptive is not null);
+                if (match is null || !HasAdaptiveSelection(match.Adaptive!, adaptiveSelection))
+                    throw new ResolveException(ResolveError.NoFormats, "Выбранное качество или аудиодорожка исчезли. Повторите выбор потока.");
+                candidates = [match];
+            }
+            return result with { Title = title, Candidates = candidates };
         }
 
         progress.Report(new PlaybackUpdate(IsHttpSource(source) ? "Проверяем подключение" : "Анализ источника"));
@@ -128,8 +145,21 @@ public sealed class PlayerApplication
                         break;
                 }
                 remaining--;
+                var playable = candidate;
+                var playbackSettings = request.Settings;
+                if (candidate.Adaptive is not null && proxy is not null)
+                {
+                    try { playable = await proxy.PrepareAdaptiveAsync(candidate, adaptiveSelection, cancellationToken); }
+                    catch (ResolveException error)
+                    {
+                        interruption = error;
+                        break;
+                    }
+                    if (selectedManifest is not null)
+                        playbackSettings = playbackSettings with { Quality = VideoQuality.Auto };
+                }
                 progress.Report(new PlaybackUpdate("Подключение к видеопотоку", resolved.Title,
-                    candidate.Height is > 0 ? $"{candidate.Height}p" : "определяется плеером", Tracks: []));
+                    playable.Height is > 0 ? $"{playable.Height}p" : "определяется плеером", Tracks: []));
                 var nativeStatus = 0;
                 void OnHttpFailure(int status)
                 {
@@ -137,8 +167,8 @@ public sealed class PlayerApplication
                     if (status == 429)
                         proxy!.NoteNativeRateLimit();
                 }
-                var result = await session.RunAsync(resolved, candidate, proxy?.ProxyUrl,
-                    request.Settings, position, progress, cancellationToken, controller,
+                var result = await session.RunAsync(resolved, playable, proxy?.ProxyUrl,
+                    playbackSettings, position, progress, cancellationToken, controller,
                     proxy is null ? null : OnHttpFailure);
                 cancellationToken.ThrowIfCancellationRequested();
                 position = result.Position;
@@ -176,8 +206,8 @@ public sealed class PlayerApplication
                     if (!triedOriginal)
                     {
                         triedOriginal = true;
-                        var fallback = await session.RunOriginalFallbackAsync(resolved, candidate, proxy?.ProxyUrl,
-                            request.Settings, result, progress, cancellationToken);
+                        var fallback = await session.RunOriginalFallbackAsync(resolved, playable, proxy?.ProxyUrl,
+                            playbackSettings, result, progress, cancellationToken);
                         cancellationToken.ThrowIfCancellationRequested();
                         if (!fallback.Failed)
                             return new PlaybackCompletion(fallback.EndKind, fallback.Position, fallback.Duration);
@@ -213,6 +243,11 @@ public sealed class PlayerApplication
         throw new PlaybackFailureException(lastFailure ?? new PlaybackFailure("MPV_NO_FORMATS", "media.selection", "NoPlayableFormat",
             "После анализа не осталось доступных совместимых вариантов.", "Проверьте доступность видео на исходной странице."));
     }
+
+    internal static bool HasAdaptiveSelection(AdaptiveMediaCatalog catalog, AdaptiveSelection selection) =>
+        (selection.VideoId is null && selection.AudioId is null) ||
+        catalog.Video.Any(video => (selection.VideoId is null || video.Id == selection.VideoId) &&
+            (selection.AudioId is null || video.Audio.Any(audio => audio.Id == selection.AudioId)));
 
     internal static MediaSourceChoice? MatchSource(MediaSourceChoice original, IReadOnlyList<MediaSourceChoice> choices)
     {

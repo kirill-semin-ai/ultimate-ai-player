@@ -161,7 +161,7 @@ public partial class MainWindow : Window
         if (!_ready)
             return;
         _sourceInputVersion++;
-        if (_sourceChoice is not null)
+        if (_sourceChoice is not null || _adaptiveChoice is not null)
             CancelPlayback();
         if (!_explicitMode)
             ChooseModeForSource();
@@ -431,6 +431,8 @@ public partial class MainWindow : Window
             var result = await _app.PlayAsync(new PlaybackRequest(visit.Source, settings, visit.Position), progress,
                 cancellation.Token, _trackController, recoveryBudget,
                 (choices, token) => Dispatcher.InvokeAsync(() => ChoosePlaybackSourceAsync(choices, inputVersion, hasSavedPosition, token),
+                    DispatcherPriority.Normal, token).Task.Unwrap(),
+                (catalog, token) => Dispatcher.InvokeAsync(() => ChooseAdaptiveAsync(catalog, settings.Quality, inputVersion, token),
                     DispatcherPriority.Normal, token).Task.Unwrap());
             await Dispatcher.Yield(DispatcherPriority.Background);
             visit.Duration = PlaybackQueue.SafeDuration(result.DurationSeconds) ?? visit.Duration;

@@ -297,6 +297,77 @@ internal static class PlaybackConvenience
         Console.WriteLine("PASS real playback decoded the second HTML5 source and made no request to the first.");
     }
 
+    internal static async Task VerifyAdaptiveChoiceAsync(string data, PlayerSettings settings, MediaFixtureServer server,
+        AdaptiveManifestKind kind)
+    {
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        var token = deadline.Token;
+        var connected = new TaskCompletionSource<MpvIpc>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var policy = new NetworkAddressPolicy(IPAddress.IsLoopback);
+        var app = TestApp(data, policy, connected: ipc => connected.TrySetResult(ipc),
+            resolver: new UniversalLinkResolver(policy, executableLookup: (_, _) => null));
+        var updates = new ProgressLog();
+        var offered = 0;
+        var hls = kind == AdaptiveManifestKind.Hls;
+        var address = server.Address(hls ? "hls-adaptive/master.m3u8" : "dash-adaptive/stream.mpd");
+        var playing = app.PlayAsync(new PlaybackRequest(address, settings with
+            { Quality = VideoQuality.P720, PreferredAudioLanguage = "en" }),
+            updates, token, chooseAdaptive: (catalog, _) =>
+            {
+                offered++;
+                Program.Check(catalog.Kind == kind && catalog.Video.Select(option => option.Height).Order().SequenceEqual([360, 720]),
+                    "Expected both resolutions of the explicit HLS or DASH video catalog.");
+                var low = catalog.Video.Single(option => option.Height == 360);
+                Program.Check(low.Audio.Select(option => PlaybackTracks.NormalizeLanguage(option.Language)).Order().SequenceEqual(["en", "ru"]),
+                    "Expected both audio languages on the 360p rendition.");
+                var russian = low.Audio.Single(option => PlaybackTracks.NormalizeLanguage(option.Language) == "ru");
+                return Task.FromResult(new AdaptiveSelection(low.Id, russian.Id));
+            });
+        try
+        {
+            await updates.WaitForAsync(update => update.Started && update.PositionSeconds >= 0.3, playing, token);
+            var ipc = await connected.Task.WaitAsync(token);
+            await ipc.SendAsync(token, "set_property", "pause", true);
+            await SeekToAsync(ipc, 5, token);
+            var video = await ipc.PropertyAsync("video-params", token);
+            var audio = await ipc.PropertyAsync("audio-params", token);
+            var tracks = PlaybackTracks.Parse(await ipc.PropertyAsync("track-list", token));
+            var activeAudio = tracks.SingleOrDefault(track => track is { Kind: PlaybackTrackKind.Audio, Selected: true });
+            // The alternate audio uses a distinguishable rate even if the demuxer omits its language tag.
+            Program.Check(offered == 1 && video.GetProperty("w").GetInt32() == 640 &&
+                video.GetProperty("h").GetInt32() == 360 && audio.GetProperty("samplerate").GetInt32() == 44100 &&
+                activeAudio is { Language: null or "ru" },
+                "Real mpv did not preserve the explicitly selected raster and audio after a seek.");
+
+            var expectedVideo = hls ? "/hls-adaptive/video-360-" : "/dash-adaptive/chunk-stream1-";
+            var expectedAudio = hls ? "/hls-adaptive/audio-ru-" : "/dash-adaptive/chunk-stream3-";
+            var excludedVideo = hls ? "/hls-adaptive/video-720-" : "/dash-adaptive/chunk-stream0-";
+            var excludedAudio = hls ? "/hls-adaptive/audio-en-" : "/dash-adaptive/chunk-stream2-";
+            var files = server.RequestedFiles.ToArray();
+            bool Fetched(string prefix) => files.Any(file => file.StartsWith(prefix, StringComparison.Ordinal));
+            Program.Check(Fetched(expectedVideo) && Fetched(expectedAudio) && !Fetched(excludedVideo) && !Fetched(excludedAudio),
+                "mpv must fetch segments of the explicit choices without fetching the alternative video or audio segments.");
+
+            await ipc.SendAsync(token, "set_property", "pause", false);
+            Program.Check((await playing).Kind == PlaybackEndKind.NaturalEnd, "Adaptive playback failed to reach normal EOF after the seek.");
+            Console.WriteLine($"PASS local {kind} 360p/Russian choice confirmed by real mpv properties, media requests, seek and EOF.");
+        }
+        catch (InvalidOperationException)
+        {
+            var actual = updates.Snapshots().LastOrDefault(update => update.Started);
+            var languages = actual?.Tracks?.Where(track => track.Kind == PlaybackTrackKind.Audio)
+                .Select(track => $"{track.Language ?? "?"}{(track.Selected ? "*" : "")}") ?? [];
+            Console.Error.WriteLine($"Adaptive {kind} fixture: choices={offered}, raster={actual?.Actual}, audio={string.Join(",", languages)}.");
+            Console.Error.WriteLine("Adaptive fixture GETs: " + string.Join(", ", server.RequestedFiles.Order()));
+            throw;
+        }
+        finally
+        {
+            await deadline.CancelAsync();
+            try { await playing; } catch (OperationCanceledException) when (token.IsCancellationRequested) { }
+        }
+    }
+
     internal static async Task VerifyHttpSeeksAsync(string data, PlayerSettings settings, MediaFixtureServer server)
     {
         const string file = "seek-fixture.mp4";

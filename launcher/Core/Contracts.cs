@@ -18,10 +18,19 @@ public sealed class ResolveException(ResolveError reason, string message) : Exce
 
 public sealed record ResolverOptions(string PlayerRoot, string? Proxy = null);
 public sealed record MediaSubtitle(string Url, string Language);
+public enum AdaptiveManifestKind { Hls, Dash }
+public sealed record AdaptiveAudioOption(string Id, string Name, string? Language, bool IsDefault = false);
+public sealed record AdaptiveVideoOption(string Id, int? Width, int? Height, long? Bandwidth, string? Codecs,
+    IReadOnlyList<AdaptiveAudioOption> Audio, string? VideoRange = null);
+public sealed record AdaptiveMediaCatalog(AdaptiveManifestKind Kind, IReadOnlyList<AdaptiveVideoOption> Video);
+public sealed record AdaptiveSelection(string? VideoId = null, string? AudioId = null);
 public sealed record MediaCandidate(
     string Video, string? Audio, int? Width, int? Height, double? Fps,
     IReadOnlyDictionary<string, string> Headers, DateTimeOffset? ExpiresAt = null,
-    IReadOnlyList<MediaSubtitle>? Subtitles = null, IReadOnlyDictionary<string, string>? AudioHeaders = null);
+    IReadOnlyList<MediaSubtitle>? Subtitles = null, IReadOnlyDictionary<string, string>? AudioHeaders = null)
+{
+    public AdaptiveMediaCatalog? Adaptive { get; init; }
+}
 public sealed record MediaSourceChoice(string Document, int Number, IReadOnlyList<MediaCandidate> Candidates);
 public sealed record ResolvedMedia(string Source, string Title, IReadOnlyList<MediaCandidate> Candidates,
     bool IsLocal)
