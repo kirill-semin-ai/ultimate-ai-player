@@ -1,12 +1,23 @@
 # Ultimate AI Player 0.4.1
 
-**[Download the latest Windows release](https://github.com/kirill-semin-ai/ultimate-ai-player/releases/latest)** · [Русский](README.md)
+**[Download 0.4.1 Pre-release for Windows](https://github.com/kirill-semin-ai/ultimate-ai-player/releases/tag/v0.4.1)** · [Stable 0.4.0](https://github.com/kirill-semin-ai/ultimate-ai-player/releases/tag/v0.4.0) · [Русский](README.md)
 
-Until 0.4.1 is published, the download above points to the previous stable release. To try the candidate, open the successful Windows check for [PR #4](https://github.com/kirill-semin-ai/ultimate-ai-player/pull/4/checks), download the artifact ending in `-win-x64`, extract it and launch the setup EXE.
+Ultimate AI Player is a Windows player for real-time AI upscaling and frame interpolation, built on mpv-AnimeJaNai. Version 0.4.1 is a high-end NVIDIA GPU preview. Install it manually; it is not distributed through the stable update channel.
+
+## GPU recommendations
+
+| GPU | Evidence and suggested starting point |
+|---|---|
+| NVIDIA RTX 5090 | Tested on physical hardware: about 48 FPS in maximum-quality and adaptive cinema sessions, with some dropped frames. Not a guarantee of flawless playback. |
+| NVIDIA RTX 4090 | Target flagship GPU for maximum quality; not independently hardware-tested. |
+| NVIDIA RTX 5070 Ti | Full HD AI: about 48 FPS with no drops in three short silent-video runs. QHD AI was inconsistent. Start with Full HD or adaptive mode. |
+| RTX 5060 and other GPUs | Not tested with this pipeline. Start with Original; maximum AI quality is not guaranteed. |
+
+Original playback does not require a flagship GPU. Performance depends on the source, models, driver and workload. Long-duration stability, real A/V synchronization and adaptive switching in the RTX 5070 Ti UI remain unverified. [Release results](https://github.com/kirill-semin-ai/ultimate-ai-player/releases/tag/v0.4.1) · [Technical report (Russian)](REPORT.md#повторные-короткие-замеры-rtx-5070-ti)
 
 ## Install in three steps
 
-1. Download `Ultimate-AI-Player-0.4.1-Setup-win-x64.exe` from the Assets section of the 0.4.1 release.
+1. Download `Ultimate-AI-Player-0.4.1-Setup-win-x64.exe` from the Assets section of the [0.4.1 release](https://github.com/kirill-semin-ai/ultimate-ai-player/releases/tag/v0.4.1). Compare its SHA-256 against `SHA256SUMS.txt` from the same release.
 2. Open the EXE, choose your language and destination, then select **Install**. Setup contains the launcher files and shows which components need downloading.
 3. Select **Open player**. On **Главная** (Home), choose a file or paste a supported link, then select **Смотреть** (Watch).
 
@@ -37,7 +48,7 @@ Leave the link in the source field and open **Diagnostics and repair**. The play
 - **Очередь и эпизоды** (Queue and episodes) accepts a supported playlist URL or a manually ordered list of files and links. Open a particular episode, resume the latest unfinished one, or configure automatic advancement and skipping. Each episode is resolved when it is played. For a site without playlist metadata, assemble a queue manually or open the original page in your browser.
 - **Продолжить просмотр** (Continue watching) shows recent items and saved progress. History can be disabled or entries deleted. Local playback, settings, queue and progress stay on this device. Expiring URLs and credentials are excluded from persistent history and exports.
 - While mpv is playing, use the track controls to select available audio or subtitles. Saved preferences apply when a matching track exists. Temporary network interruptions can trigger bounded recovery from the last position. Live playback resumes at the live edge when earlier playback cannot be restored.
-- **Обновления** (Updates) installs signed updates from the stable channel. When upgrading from 0.4.0, check for updates, download the package, close the current video and confirm installation. To use a local package, open its official ZIP with the matching `<archive>.release.json` beside it. Use **Вернуть предыдущую версию…** (Restore previous version) for rollback when available. User state stays under `%LOCALAPPDATA%\UltimateAIPlayer`.
+- **Обновления** (Updates) installs signed updates from the stable channel. To upgrade from 0.4.0 to this preview, close the player, download the official setup EXE and choose the existing installation folder. The stable channel remains on 0.4.0 and will not automatically install this preview. To use a local package, open its official ZIP with the matching `<archive>.release.json` beside it. Use **Вернуть предыдущую версию…** (Restore previous version) for rollback when available. User state stays under `%LOCALAPPDATA%\UltimateAIPlayer`.
 
 Version 0.3.0 points to the previous update repository. To migrate, open the new setup EXE and select the existing installation folder. The browser extension is optional. [Browser setup](docs/BROWSER.md) · [Release process](docs/RELEASING.md) · [Third-party notices](THIRD_PARTY_NOTICES.md) · [Security policy](SECURITY.md)
 
