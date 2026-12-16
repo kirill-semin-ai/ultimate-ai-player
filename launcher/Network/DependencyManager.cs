@@ -4,6 +4,7 @@ using System.Security.Cryptography;
 using System.Text.RegularExpressions;
 using System.Text.Json;
 using UltimateAiPlayer.Core;
+using UltimateAiPlayer.Maintenance;
 
 namespace UltimateAiPlayer.Network;
 
@@ -27,6 +28,12 @@ public sealed partial class DependencyManager
         var fileName = OperatingSystem.IsWindows() ? name + ".exe" : name;
         if (name == "yt-dlp" && TryFile(ManagedDirectory, fileName) is { } managed)
             return managed;
+        // A dedicated pinned yt-dlp includes EJS. The older copy bundled within our
+        // managed mpv directory must not take priority over a repaired dedicated copy.
+        if (name == "yt-dlp" && OperatingSystem.IsWindows() &&
+            string.Equals(Path.TrimEndingDirectorySeparator(playerRoot), ManagedSetup.Player, StringComparison.OrdinalIgnoreCase) &&
+            TryFile(Path.Combine(ManagedSetup.Tools, "yt-dlp"), fileName) is { } bundled)
+            return bundled;
         if (IsLocalAbsolutePath(playerRoot))
         {
             foreach (var folder in new[] { playerRoot, Path.Combine(playerRoot, "portable_config"), Path.Combine(playerRoot, "bin") })
@@ -53,7 +60,9 @@ public sealed partial class DependencyManager
     private static string? TryFile(string folder, string name)
     {
         var file = Path.Combine(folder, name);
-        if (!File.Exists(file))
+        if (!File.Exists(file) || !ManagedExecutable.Available(file))
+            return null;
+        if (name == "yt-dlp.exe" && ExternalYtDlp.NeedsFallback(file))
             return null;
         if (name == "pwsh.exe")
         {
@@ -71,7 +80,10 @@ public sealed partial class DependencyManager
     private static bool IsLocalAbsolutePath(string path) => !string.IsNullOrWhiteSpace(path) &&
         Path.IsPathFullyQualified(path) && !path.StartsWith(@"\\", StringComparison.Ordinal) && !path.StartsWith("//", StringComparison.Ordinal);
 
-    public async Task<IReadOnlyList<DependencyStatus>> ProbeAsync(ResolverOptions options, CancellationToken cancellationToken)
+    public Task<IReadOnlyList<DependencyStatus>> ProbeAsync(ResolverOptions options, CancellationToken cancellationToken) =>
+        Task.Run(() => ProbeCoreAsync(options, cancellationToken), cancellationToken);
+
+    private async Task<IReadOnlyList<DependencyStatus>> ProbeCoreAsync(ResolverOptions options, CancellationToken cancellationToken)
     {
         var root = IsLocalAbsolutePath(options.PlayerRoot) ? options.PlayerRoot : "";
         var tasks = new List<Task<DependencyStatus>>
@@ -97,7 +109,14 @@ public sealed partial class DependencyManager
                 tasks.Add(ProbeModelAsync(root, model.GetProperty("directory").GetString()!, name,
                     model.GetProperty("sha256").GetString()!, cancellationToken));
         }
-        return await Task.WhenAll(tasks);
+        var rows = await Task.WhenAll(tasks);
+        var deno = Array.FindIndex(rows, row => row.Name == "Deno");
+        var node = Array.FindIndex(rows, row => row.Name == "Node.js");
+        if (rows[deno].Ready && !rows[node].Ready)
+            rows[node] = rows[node] with { Ready = true, Detail = "Не требуется: используется совместимый Deno." };
+        else if (rows[node].Ready && !rows[deno].Ready)
+            rows[deno] = rows[deno] with { Ready = true, Detail = "Не требуется: используется совместимый Node.js." };
+        return rows;
     }
 
     private static DependencyStatus ProbeMpv(string root)
@@ -156,9 +175,7 @@ public sealed partial class DependencyManager
         timer.CancelAfter(TimeSpan.FromSeconds(5));
         try
         {
-            var result = await SafeProcess.RunAsync(file,
-                ["--ignore-config", "--no-plugin-dirs", "--no-cache-dir", "--no-remote-components", "--verbose",
-                 "--simulate", "--proxy", "http://127.0.0.1:1", "--", "ejs-probe-invalid:"],
+            var result = await SafeProcess.RunAsync(file, ExternalYtDlp.ProbeArguments(),
                 "http://127.0.0.1:1", 64 * 1024, timer.Token);
             var version = EjsVersion().Match(result.StandardError).Groups[1].Value;
             return new("yt-dlp-ejs", version, version.Length > 0,
@@ -282,6 +299,12 @@ public sealed partial class DependencyManager
             if (verified.Code != 0 || !ReleaseVersion().IsMatch(version))
                 throw new ResolveException(ResolveError.Unsupported, "Проверенный файл yt-dlp не запустился.");
             ct.ThrowIfCancellationRequested();
+            var ejs = await SafeProcess.RunAsync(candidate, ExternalYtDlp.ProbeArguments(),
+                "http://127.0.0.1:1", 64 * 1024, ct);
+            if (!EjsVersion().IsMatch(ejs.StandardError))
+                throw new ResolveException(ResolveError.Unsupported, "В загруженной сборке yt-dlp не подтверждён модуль EJS.");
+            ct.ThrowIfCancellationRequested();
+            ManagedExecutable.RecordVerifiedYtDlp(expected);
             if (File.Exists(path))
                 File.Replace(candidate, path, Path.Combine(ManagedDirectory, BackupName));
             else

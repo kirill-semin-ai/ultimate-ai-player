@@ -5,12 +5,15 @@ public enum PlaybackMode { Auto, Cinema, Anime, Original }
 public enum ResolveError
 {
     InvalidInput, Unsupported, AccessDenied, RateLimited, Network, MissingDependency,
-    Timeout, NoFormats, UnsafeAddress, Unknown
+    Timeout, NoFormats, UnsafeAddress, Unknown,
+    DnsNotFound, DnsTemporary, DnsTimeout, Offline, ServerUnreachable, Ipv4Unavailable, Ipv6Unavailable,
+    SystemProxy, ManualProxy, Tls, NetworkChanged, HttpNotFound, HttpServer, ApplicationFault, StreamInterrupted
 }
 
 public sealed class ResolveException(ResolveError reason, string message) : Exception(message)
 {
     public ResolveError Reason { get; } = reason;
+    public DateTimeOffset? RetryAtUtc { get; init; }
 }
 
 public sealed record ResolverOptions(string PlayerRoot, string? Proxy = null);
@@ -24,12 +27,18 @@ public sealed record ResolvedMedia(string Source, string Title, IReadOnlyList<Me
 
 public sealed record PlayerSettings(string PlayerRoot, PlaybackMode Mode = PlaybackMode.Auto,
     VideoQuality Quality = VideoQuality.Auto, bool HistoryEnabled = true, string? Proxy = null,
-    string? PreferredAudioLanguage = null, string? PreferredSubtitleLanguage = null, bool? SubtitlesEnabled = null);
+    string? PreferredAudioLanguage = null, string? PreferredSubtitleLanguage = null, bool? SubtitlesEnabled = null,
+    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
+    AiTargetResolution AiTarget = AiTargetResolution.Maximum)
+{
+    [System.Text.Json.Serialization.JsonIgnore]
+    public bool MeasureOutputFps { get; init; }
+}
 public sealed record PlaybackRequest(string Source, PlayerSettings Settings, double ResumeSeconds = 0);
 public sealed record PlaybackUpdate(string Status, string? Title = null, string? SelectedQuality = null,
     string? Actual = null, string? Expected = null, double? PositionSeconds = null,
     bool Started = false, PlaybackFailure? Notice = null, double? DurationSeconds = null,
-    IReadOnlyList<PlaybackTrack>? Tracks = null);
+    IReadOnlyList<PlaybackTrack>? Tracks = null, string? RenderingDetails = null, double? PresentedFps = null);
 
 public enum PlaybackEndKind { NaturalEnd, Stopped }
 public sealed record PlaybackCompletion(PlaybackEndKind Kind, double PositionSeconds, double? DurationSeconds);

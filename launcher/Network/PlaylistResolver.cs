@@ -45,13 +45,20 @@ public sealed class PlaylistResolver
         timer.CancelAfter(timeout);
         try
         {
-            await addresses.GetPublicAddressesAsync(uri, timer.Token);
-            using var proxy = GuardedMediaProxy.Start(options.Proxy);
+            using var proxy = new GuardedMediaProxy(addresses, options.Proxy, useSystemProxy: true);
+            if (proxy.GetPendingFailure(uri.AbsoluteUri) is { } held)
+                throw held;
+            await proxy.CheckAddressAsync(uri, timer.Token);
             var args = argumentBuilder.ExtractorArguments(options.PlayerRoot, proxy.ProxyUrl, MaxEpisodes + 1);
             var child = await SafeProcess.RunAsync(binary, [.. args, "--", uri.AbsoluteUri],
                 proxy.ProxyUrl, 8 * 1024 * 1024, timer.Token);
             if (child.Code != 0)
-                throw UniversalLinkResolver.ExtractorError(child.StandardError);
+            {
+                var error = UniversalLinkResolver.ExtractorError(child.StandardError);
+                if (error.Reason == ResolveError.RateLimited)
+                    throw GuardedMediaProxy.RateLimitError(proxy.LastRetryAt ?? proxy.NoteNativeRateLimit());
+                throw proxy.LastNetworkFailure ?? error;
+            }
             using var json = JsonDocument.Parse(child.StandardOutput, new JsonDocumentOptions { MaxDepth = 32 });
             var playlist = Parse(json.RootElement, uri);
             if (playlist is null && explicitList)
@@ -70,7 +77,7 @@ public sealed class PlaylistResolver
                 throw new ResolveException(ResolveError.Unsupported, "Источник вернул нечитаемый список выпусков.");
             return null;
         }
-        catch (ResolveException ex) when (!explicitList && ex.Reason is not (ResolveError.InvalidInput or ResolveError.UnsafeAddress))
+        catch (ResolveException ex) when (!explicitList && ex.Reason is ResolveError.Unsupported or ResolveError.NoFormats or ResolveError.MissingDependency)
         {
             // A best-effort list probe cannot block the existing single-video resolver.
             return null;

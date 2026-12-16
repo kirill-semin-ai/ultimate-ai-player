@@ -21,7 +21,15 @@ function Reject-Trace([double]$End) {
 
 try {
     [IO.File]::WriteAllLines($trace,@(
+        '985000000 start video-draw',
         '990000000 end video-flip',
+        '1000000000 end video-draw',
+        '1002000000 start video-draw',
+        '1005000000 end video-draw',
+        '1105000000 start video-draw',
+        '1109000000 end video-draw',
+        '1199500000 start video-draw',
+        '1210000000 end video-draw',
         '1000000000 end video-flip',
         '1040000000 end video-flip',
         '1090000000 end decoder',
@@ -32,6 +40,7 @@ try {
     ))
     $m = Measure-OutputTrace -Path $trace -Start 1 -End 1.2
     Check ($m.intervals -eq 4 -and [math]::Abs($m.fps - 4/0.19) -lt 0.01 -and $m.p95Ms -eq 60) 'VO throughput and frame intervals'
+    Check ($m.voDrawSamples -eq 2 -and $m.voDrawP95Ms -eq 4) 'Frame draw time uses only complete measured start/end pairs'
     [IO.File]::AppendAllText($trace,'1060000000 end video-flip' + [Environment]::NewLine)
     Check (Reject-Trace 1.2) 'Nonmonotonic trace'
     [IO.File]::Move($trace, "$trace.rejected")
@@ -68,6 +77,25 @@ try {
     Check (!$fast.issue -and !$fastCoverage.issue -and [math]::Abs($fast.targetWallSeconds-2.01) -lt 0.01) 'Throughput compares against wall time scaled by observed speed'
     $fastShort = Get-PlaybackWindow -First $start -Last @{pos=15.01;mono=101;sourceFps=24} -RequestedStart 5 -RequestedSeconds 20 -Mode throughput
     Check ($null -ne $fastShort.issue) 'Throughput still requires requested media interval'
+
+    $timeValues = '{"pos":5.020833,"mono":100.0,"sourceFps":24}' | ConvertFrom-Json
+    $desktopTimes = @{ pos=[decimal]20.104167; mono=[single]117.0; sourceFps=24 }
+    $slow = Get-PlaybackWindow $timeValues $desktopTimes 5 15 clocked -ObservedVoFps 7.13
+    $slowTrace = @{ firstSeconds=100.049; lastSeconds=116.859; seconds=16.81; fps=7.13 }
+    Check (!$slow.issue -and !(Get-TraceCoverage $slowTrace $slow 48).issue) 'Complete slow playback with fractional Desktop/Core JSON times and low VO cadence'
+    Check ($null -ne (Get-PlaybackWindow @{pos='5.0'; mono=100.0} $desktopTimes 5 15 clocked).issue) 'String timestamps remain invalid'
+    Check ($null -ne (Get-PlaybackWindow @{pos=5; mono=[double]::NaN} $desktopTimes 5 15 clocked).issue) 'Nonfinite timestamps remain invalid'
+    $slowTrace.lastSeconds = 116.1
+    Check ($null -ne (Get-TraceCoverage $slowTrace $slow 48).issue) 'Low cadence cannot conceal an unobserved endpoint'
+    $run = @{ targetFps=48; voFps=7.13; mediaSpeedRatio=$slow.speed; drop=603; decoderDrop=0
+        traceP95Ms=143.5; traceMaxMs=145.2; hasAudio=$true; avSyncMaxMs=2708.1 }
+    $verdict = Get-ClockedPlaybackQuality $run
+    Check ($verdict.status -eq 'below-target' -and $verdict.reason.Contains('пропуски') -and $verdict.reason.Contains('звука')) 'A completed 48 FPS target with 7 actual FPS fails clocked quality'
+    $run = @{ targetFps=24; voFps=23.9986; mediaSpeedRatio=1.00066; drop=0; decoderDrop=0
+        traceP95Ms=42.81; traceMaxMs=43.38; hasAudio=$true; avSyncMaxMs=0.1 }
+    Check ((Get-ClockedPlaybackQuality $run).status -eq 'meets-target') 'Healthy Original meets the existing realtime tolerances'
+    $run.avSyncMaxMs = 51
+    Check ((Get-ClockedPlaybackQuality $run).status -eq 'below-target') 'Audio desynchronization alone fails the clocked default 50 ms limit'
 
     $tokens = $null
     $parseErrors = $null
@@ -136,6 +164,20 @@ target-peak=900
     $baseline = Get-ModelBackendEvidence '' @() $source
     Check ($null -eq $baseline.Observed -and !$baseline.NativeVerified -and $baseline.Steps.Count -eq 0) 'Baseline has no model backend'
 
+    $qhdSteps = @'
+1. Applied Model: 2xLiveActionV1_SPAN_490000;    New Video Resolution: 3840x2160
+   native kernels: fp16
+2. Applied Resize Factor Before Upscale: 66.6667%;    New Video Resolution: 2560x1440
+3. Padded to 2560x1472, applied RIFE v4262 Interpolation 2.000x, cropped back to 2560x1440;    New Video FPS: 47.952
+   native kernels: 5 blocks
+'@
+    $evidence = Get-CinemaRasterEvidence $qhdSteps
+    Check ($evidence.srOutputRaster -eq '3840x2160' -and $evidence.rifeInputRaster -eq '2560x1440' -and
+        $evidence.rifePaddedRaster -eq '2560x1472') 'SR and RIFE rasters are inferred only from applied steps, including RIFE padding'
+    $noResize = Get-CinemaRasterEvidence ($qhdSteps.Replace('New Video Resolution: 2560x1440', ''))
+    Check ($null -eq $noResize.rifeInputRaster) 'Inconsistent RIFE crop and observed raster are rejected'
+    $noRife = Get-CinemaRasterEvidence ($qhdSteps.Replace('v4262', 'v426'))
+    Check ($null -eq $noRife.rifeInputRaster) 'Another RIFE model is not evidence for CinemaBalanced'
     $stamp = [datetime]::Now
     $epoch = ([datetimeoffset]$stamp).ToUnixTimeSeconds()
     $ts = $stamp.ToString('yyyy/MM/dd HH:mm:ss.fff',[Globalization.CultureInfo]::InvariantCulture)
@@ -143,5 +185,12 @@ target-peak=900
     $gpu = Get-SampleGpu $samples ($epoch-1) ($epoch+1) -1
     Check ($gpu.utilization.average -eq 15 -and $gpu.powerW.max -eq 25 -and $gpu.samples -eq 2) 'GPU sample with partial N/A'
     Check ($null -eq (Get-SampleGpu ($samples + "`n1, NVIDIA RTX 5090, $ts, 25, 480, 46, 45") ($epoch-1) ($epoch+1) -1)) 'Ambiguous GPU selection'
+    $cards = "0, NVIDIA GeForce RTX 3060, $ts, 10, 200, 45, 25.0, 580.10"
+    $card = Get-SampleGpu $cards ($epoch-1) ($epoch+1) -1
+    Check ($card.name -eq 'NVIDIA GeForce RTX 3060' -and $card.driver -eq '580.10') 'Single NVIDIA GPU records model and driver on every target tier'
+    $cards += "`n1, NVIDIA GeForce RTX 4070 Ti SUPER, $ts, 90, 8000, 76, N/A, 580.10"
+    Check ($null -eq (Get-SampleGpu $cards ($epoch-1) ($epoch+1) -1)) 'A heterogeneous multi-GPU system requires an explicit sampler index'
+    $card = Get-SampleGpu $cards ($epoch-1) ($epoch+1) 1
+    Check ($card.vramMiB.max -eq 8000 -and $null -eq $card.powerW) 'Explicit sampler index selects the requested card and leaves missing power unknown'
     Check ($null -eq (Get-SampleGpu $samples ($epoch-4) ($epoch-3) -1)) 'GPU sample outside measured window'
 } finally { [IO.Directory]::Delete($work,$true) }

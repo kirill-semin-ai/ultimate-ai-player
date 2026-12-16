@@ -7,15 +7,26 @@ namespace UltimateAiPlayer.Network;
 internal static class MediaFormats
 {
     private sealed record Format(string Url, int? Width, int? Height, double? Fps, double? Bitrate,
-        double? AudioBitrate, bool HasVideo, bool HasAudio, IReadOnlyDictionary<string, string> Headers, int Index)
+        double? AudioBitrate, bool HasVideo, bool HasAudio, bool HasHdr, IReadOnlyDictionary<string, string> Headers, int Index)
     {
-        public int Tier => Width switch
-        {
-            >= 3840 when Height >= 900 => Math.Max(2160, Height ?? 0),
-            >= 2560 when Height >= 750 => Math.Max(1440, Height ?? 0),
-            >= 1920 when Height >= 600 => Math.Max(1080, Height ?? 0),
-            _ => Height ?? 0
-        };
+        public int Tier => ResolutionTier(Width, Height);
+    }
+
+    internal static int ResolutionTier(int? width, int? height) => width switch
+    {
+        >= 3840 when height >= 900 => Math.Max(2160, height.Value),
+        >= 2560 when height >= 750 => Math.Max(1440, height.Value),
+        >= 1920 when height >= 600 => Math.Max(1080, height.Value),
+        _ => height ?? 0
+    };
+
+    internal static IOrderedEnumerable<T> ByQuality<T>(IEnumerable<T> items, VideoQuality quality, Func<T, int> tier)
+    {
+        if (quality == VideoQuality.Auto)
+            return items.OrderByDescending(tier);
+        var limit = (int)quality;
+        return items.OrderBy(item => tier(item) > limit ? 1 : tier(item) == 0 ? 2 : 0)
+            .ThenBy(item => tier(item) > limit ? tier(item) : -tier(item));
     }
 
     public static ResolvedMedia Select(string source, JsonElement metadata, VideoQuality quality)
@@ -43,20 +54,11 @@ internal static class MediaFormats
         var audio = items.Where(item => !item.HasVideo && item.HasAudio)
             .OrderByDescending(item => item.AudioBitrate ?? item.Bitrate ?? 0).ThenByDescending(item => item.Index).ToArray();
 
-        var video = items.Where(item => item.HasVideo && (item.HasAudio || audio.Length != 0));
-        if (quality != VideoQuality.Auto)
-        {
-            var limit = (int)quality;
-            video = video.OrderBy(item => item.Tier > limit ? 1 : item.Tier == 0 ? 2 : 0)
-                .ThenBy(item => item.Tier > limit ? item.Tier : -item.Tier)
-                .ThenByDescending(item => item.Fps ?? 0)
-                .ThenByDescending(item => item.Bitrate ?? 0).ThenByDescending(item => item.Index);
-        }
-        else
-        {
-            video = video.OrderByDescending(item => item.Tier).ThenByDescending(item => item.Fps ?? 0)
-                .ThenByDescending(item => item.Bitrate ?? 0).ThenByDescending(item => item.Index);
-        }
+        var video = ByQuality(items.Where(item => item.HasVideo && (item.HasAudio || audio.Length != 0)),
+                quality, item => item.Tier)
+            .ThenByDescending(item => quality == VideoQuality.Auto && item.HasHdr)
+            .ThenByDescending(item => item.Fps ?? 0)
+            .ThenByDescending(item => item.Bitrate ?? 0).ThenByDescending(item => item.Index);
 
         var subtitles = ReadSubtitles(metadata);
         var candidates = video.SelectMany((item, index) =>
@@ -98,8 +100,12 @@ internal static class MediaFormats
         if (!hasVideo && !hasAudio)
             return null;
         return new Format(url, width, height, Positive(item, "fps"), Positive(item, "tbr"), Positive(item, "abr"),
-            hasVideo, hasAudio, Headers(rootHeaders, Get(item, "http_headers")), index);
+            hasVideo, hasAudio, IsHdr(String(item, "dynamic_range")), Headers(rootHeaders, Get(item, "http_headers")), index);
     }
+
+    // Recognized yt-dlp dynamic_range values. Resolution and the existing stream compatibility checks apply first.
+    private static bool IsHdr(string? range) => range?.ToUpperInvariant() is
+        "HDR" or "HDR10" or "HDR10+" or "HDR12" or "HLG" or "DV" or "PQ";
 
     private static IReadOnlyDictionary<string, string> Headers(JsonElement common, JsonElement stream)
     {

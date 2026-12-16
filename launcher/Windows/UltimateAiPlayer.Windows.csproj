@@ -8,11 +8,12 @@
     <Nullable>enable</Nullable>
     <AssemblyName>UltimateAIPlayer</AssemblyName>
     <RootNamespace>UltimateAiPlayer.Windows</RootNamespace>
-    <Version>0.4.0</Version>
+    <Version>0.4.1</Version>
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
     <ApplicationManifest>app.manifest</ApplicationManifest>
   </PropertyGroup>
   <ItemGroup>
+    <EmbeddedResource Include="HelpContent/*.json" LogicalName="UltimateAiPlayer.Help.%(Filename).json" />
     <ProjectReference Include="../App/UltimateAiPlayer.App.csproj"/>
     <ProjectReference Include="../Updates/UltimateAiPlayer.Updates.csproj"/>
     <Compile Include="../BrowserHost/BrowserWire.cs" Link="Browser/BrowserWire.cs"/>

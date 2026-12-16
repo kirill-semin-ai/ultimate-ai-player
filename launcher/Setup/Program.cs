@@ -1,3 +1,4 @@
+using UltimateAiPlayer.Core;
 using System.ComponentModel;
 using System.Diagnostics;
 using System.Globalization;
@@ -66,8 +67,8 @@ internal sealed class SetupWindow : Window
         FontFamily = new FontFamily("Segoe UI Variable Text, Segoe UI");
         FontSize = 14;
         UseLayoutRounding = true;
-        var installed = !deployment.HasPayload && File.Exists(Path.Combine(AppContext.BaseDirectory, "app", "UltimateAIPlayer.exe"));
-        folder.Text = installed ? Path.TrimEndingDirectorySeparator(AppContext.BaseDirectory) : Deployment.DefaultRoot;
+        folder.Text = deployment.MaintenanceRoot ?? Deployment.DefaultRoot;
+        folder.IsReadOnly = deployment.MaintenanceRoot is not null;
         folder.MinHeight = 38;
         folder.Padding = new Thickness(12, 7, 8, 7);
         folder.VerticalContentAlignment = VerticalAlignment.Center;
@@ -104,6 +105,7 @@ internal sealed class SetupWindow : Window
         var pathRow = new DockPanel { LastChildFill = true, Margin = new Thickness(0, 8, 0, 9) };
         DockPanel.SetDock(browse, Dock.Right);
         browse.Margin = new Thickness(8, 0, 0, 0);
+        browse.Visibility = folder.IsReadOnly ? Visibility.Collapsed : Visibility.Visible;
         pathRow.Children.Add(browse);
         pathRow.Children.Add(folder);
         card.Children.Add(pathRow);
@@ -129,7 +131,7 @@ internal sealed class SetupWindow : Window
         install.Foreground = launch.Foreground = BackgroundColor;
         install.IsDefault = true;
         launch.Visibility = cancel.Visibility = confirmRemove.Visibility = Visibility.Collapsed;
-        remove.Visibility = installed ? Visibility.Visible : Visibility.Collapsed;
+        remove.Visibility = deployment.CanRemove ? Visibility.Visible : Visibility.Collapsed;
         Content = new ScrollViewer { VerticalScrollBarVisibility = ScrollBarVisibility.Auto, Content = body };
 
         language.SelectionChanged += (_, _) => { ru = language.SelectedIndex == 0; Translate(); };
@@ -174,7 +176,7 @@ internal sealed class SetupWindow : Window
         language.SelectedIndex = CultureInfo.CurrentUICulture.TwoLetterISOLanguageName == "ru" ? 0 : 1;
         Loaded += async (_, _) =>
         {
-            hardwareInfo = await Hardware.DetectAsync(CancellationToken.None);
+            hardwareInfo = await Hardware.DetectAsync(CancellationToken.None, new System.Windows.Interop.WindowInteropHelper(this).Handle);
             if (!attempted && ai.IsChecked == false && hardwareInfo.Nvidia)
                 ai.IsChecked = true;
             UpdatePlan();
@@ -262,7 +264,10 @@ internal sealed class SetupWindow : Window
             ready = result.Executable;
             progress.IsIndeterminate = false;
             progress.Value = 100;
-            status.Text = result.FastEnough == true
+            status.Text = !result.MaintenanceReady
+                ? L("Ready. Close any other setup windows and retry to restore shortcuts and maintenance.",
+                    "Готово. Закройте другие окна установщика и повторите запуск, чтобы восстановить ярлыки и обслуживание.")
+                : result.FastEnough == true
                 ? L($"Ready. CinemaBalanced passed the short test ({result.Fps:0.0} input fps).",
                     $"Готово. CinemaBalanced прошёл короткий тест ({result.Fps:0.0} входных кадров/с).")
                 : includeAi && result.FastEnough == false
@@ -328,7 +333,6 @@ internal sealed class SetupWindow : Window
             return;
         askingToRemove = false;
         confirmRemove.Visibility = Visibility.Collapsed;
-        var target = folder.Text;
         using var removing = new CancellationTokenSource();
         operation = removing;
         attempted = true;
@@ -336,7 +340,7 @@ internal sealed class SetupWindow : Window
         cancel.IsEnabled = false;
         try
         {
-            await Task.Run(() => deployment.UninstallAsync(target));
+            await Task.Run(deployment.UninstallAsync);
             ready = null;
             status.Text = L("Application removed. Your personal data is still available.",
                 "Приложение удалено. Ваши данные сохранены.");

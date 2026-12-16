@@ -1,5 +1,6 @@
 using System.Globalization;
 using System.IO;
+using System.Security.Cryptography;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using System.Text.RegularExpressions;
@@ -191,8 +192,148 @@ internal sealed class LocalStateStore(string directory)
     private string StatePath => Path.Combine(directory, "state.json");
     private string ConveniencePath => Path.Combine(directory, "convenience.json");
 
+    private string RenderingPath => Path.Combine(directory, "rendering.json");
+
+    public LauncherState LoadForStartup()
+    {
+        try
+        {
+            if (new[] { StatePath, ConveniencePath, RenderingPath }.Any(path =>
+                !File.Exists(path) && File.Exists(path + ".recovery")))
+                RepairConfiguration(CancellationToken.None, allowDefaults: false);
+            return Load();
+        }
+        catch (Exception error) when (error is JsonException or InvalidDataException)
+        {
+            RepairConfiguration(CancellationToken.None, allowDefaults: false);
+            return Load();
+        }
+    }
+
+    public string RepairConfiguration(CancellationToken cancellationToken) =>
+        RepairConfiguration(cancellationToken, allowDefaults: true);
+
+    private string RepairConfiguration(CancellationToken cancellationToken, bool allowDefaults)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        CheckDirectory();
+        Directory.CreateDirectory(directory);
+        using var writeLock = TakeLock();
+        var restored = 0;
+        var reset = 0;
+
+        void Repair<T>(string path, Func<T> defaults) where T : class
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            var snapshot = path + ".recovery";
+            CheckRegular(path);
+            CheckRegular(snapshot);
+            var damaged = false;
+            try
+            {
+                if (ReadState<T>(path) is not null)
+                {
+                    if (allowDefaults)
+                        SaveSnapshot(path, snapshot);
+                    return;
+                }
+            }
+            catch (Exception error) when (error is InvalidDataException or JsonException) { damaged = true; }
+            if (!damaged && !File.Exists(snapshot))
+                return;
+
+            var previous = ReadSnapshot<T>(snapshot);
+            if (previous is null && !allowDefaults)
+                throw new InvalidDataException("Для повреждённой конфигурации нужна диагностика и восстановление.");
+            // Keep unreadable user data locally. Never substitute defaults for an
+            // access error or for healthy state in another part of the profile.
+            var temp = Path.Combine(directory, $"repair-{Guid.NewGuid():N}.tmp");
+            try
+            {
+                using (var file = new FileStream(temp, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+                {
+                    if (previous is not null)
+                        file.Write(previous);
+                    else
+                        JsonSerializer.Serialize(file, defaults(), JsonOptions);
+                    file.Flush(true);
+                }
+                cancellationToken.ThrowIfCancellationRequested();
+                if (damaged)
+                    File.Replace(temp, path, Path.Combine(directory, $"damaged-{Guid.NewGuid():N}.json"));
+                else
+                    File.Move(temp, path);
+                if (previous is null && File.Exists(snapshot))
+                    File.Move(snapshot, Path.Combine(directory, $"damaged-{Guid.NewGuid():N}.recovery"));
+                SaveSnapshot(path, snapshot);
+                if (previous is null) reset++;
+                else restored++;
+            }
+            finally { File.Delete(temp); }
+        }
+
+        Repair(StatePath, () => LauncherState.Default with { Settings = ManagedSetup.InitialSettings(directory) });
+        Repair(ConveniencePath, () => new ConvenienceState(null, null, null, null));
+        Repair(RenderingPath, () => new RenderingPreference(AiTargetResolution.Maximum));
+        if (reset > 0)
+            return $"Из локальной копии восстановлено файлов — {restored}. Для остальных повреждённых файлов ({reset}) применены исходные настройки. Повреждённые файлы сохранены локально.";
+        return restored > 0 ? $"Конфигурация восстановлена из локальной копии ({restored})." : "Файлы конфигурации в порядке.";
+    }
+
+    private static void CheckRegular(string path)
+    {
+        var file = new FileInfo(path);
+        if (file.LinkTarget is not null || file.Exists && file.Attributes.HasFlag(FileAttributes.ReparsePoint) ||
+            Directory.Exists(path))
+            throw new IOException("Файл конфигурации расположен по небезопасному пути.");
+    }
+
+    private void CheckDirectory()
+    {
+        // The OS can redirect LocalAppData. Validate the application-owned directory itself.
+        var info = new DirectoryInfo(directory);
+        if (info.LinkTarget is not null || info.Exists && info.Attributes.HasFlag(FileAttributes.ReparsePoint))
+            throw new IOException("Папка конфигурации содержит перенаправление.");
+    }
+
+    private static byte[]? ReadSnapshot<T>(string path) where T : class
+    {
+        if (!File.Exists(path)) return null;
+        using var stream = File.OpenRead(path);
+        const int hashBytes = 32;
+        if (stream.Length is <= hashBytes or > MaxBytes + hashBytes) return null;
+        Span<byte> expected = stackalloc byte[hashBytes];
+        stream.ReadExactly(expected);
+        var json = new byte[(int)stream.Length - hashBytes];
+        stream.ReadExactly(json);
+        if (!CryptographicOperations.FixedTimeEquals(expected, SHA256.HashData(json))) return null;
+        try { return JsonSerializer.Deserialize<T>(json) is null ? null : json; }
+        catch (JsonException) { return null; }
+    }
+
+    private void SaveSnapshot(string source, string target)
+    {
+        var temporary = Path.Combine(directory, $"backup-{Guid.NewGuid():N}.tmp");
+        try
+        {
+            using (var input = File.OpenRead(source))
+            using (var output = new FileStream(temporary, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+            {
+                if (input.Length > MaxBytes) throw new InvalidDataException("Файл состояния слишком велик.");
+                var json = new byte[(int)input.Length];
+                input.ReadExactly(json);
+                output.Write(SHA256.HashData(json));
+                output.Write(json);
+                output.Flush(true);
+            }
+            File.Move(temporary, target, overwrite: true);
+        }
+        finally { File.Delete(temporary); }
+    }
+
     public LauncherState Load()
     {
+        CheckDirectory();
         var state = ReadState<LauncherState>(StatePath) ??
             LauncherState.Default with { Settings = ManagedSetup.InitialSettings(directory) };
         // 0.2.1 rewrites state.json without preserving new fields. Keep the
@@ -211,6 +352,10 @@ internal sealed class LocalStateStore(string directory)
                 }
             };
         }
+        // Older launchers rewrite both state.json and convenience.json. Keep the
+        // opt-in rendering preference outside those files so it survives rollback.
+        if (ReadState<RenderingPreference>(RenderingPath) is { } rendering)
+            state = state with { Settings = (state.Settings ?? LauncherState.Default.Settings) with { AiTarget = rendering.AiTarget } };
         return Normalize(state);
     }
 
@@ -218,6 +363,7 @@ internal sealed class LocalStateStore(string directory)
     {
         try
         {
+            CheckRegular(path);
             using var file = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
             if (file.Length > MaxBytes)
                 throw new InvalidDataException("Файл состояния слишком велик.");
@@ -311,13 +457,17 @@ internal sealed class LocalStateStore(string directory)
 
     private LauncherState Change(Func<LauncherState, LauncherState> change, bool saveState = true, bool saveConvenience = false)
     {
+        CheckDirectory();
         Directory.CreateDirectory(directory);
         using var writeLock = TakeLock();
-        var state = Normalize(change(Load()));
+        var existing = Load();
+        var state = Normalize(change(existing));
         var convenience = new ConvenienceState(state.Queue, state.Settings.PreferredAudioLanguage,
             state.Settings.PreferredSubtitleLanguage, state.Settings.SubtitlesEnabled);
         if (saveConvenience || !File.Exists(ConveniencePath) && convenience != new ConvenienceState(null, null, null, null))
             SaveState(ConveniencePath, convenience);
+        if (state.Settings.AiTarget != existing.Settings.AiTarget)
+            SaveState(RenderingPath, new RenderingPreference(state.Settings.AiTarget));
         if (saveState)
             SaveState(StatePath, state with
             {
@@ -326,7 +476,8 @@ internal sealed class LocalStateStore(string directory)
                 {
                     PreferredAudioLanguage = null,
                     PreferredSubtitleLanguage = null,
-                    SubtitlesEnabled = null
+                    SubtitlesEnabled = null,
+                    AiTarget = AiTargetResolution.Maximum
                 }
             });
         return state;
@@ -344,7 +495,13 @@ internal sealed class LocalStateStore(string directory)
                     throw new InvalidDataException("Файл состояния слишком велик.");
                 file.Flush(flushToDisk: true);
             }
+            // A cleared history or removed queue entry must not survive in an old snapshot.
+            var snapshot = path + ".recovery";
+            CheckRegular(path);
+            CheckRegular(snapshot);
+            File.Delete(snapshot);
             File.Move(temporary, path, overwrite: true);
+            SaveSnapshot(path, snapshot);
         }
         finally
         {
@@ -352,11 +509,14 @@ internal sealed class LocalStateStore(string directory)
         }
     }
 
+    private sealed record RenderingPreference(AiTargetResolution AiTarget);
     private sealed record ConvenienceState(PlaybackQueue? Queue, string? AudioLanguage, string? SubtitleLanguage, bool? SubtitlesEnabled);
 
     private FileStream TakeLock()
     {
+        CheckDirectory();
         var lockPath = Path.Combine(directory, "state.lock");
+        CheckRegular(lockPath);
         for (var attempt = 0; ; attempt++)
         {
             try
@@ -376,6 +536,7 @@ internal sealed class LocalStateStore(string directory)
         settings = settings with
         {
             PlayerRoot = string.IsNullOrWhiteSpace(settings.PlayerRoot) ? LauncherState.Default.Settings.PlayerRoot : settings.PlayerRoot,
+            AiTarget = Enum.IsDefined(settings.AiTarget) ? settings.AiTarget : AiTargetResolution.Maximum,
             Mode = Enum.IsDefined(settings.Mode) ? settings.Mode : PlaybackMode.Auto,
             Quality = Enum.IsDefined(settings.Quality) ? settings.Quality : VideoQuality.Auto,
             Proxy = settings.Proxy is not null && PrivateInputs.TryProxy(settings.Proxy, out var proxy) ? proxy : null

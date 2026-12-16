@@ -7,6 +7,8 @@ from pathlib import Path, PurePosixPath
 import re
 from zipfile import ZipFile
 
+from setup_payload import verified_payload_offset
+
 TEXT = {".cmd", ".config", ".cs", ".json", ".md", ".ps1", ".psm1", ".txt", ".xml", ".yaml", ".yml"}
 EXCLUDED = {".avi", ".bin", ".ckpt", ".engine", ".flac", ".gguf", ".jpg", ".log", ".m4a", ".mkv",
             ".mov", ".mp3", ".mp4", ".onnx", ".pdf", ".png", ".pt", ".safetensors", ".wav", ".webm",
@@ -20,6 +22,37 @@ SCANS = {
     "consumer email": re.compile(r"[\w.+-]+@(?:gmail\.com|yandex\.(?:ru|com)|mail\.ru|outlook\.com)", re.I),
     "user directory": re.compile(r"[A-Z]:[\\/]Users[\\/][\w.-]+[\\/]|/home/[\w.-]+/", re.I),
 }
+
+
+def verify_approved_playback(package, prefix):
+    # Canonical JSON digests from v0.4.0, commit 1d839e5. Changes to other
+    # profiles, the style of the JSON, or the order of object keys are harmless.
+    expected = {
+        "CinemaBalanced": "666287a1e335043fed1b819ef395e7256a10a961f50a49f6701b60e34205806d",
+        "AnimeUltra": "0ed9baa8bde6e3e8c9d8b5fed6c0cfb7c80ac50881b3cc2a28ba3faaaa09d297",
+        "Original": "076c5171d22c3ebce4183d60b9ed2f036faafbe125b156ef919302a76fdd4e27",
+        "Native4KHDR": "4941d51d5f40a3b6a8ed2881110fc4958d5eac009fb74136258637cb8f31ad2d",
+    }
+
+    def check(name, value, digest):
+        canonical = json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=True)
+        if hashlib.sha256(canonical.encode("ascii")).hexdigest() != digest:
+            raise ValueError(f"{name} in the packaged player differs from the approved playback baseline")
+
+    profiles = json.loads(package.read(prefix + "profiles/catalog.json"))
+    colors = json.loads(package.read(prefix + "profiles/colors.json"))
+    models = json.loads(package.read(prefix + "models/catalog.json"))["models"]
+    for name, digest in expected.items():
+        check(name, profiles[name], digest)
+    modes = {profiles[name]["defaultColorMode"] for name in expected}
+    check("Color and HDR settings", {mode: colors[mode] for mode in modes},
+          "9e9c4b2c65e3345693ea7d837c23978e9683c6e281df06f484173d4da427e12c")
+    used = {filename for name in expected for filename in profiles[name]["models"]}
+    pins = {f"{m['directory']}/{m['file']}": m["sha256"] for m in models}
+    check("Playback model SHA-256 pins", {name: pins[name] for name in used},
+          "165c6fbabd04d56d17effef89802a27d403d6252f052dece462011b68b48d62a")
+    print("Approved CinemaBalanced, AnimeUltra, Original, native HDR, cadence and model pins verified in the payload.")
+
 
 archive_path = Path(os.environ["ARCHIVE"])
 project = Path(__file__).resolve().parent.parent
@@ -74,6 +107,8 @@ with ZipFile(archive_path) as package:
     manifest_data = package.read(f"{root}/package-manifest.json")
     installed = {path: digest for path, digest in json.loads(manifest_data).items() if not path.endswith("/")}
     prefix = f"{root}/app/"
+    if tuple(map(int, installer[1].split("."))) >= (0, 4, 1):
+        verify_approved_playback(package, prefix + "Session/Baseline/")
     entries = {file.filename.removeprefix(prefix) for file in files if file.filename.startswith(prefix)}
     if entries != installed.keys():
         raise ValueError("Installer manifest does not cover exactly the app payload")
@@ -102,21 +137,36 @@ for browser in ("chromium", "firefox"):
     extension = archive_path.parent / f"Ultimate-AI-Player-{version}-{browser}-extension.zip"
     assets.add(extension)
     with ZipFile(extension) as package:
-        names = {"manifest.json", "background.js"} | (set() if legacy else {"LICENSE"})
-        if package.testzip() is not None or sorted(package.namelist()) != sorted(names):
+        scripts = {"background.js", "handoff.js", "public-link.js", "inspect-videos.js",
+                   "popup.html", "popup.css", "popup.js"}
+        files = {"manifest.json", "background.js"} if legacy else {"manifest.json", "LICENSE"} | scripts
+        if package.testzip() is not None or sorted(package.namelist()) != sorted(files):
             raise ValueError("Unexpected or invalid browser package contents")
-        manifest_text = package.read("manifest.json").decode().replace("\r\n", "\n")
         if legacy:
-            manifest_matches = json.loads(manifest_text) == {**source_manifest, "version": version}
+            # The retained pre-license 0.3.1 was built from 62186eff, before the video chooser.
+            original = {
+                "background.js": "bb3a26473edf6197c46cf5d2a0cc4d606d847fe9baa074e84d4a06f1f9c76f4c",
+                "chromium": "5dd1ad690964937db05c7c81ffe4a95bc250d67b991a63dc4996e790906eeca0",
+                "firefox": "127923cc253ddbe102eb279baefa8ee9d16d18d18abe5bf4f84cae63fecb780c",
+            }
+            for entry, key in (("background.js", "background.js"), ("manifest.json", browser)):
+                if hashlib.sha256(package.read(entry).replace(b"\r\n", b"\n")).hexdigest() != original[key]:
+                    raise ValueError("Legacy browser package differs from the reviewed 0.3.1 source")
         else:
-            manifest_matches = manifest_text == expected.read_text(encoding="utf-8")
-        if (not manifest_matches or package.read("background.js").decode().replace("\r\n", "\n") !=
-                (project / "browser/background.js").read_text(encoding="utf-8")):
-            raise ValueError("Browser package differs from reviewed sources")
-        if not legacy and package.read("LICENSE").decode().replace("\r\n", "\n") != license_text:
-            raise ValueError("Browser package is missing the project license")
-setup = archive_path.with_name(archive_path.name.removesuffix("-win-x64.zip") + "-setup-win-x64.zip")
-if not legacy and setup.is_file():
+            for entry in files:
+                source = expected if entry == "manifest.json" else (
+                    project / "LICENSE" if entry == "LICENSE" else project / "browser" / entry)
+                if package.read(entry).decode().replace("\r\n", "\n") != source.read_text(encoding="utf-8"):
+                    raise ValueError("Browser package differs from reviewed sources")
+first_run_exe = archive_path.with_name(f"{root}-Setup-win-x64.exe")
+setup = archive_path.with_name(f"{root}-setup-win-x64.zip")
+if not legacy and tuple(map(int, installer[1].split("."))) >= (0, 4, 1):
+    if not first_run_exe.is_file():
+        raise ValueError("The standalone first-install EXE is missing")
+    verified_payload_offset(first_run_exe, archive_path)
+    assets.add(first_run_exe)
+    print("The standalone Windows setup EXE contains the exact audited update ZIP.")
+elif not legacy and setup.is_file():
     assets.add(setup)
     prefix = f"{root}-setup/"
     expected = {archive_path.name, "UltimateAIPlayer.Setup.exe", "INSTALL.txt", "УСТАНОВКА.txt",
@@ -143,3 +193,5 @@ for path in assets:
             raise ValueError("Published asset hash differs from the checksum catalog")
 print("Standalone manifest, checksums and both browser packages verified.")
 print(f"Installer ZIP SHA-256: {checksums[archive_path.name]}")
+if first_run_exe in assets:
+    print(f"Standalone setup EXE SHA-256: {checksums[first_run_exe.name]}")

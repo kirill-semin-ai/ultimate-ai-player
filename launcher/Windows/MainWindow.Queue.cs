@@ -99,11 +99,11 @@ public partial class MainWindow
         QueueCancelButton.IsEnabled = _queueCancellation is { IsCancellationRequested: false };
     }
 
-    private async Task<bool> OpenPlaylistAsync(string source, CancellationToken cancellationToken)
+    private async Task<bool> OpenPlaylistAsync(string source, CancellationToken cancellationToken, RecoveryBudget recoveryBudget)
     {
         if (BrowserWire.Validate(source) is null)
             return false;
-        var playlist = await _app.InspectPlaylistAsync(source, _state.Settings, cancellationToken);
+        var playlist = await _app.InspectPlaylistAsync(source, _state.Settings, cancellationToken, recoveryBudget);
         if (playlist is null)
             return false;
         var accepted = ImportPlaylist(playlist);

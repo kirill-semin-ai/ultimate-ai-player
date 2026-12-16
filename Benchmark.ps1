@@ -12,6 +12,9 @@ param(
     [ValidateRange(30,3600)][int]$PrepareTimeoutSeconds = 900,
     [ValidateRange(-1,32)][int]$GpuIndex = -1,
     [switch]$IncludeThroughput,
+    [switch]$CompareCinemaQhd,
+    [switch]$CompareCinemaStages,
+    [ValidateSet('FullHd','Qhd','Uhd')][string]$StageTarget = 'Qhd',
     [switch]$ConfirmSdr
 )
 Set-StrictMode -Version Latest
@@ -197,7 +200,10 @@ function Get-ModelBackendEvidence([string]$Evidence, $Chains, $Sample) {
 }
 
 function Read-Stage([string]$Profile, [string]$Mode, [string]$Stage) {
-    $plan = Get-PlayerProfilePlan -PlayerRoot $PlayerRoot -Profile $Profile -ColorMode $Mode -Staging
+    $noAi = $CompareCinemaStages -and $Profile -eq 'CinemaNoAiControl'
+    $spanOnly = $CompareCinemaStages -and $Profile -eq 'CinemaSpanControl'
+    $catalogId = if ($noAi -or $spanOnly) { $stageBase } else { $Profile }
+    $plan = Get-PlayerProfilePlan -PlayerRoot $PlayerRoot -Profile $catalogId -ColorMode $Mode -Staging
     $def = $plan.Definition
     $color = $plan.Color
     $preserve = $plan.ColorMode -eq 'InstalledColor' -or (Get-TelemetryValue $def 'preserveUserColor') -eq $true
@@ -215,7 +221,13 @@ function Read-Stage([string]$Profile, [string]$Mode, [string]$Stage) {
         if ((Get-FileHash -LiteralPath $to -Algorithm SHA256).Hash -ne $model.SHA256) { throw 'Модель изменилась между аудитом и копированием.' }
     }
     $animePath = Join-Path $Stage 'animejanai.conf'
-    [IO.File]::WriteAllBytes($animePath, $plan.Bytes['animejanai.conf'])
+    if ($spanOnly) {
+        $text = New-SpanControlText $plan.AnimeText $plan.Slot
+        [IO.File]::WriteAllText($animePath, $text, $utf8)
+        $def.settings.chain_1_rife = 'no'
+    } else {
+        [IO.File]::WriteAllBytes($animePath, $plan.Bytes['animejanai.conf'])
+    }
     $player = Join-Path $plan.PlayerRoot 'mpvnet.exe'
     if (![IO.File]::Exists($player)) { $player = Join-Path $plan.PlayerRoot 'mpv.exe' }
     $lib = if ($requireNative) { $plan.NativeLibrary } else { Join-Path $plan.PlayerRoot 'animejanai/inference/aji.dll' }
@@ -291,13 +303,14 @@ function Read-Stage([string]$Profile, [string]$Mode, [string]$Stage) {
     [IO.File]::WriteAllLines((Join-Path $confDir 'mpv.conf'),[string[]]$lines,$utf8)
     [IO.File]::WriteAllText((Join-Path $confDir 'input.conf'),"ESC quit`nCLOSE_WIN quit`n",$utf8)
     [pscustomobject]@{
-        Player = $player; Root = $Stage; ConfigDir = $confDir; Profile = $plan.Profile; ColorMode = $plan.ColorMode
-        Models = $plan.Models; Filter = $filter; Eligibility = $def.eligibility; Scale = $def.expectedScale
+        Player = $player; Root = $Stage; ConfigDir = $confDir; Profile = $(if ($noAi -or $spanOnly) { $Profile } else { $plan.Profile }); ColorMode = $plan.ColorMode
+        Models = $plan.Models; Filter = $filter; Eligibility = $def.eligibility; Scale = $(if ($noAi) { 1 } else { $def.expectedScale })
+        ExperimentalOutput = $(if (!$noAi) { Get-TelemetryValue $def 'experimentalOutput' })
         Enhanced = Get-TelemetryValue $color 'enhancedOptions'; Chains = @(Get-Chains $def)
-        BackendConfigured = if ($requireNative) { 'CUDA native-only' } elseif ($backend) { $backend } else { 'CUDA' }
-        RequireNative = $requireNative; NativeConfigured = if ($requireNative) { 'required' } else {
+        BackendConfigured = $(if ($requireNative) { 'CUDA native-only' } elseif ($backend) { $backend } else { 'CUDA' })
+        RequireNative = $requireNative -and !$noAi; NativeConfigured = $(if ($requireNative) { 'required' } else {
             [regex]::Match($global,'(?m)^native=(\S+)').Groups[1].Value
-        }
+        })
         BackendLibrary = [IO.Path]::GetFileName($lib)
         PreserveInstalledColor = $preserve; InstalledOptions=$installedOptions; InstalledShaders=$loadedShaders
         CinemaOptions=$plan.CinemaOptions
@@ -318,6 +331,7 @@ function Invoke-Player($Stage,[string]$Tag,[string]$Mode,[string]$Clip,[string]$
         report = $report; modelLog = $stats; filter = ($Stage.Filter + ':stats=' + (Quote-Mpv $stats))
         eligibility = $Stage.Eligibility; scale = $Stage.Scale; chains = $Stage.Chains
         enhancedOptions = $Stage.Enhanced; hardwareDecode = 'nvdec'
+        experimentalOutput = $Stage.ExperimentalOutput; compareCinemaQhd = $CompareCinemaQhd.IsPresent -or $CompareCinemaStages.IsPresent
         guard = $guardScript; confirmedSdr = $ConfirmSdr.IsPresent
     })
     $args = @("--config-dir=$($Stage.ConfigDir)", '--load-scripts=no', '--load-auto-profiles=no', '--ytdl=no',
@@ -347,7 +361,7 @@ function Invoke-Player($Stage,[string]$Tag,[string]$Mode,[string]$Clip,[string]$
     if ($Smi -and $Mode -ne 'prepare') {
         try {
             $sampler = Start-BenchmarkChild -Exe $Smi -Arguments @(
-                '--query-gpu=index,name,timestamp,utilization.gpu,memory.used,temperature.gpu,power.draw',
+                '--query-gpu=index,name,timestamp,utilization.gpu,memory.used,temperature.gpu,power.draw,driver_version',
                 '--format=csv,noheader,nounits','-lms','500') -Directory $runDir
         } catch { Write-Warning 'Не удалось запустить nvidia-smi. Показатели GPU останутся неизвестны.' }
     }
@@ -366,7 +380,7 @@ function Invoke-Player($Stage,[string]$Tag,[string]$Mode,[string]$Clip,[string]$
     $data = if ([IO.File]::Exists($report)) { [IO.File]::ReadAllText($report) | ConvertFrom-Json }
     [pscustomobject]@{
         Data = $data; ExitCode = $result.ExitCode; Trace = $trace; Gpu = $sampleText; Log = $log
-        ModelEvidence = if ([IO.File]::Exists($stats)) { [IO.File]::ReadAllText($stats) }
+        ModelEvidence = $(if ([IO.File]::Exists($stats)) { [IO.File]::ReadAllText($stats) })
     }
 }
 
@@ -389,6 +403,19 @@ function Copy-PlayerDiagnostics($Row, $Data) {
     if ($status) { $Row.chainStatus = $status }
 }
 
+if ($CompareCinemaStages -and $CompareCinemaQhd) { throw 'Выберите один режим сравнения.' }
+if ($PSBoundParameters.ContainsKey('StageTarget') -and !$CompareCinemaStages) { throw '-StageTarget используется с -CompareCinemaStages.' }
+if ($CompareCinemaStages -or $CompareCinemaQhd) {
+    if ($PSBoundParameters.ContainsKey('Profiles') -or $PSBoundParameters.ContainsKey('ColorMode')) {
+        throw 'Режим сравнения сам выбирает профили и цвет.'
+    }
+    if ($CompareCinemaStages) {
+        $stageBase = @{ FullHd='CinemaFullHdExperimental'; Qhd='CinemaQhdExperimental'; Uhd='CinemaBalanced' }[$StageTarget]
+        $Profiles = @('Original','CinemaNoAiControl','CinemaSpanControl',$stageBase)
+    } else { $Profiles = @('CinemaBalanced','CinemaQhdExperimental') }
+    $ColorMode = @('InstalledColor')
+    $IncludeThroughput = $true
+}
 if (!$VideoPath) { $VideoPath = (Read-Host 'Введите путь к локальному MKV, MP4 или другому видеофайлу').Trim('"') }
 $source = Get-Item -LiteralPath (Resolve-BenchmarkLocal $VideoPath) -Force
 $PlayerRoot = Resolve-BenchmarkLocal $PlayerRoot
@@ -476,6 +503,8 @@ try {
             foreach ($mode in $modes) {
                 $row = [ordered]@{
                     profile=$stage.Profile; colorMode=$stage.Color; round=$round; mode=$mode; status='error';
+                    clockedQuality = $(if ($mode -eq 'clocked') { 'unknown' } else { 'not-applicable' })
+                    clockedQualityReason=$null; voIntervals=$null;
                     reason=$null; telemetryValid=$false; chainStatus='unverified'; bypassCode=$null; bypassReason=$null;
                     sdrDecision=$null; confirmedSdr=$ConfirmSdr.IsPresent;
                     controllerWindowComplete=$null; windowComplete=$false;
@@ -484,9 +513,12 @@ try {
                     observedMediaStartSeconds=$null; observedMediaEndSeconds=$null; observedMediaSeconds=$null;
                     observedWallSeconds=$null; expectedWallSeconds=$null;
                     traceCoverageRatio=$null; traceRequestedCoverageRatio=$null; traceLeadSeconds=$null; traceTailSeconds=$null;
+                    producedPairsPerSecond=$null; sourceMarkers=$null; intermediateMarkers=$null; inputFrameWallMs=$null;
                     sourceFps=$null; targetFps=$null; estimatedVfFps=$null; voFps=$null; drop=$null; decoderDrop=$null;
                     avSyncMaxMs=$null; avSyncP95Ms=$null; mediaSpeedRatio=$null; outputWidth=$null; outputHeight=$null;
                     sourceWidth=$null; sourceHeight=$null; traceP95Ms=$null; traceMaxMs=$null; traceSeconds=$null;
+                    srOutputRaster=$null; rifeInputRaster=$null; rifePaddedRaster=$null;
+                    voDrawP95Ms=$null; voDrawSamples=$null; throughputMsPerOutputFrame=$null;
                     renderWidth=$null; renderHeight=$null; displayHz=$null; hardwareDecode=$null; hasAudio=$null;
                     sourceTransfer=$null; sourcePrimaries=$null; sourceMatrix=$null; effectiveTransfer=$null;
                     effectivePrimaries=$null; effectiveMatrix=$null; dolbyVision=$null;
@@ -531,6 +563,10 @@ try {
                     $run = Invoke-Player $stage.Stage ("$round-$mode") $mode $source.FullName $formats[$source.Extension] $smi
                     $row.exitCode = $run.ExitCode
                     $row.modelEvidence = $run.ModelEvidence
+                    $rasters = Get-CinemaRasterEvidence $run.ModelEvidence
+                    $row.srOutputRaster = $rasters.srOutputRaster
+                    $row.rifeInputRaster = $rasters.rifeInputRaster
+                    $row.rifePaddedRaster = $rasters.rifePaddedRaster
                     if ([IO.File]::Exists($run.Log)) {
                         $messages = @([IO.File]::ReadLines($run.Log) | Where-Object { $_ -match '^\[.*?\]\[([ew])\]' })
                         $row.warningCount = @($messages | Where-Object { $_ -match '^\[.*?\]\[w\]' }).Count
@@ -540,24 +576,44 @@ try {
                     $sample = Get-TelemetryValue $data 'last'
                     $from = Get-TelemetryValue $data 'first'
                     Copy-PlayerDiagnostics $row $data
+                    $startPos = Get-TelemetryValue $from 'pos'
+                    $endPos = Get-TelemetryValue $sample 'pos'
+                    if ($row.expectedRife -eq 4262 -and $null -ne $startPos -and $endPos -gt $startPos) {
+                        $produced = Measure-FilterCadence $run.Log $startPos $endPos $row.sourceFps
+                        if ($produced) {
+                            $row.producedPairsPerSecond = $produced.pairsPerSecond
+                            $row.sourceMarkers = $produced.sourceMarkers
+                            $row.intermediateMarkers = $produced.intermediateMarkers
+                        }
+                    }
                     $backendProof = Get-ModelBackendEvidence $run.ModelEvidence $stage.Stage.Chains $sample
                     $row.backendObserved = $backendProof.Observed
                     $row.backendSteps = $backendProof.Steps
                     $row.nativeBackendVerified = $backendProof.NativeVerified
                     $row.controllerWindowComplete = Get-TelemetryValue $data 'windowComplete'
-                    $window = Get-PlaybackWindow -First $from -Last $sample -RequestedStart $row.requestedMediaStartSeconds -RequestedSeconds $MeasureSeconds -Mode $mode
+                    $flip = $null
+                    $traceIssue = 'Нет данных для расчёта покрытия трассы VO.'
+                    $firstMono = Get-TelemetryValue $from 'mono'
+                    $lastMono = Get-TelemetryValue $sample 'mono'
+                    if ($null -ne $firstMono -and $lastMono -gt $firstMono) {
+                        try { $flip = Measure-OutputTrace -Path $run.Trace -Start $firstMono -End $lastMono }
+                        catch { $traceIssue = $_.Exception.Message }
+                    }
+                    $window = Get-PlaybackWindow -First $from -Last $sample -RequestedStart $row.requestedMediaStartSeconds -RequestedSeconds $MeasureSeconds -Mode $mode -ObservedVoFps (Get-TelemetryValue $flip 'fps')
                     $row.observedMediaStartSeconds = $window.mediaStartSeconds
                     $row.observedMediaEndSeconds = $window.mediaEndSeconds
                     $row.observedMediaSeconds = $window.mediaSeconds
                     $row.observedWallSeconds = $window.wallSeconds
                     $row.expectedWallSeconds = $window.targetWallSeconds
                     $row.mediaSpeedRatio = $window.speed
-                    $traceIssue = 'Нет данных для расчёта покрытия трассы VO.'
                     if ($window.speed -gt 0 -and $row.targetFps -gt 0) {
-                        try {
-                            $flip = Measure-OutputTrace -Path $run.Trace -Start $window.monoStartSeconds -End $window.monoEndSeconds
+                        if ($null -ne $flip) {
+                            $row.voIntervals = $flip.intervals
                             $row.voFps = $flip.fps
                             $row.traceP95Ms = $flip.p95Ms
+                            $row.voDrawP95Ms = $flip.voDrawP95Ms
+                            $row.voDrawSamples = $flip.voDrawSamples
+                            if ($mode -eq 'throughput') { $row.throughputMsPerOutputFrame = 1000 / $flip.fps }
                             $row.traceMaxMs = $flip.maxMs
                             $row.traceSeconds = $flip.seconds
                             $coverage = Get-TraceCoverage -Trace $flip -Window $window -TargetFps $row.targetFps
@@ -566,7 +622,7 @@ try {
                             $row.traceLeadSeconds = $coverage.leadSeconds
                             $row.traceTailSeconds = $coverage.tailSeconds
                             $traceIssue = $coverage.issue
-                        } catch { $traceIssue = $_.Exception.Message }
+                        }
                         if ($run.Gpu) {
                             $firstEpoch = Get-TelemetryValue $from 'epoch'
                             $lastEpoch = Get-TelemetryValue $sample 'epoch'
@@ -598,10 +654,34 @@ try {
                         throw 'Недоступны обязательные данные о цепочке или каденции.'
                     }
                     if ($mode -eq 'clocked' -and $row.hasAudio -and $null -eq $row.avSyncMaxMs) { throw 'Звуковая дорожка есть, но измерение A/V sync недоступно.' }
+                    if ($CompareCinemaStages -and $stage.Profile -in @('CinemaSpanControl', $stageBase)) {
+                        $targetSize = @{ FullHd='1920x1080'; Qhd='2560x1440'; Uhd='3840x2160' }[$StageTarget]
+                        $rifeExpected = $stage.Profile -eq $stageBase
+                        if ($row.srOutputRaster -ne '3840x2160' -or
+                            "$($row.outputWidth)x$($row.outputHeight)" -ne $targetSize -or
+                            ($rifeExpected -and ($row.rifeInputRaster -ne $targetSize -or $row.expectedRife -ne 4262)) -or
+                            (!$rifeExpected -and ($row.rifeInputRaster -or $row.expectedRife -ne 0))) {
+                            throw 'Применённый состав этапов или растр отличается от контрольного варианта.'
+                        }
+                    }
+                    if ($CompareCinemaQhd) {
+                        $expectedRifeRaster = if ($stage.Profile -eq 'CinemaBalanced') { '3840x2160' } else { '2560x1440' }
+                        if ($row.srOutputRaster -ne '3840x2160' -or $row.rifeInputRaster -ne $expectedRifeRaster -or
+                            "$($row.outputWidth)x$($row.outputHeight)" -ne $expectedRifeRaster -or
+                            [math]::Abs($row.sourceFps * 2 - $row.targetFps) -gt 0.001) {
+                            throw 'Журнал модели и параметры плеера не подтвердили растр SPAN, вход RIFE и каденцию 2:1.'
+                        }
+                    }
                     if ($traceIssue) { throw $traceIssue }
                     $row.windowComplete = $true
                     $row.status = 'ok'
                     $row.telemetryValid = $true
+                    $row.inputFrameWallMs = Get-ThroughputInputFrameMs $row
+                    if ($mode -eq 'clocked') {
+                        $quality = Get-ClockedPlaybackQuality $row
+                        $row.clockedQuality = $quality.status
+                        $row.clockedQualityReason = $quality.reason
+                    }
                 } catch { $row.reason = $_.Exception.Message.Replace($source.FullName,'<video>') }
                 $all.Add([pscustomobject]$row)
             }
@@ -623,30 +703,81 @@ Put-Json (Join-Path $target 'results.json') $data
 $csvParameters = @{ LiteralPath = (Join-Path $target 'results.csv'); Encoding = 'UTF8' }
 if ($PSVersionTable.PSVersion.Major -lt 6) { $csvParameters.NoTypeInformation = $true }
 $all | Select-Object profile,colorMode,round,mode,status,reason,chainStatus,bypassCode,bypassReason,sdrDecision,confirmedSdr,
-    telemetryValid,controllerWindowComplete,windowComplete,requestedMediaStartSeconds,requestedMediaEndSeconds,
+    telemetryValid,clockedQuality,clockedQualityReason,voIntervals,controllerWindowComplete,windowComplete,requestedMediaStartSeconds,requestedMediaEndSeconds,
     observedMediaStartSeconds,observedMediaEndSeconds,observedMediaSeconds,observedWallSeconds,expectedWallSeconds,
     traceCoverageRatio,traceRequestedCoverageRatio,traceLeadSeconds,traceTailSeconds,sourceFps,targetFps,
     sourceTransfer,sourcePrimaries,sourceMatrix,sourceFormat,sourceHwFormat,effectiveTransfer,effectivePrimaries,effectiveMatrix,dolbyVision,
     reportedTargetTransfer,inverseToneMapping,targetPeakOption,targetTrcOption,debandOption,priorUserTargetPeak,
     estimatedVfFps,voFps,drop,decoderDrop,avSyncMaxMs,mediaSpeedRatio,sourceWidth,sourceHeight,outputWidth,outputHeight,
-    renderWidth,renderHeight,displayHz,traceP95Ms,traceMaxMs,traceSeconds,modelReadySeconds,prepareSeconds,tensorRTBuildSeconds,
+    producedPairsPerSecond,sourceMarkers,intermediateMarkers,inputFrameWallMs,srOutputRaster,rifeInputRaster,rifePaddedRaster,renderWidth,renderHeight,displayHz,voDrawP95Ms,voDrawSamples,throughputMsPerOutputFrame,traceP95Ms,traceMaxMs,traceSeconds,modelReadySeconds,prepareSeconds,tensorRTBuildSeconds,
     backendConfigured,backendObserved,nativeBackendVerified,nativeConfigured,backendLibrary,preserveInstalledColor,@{n='models';e={ ($_.modelFiles | Where-Object { $null -ne $_ } | ForEach-Object { "$($_.File)=$($_.SHA256)" }) -join ' ' }},
+    @{n='gpuName';e={ Get-TelemetryValue $_.gpu 'name' }},@{n='driver';e={ Get-TelemetryValue $_.gpu 'driver' }},
     @{n='gpuUtilizationAverage';e={ Get-TelemetryValue (Get-TelemetryValue $_.gpu 'utilization') 'average' }},
     @{n='vramMiBMax';e={ Get-TelemetryValue (Get-TelemetryValue $_.gpu 'vramMiB') 'max' }},@{n='gpuTemperatureMaxC';e={ Get-TelemetryValue (Get-TelemetryValue $_.gpu 'temperatureC') 'max' }},
     @{n='gpuPowerAverageW';e={ Get-TelemetryValue (Get-TelemetryValue $_.gpu 'powerW') 'average' }} | Export-Csv @csvParameters
 $md = @('# Бенчмарк локального видео','',"Участок от $StartSeconds с, прогрев $WarmupSeconds с, замер $MeasureSeconds с. Повторов $Repeats.",'',
-    '| Профиль | Цвет | Раунд | Режим | Цепочка | Цель FPS | VO FPS | Пропуски VO / декодер | Видео / VO, с | P95, мс | Backend | Статус |',
-    '|---|---|---:|---|---|---:|---:|---:|---:|---:|---|---|')
+    '| Профиль | Цвет | Раунд | Режим | Цепочка | Цель FPS | VO FPS | Пропуски VO / декодер | Видео / VO, с | P95, мс | A/V макс., мс | Backend | Замер | Реальное время |',
+    '|---|---|---:|---|---|---:|---:|---:|---:|---:|---:|---|---|---|')
 foreach ($row in $all) {
     $fps = if ($null -ne $row.voFps) { $row.voFps.ToString('0.00',$invariant) } else { '—' }
     $interval = if ($null -ne $row.traceP95Ms) { $row.traceP95Ms.ToString('0.00',$invariant) } else { '—' }
     $media = if ($null -ne $row.observedMediaSeconds) { $row.observedMediaSeconds.ToString('0.000',$invariant) } else { '—' }
     $traceSpan = if ($null -ne $row.traceSeconds) { $row.traceSeconds.ToString('0.000',$invariant) } else { '—' }
+    $quality = switch ($row.clockedQuality) {
+        'below-target' { 'Ниже цели: ' + $row.clockedQualityReason }
+        'meets-target' { 'Соответствует цели' }
+        'not-applicable' { 'Без ограничения' }
+        default { 'Не проверено' }
+    }
+    $avMax = if ($null -ne $row.avSyncMaxMs) { $row.avSyncMaxMs.ToString('0.00',$invariant) } else { '—' }
     $reason = ([string]$row.reason -replace '[\r\n|]+',' ' -replace '[<>&]','')
-    $md += "| $($row.profile) | $($row.colorMode) | $($row.round) | $($row.mode) | $($row.chainStatus) | $($row.targetFps) | $fps | $($row.drop) / $($row.decoderDrop) | $media / $traceSpan | $interval | $($row.backendObserved) | $($row.status) $reason |"
+    $md += "| $($row.profile) | $($row.colorMode) | $($row.round) | $($row.mode) | $($row.chainStatus) | $($row.targetFps) | $fps | $($row.drop) / $($row.decoderDrop) | $media / $traceSpan | $interval | $avMax | $($row.backendObserved) | $($row.status) $reason | $quality |"
 }
 $md += @('','VO FPS измеряет завершения вызова вывода mpv. Частота развёртки и вывод отдельного кадра на панели определяются отдельно.',
     'Перед передачей файлов ознакомьтесь с локальными логами. Сырые логи могут содержать пути и метаданные клипа.')
+if ($CompareCinemaQhd) {
+    $md += @('', '## CinemaBalanced и эксперимент QHD', '',
+        '| Раунд | Режим | Профиль | Выход SPAN | Вход RIFE | VO FPS | Пропуски VO / декодер | GPU, % | Пик VRAM, МиБ | Мощность, Вт | Интервал VO P95, мс | Вызов отрисовки P95, мс | Время на выходной кадр без ограничения, мс |',
+        '|---:|---|---|---|---|---:|---|---:|---:|---:|---:|---:|---:|')
+    foreach ($row in $all | Sort-Object round,mode,profile) {
+        if (!$row.telemetryValid) {
+            $md += "| $($row.round) | $($row.mode) | $($row.profile) | NOT VERIFIED |"
+            continue
+        }
+        $values = @($row.round, $row.mode, $row.profile, $row.srOutputRaster, $row.rifeInputRaster,
+            $row.voFps, "$($row.drop) / $($row.decoderDrop)",
+            (Get-TelemetryValue (Get-TelemetryValue $row.gpu 'utilization') 'average'),
+            (Get-TelemetryValue (Get-TelemetryValue $row.gpu 'vramMiB') 'max'),
+            (Get-TelemetryValue (Get-TelemetryValue $row.gpu 'powerW') 'average'),
+            $row.traceP95Ms, $row.voDrawP95Ms, $row.throughputMsPerOutputFrame)
+        $cells = foreach ($value in $values) {
+            if ($null -eq $value) { '—' }
+            elseif ($value -is [double]) { $value.ToString('0.00',$invariant) }
+            else { $value.ToString() }
+        }
+        $md += '| ' + ($cells -join ' | ') + ' |'
+    }
+    $md += @('', 'Пустой показатель означает отсутствие измерения. Подробные границы интервалов и сведения о GPU приведены в results.json.')
+}
+if ($CompareCinemaStages) {
+    $md += @('', "## Этапы CinemaBalanced · $StageTarget", '',
+        'Среднее время на исходный кадр рассчитано по завершённым прогонам без ограничения скорости и без пропусков. Разности включают побочные затраты на подготовку и вывод дополнительных кадров.',
+        '', '| Раунд | Без AI, мс | SPAN и масштабирование, мс | С добавленным RIFE, мс | Разность SPAN − без AI, мс | Разность с RIFE − без RIFE, мс |',
+        '|---:|---:|---:|---:|---:|---:|')
+    foreach ($n in 1..$Repeats) {
+        $rows = @($all | Where-Object { $_.round -eq $n -and $_.mode -eq 'throughput' -and $null -ne $_.inputFrameWallMs })
+        $costs = @{}
+        foreach ($entry in $rows) { $costs[$entry.profile] = $entry }
+        $base = $costs['CinemaNoAiControl']
+        $sr = $costs['CinemaSpanControl']
+        $combo = $costs[$stageBase]
+        $values = @((Get-TelemetryValue $base 'inputFrameWallMs'), (Get-TelemetryValue $sr 'inputFrameWallMs'),
+            (Get-TelemetryValue $combo 'inputFrameWallMs'), (Get-PairedStageDifference $base $sr),
+            (Get-PairedStageDifference $sr $combo))
+        $cells = foreach ($val in $values) { if ($null -eq $val) { '—' } else { $val.ToString('0.00',$invariant) } }
+        $md += "| $n | " + ($cells -join ' | ') + ' |'
+    }
+}
 [IO.File]::WriteAllLines((Join-Path $target 'REPORT.md'),[string[]]$md,$utf8)
 Write-Host "Результаты сохранены в $target"
 if (@($all | Where-Object { $_.status -eq 'error' }).Count) { exit 2 }

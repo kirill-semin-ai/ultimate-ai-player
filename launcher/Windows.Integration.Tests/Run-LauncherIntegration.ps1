@@ -46,6 +46,19 @@ $players = @(Get-ChildItem -LiteralPath $playerDirectory -Recurse -File -Filter 
 })
 if ($players.Count -ne 1) { throw 'Could not identify one exact 3.13.0 test installation containing both executables.' }
 
+$guardProbe = Start-Process -FilePath (Join-Path $players[0].Directory.FullName 'mpv.exe') `
+    -WorkingDirectory (Join-Path $PSScriptRoot '../..') -NoNewWindow -PassThru `
+    -ArgumentList '--no-config', '--idle=yes', '--ao=null', '--vo=null', '--script=tests/Test-AdaptiveGuard.lua'
+try {
+    if (!$guardProbe.WaitForExit(20000)) {
+        $guardProbe.Kill($true)
+        throw 'The adaptive filter lifecycle regression timed out in the pinned mpv runtime.'
+    }
+    if ($guardProbe.ExitCode -ne 0) { throw 'Adaptive filter lifecycle regression failed.' }
+} finally {
+    $guardProbe.Dispose()
+}
+
 $ffmpeg = @(Get-ChildItem -LiteralPath $ffmpegDirectory -Recurse -File -Filter ffmpeg.exe)
 if ($ffmpeg.Count -ne 1) { throw 'Could not identify one verified FFmpeg executable.' }
 $assets = [IO.Directory]::CreateDirectory((Join-Path $root 'media')).FullName
@@ -100,9 +113,33 @@ if ($LASTEXITCODE -ne 0 -or (Get-Item -LiteralPath $recoveryFixture).Length -lt 
     throw 'Could not generate a sufficiently large progressive MP4 for the interruption test.'
 }
 
+# Keyframes at one-second intervals let the real demuxer seek precisely within and outside its cache.
+$seekFixture = Join-Path $assets 'seek-fixture.mp4'
+& $ffmpegPath -y -hide_banner -loglevel error -f lavfi -i 'testsrc2=s=640x360:r=24:d=45' `
+    -c:v libx264 -preset ultrafast -threads 2 -g 24 -keyint_min 24 -sc_threshold 0 -bf 0 `
+    -movflags +faststart $seekFixture
+if ($LASTEXITCODE -ne 0) { throw 'Could not generate the seekable progressive HTTP fixture.' }
+
+$desktop = Join-Path ([Environment]::GetFolderPath('System')) 'WindowsPowerShell/v1.0/powershell.exe'
+$benchmarkClip = Join-Path $assets 'тест воспроизведения [24 fps].mp4'
+[IO.File]::Copy($seekFixture, $benchmarkClip, $true)
+& $desktop -NoProfile -NonInteractive -File (Join-Path $PSScriptRoot 'Invoke-DesktopBenchmark.ps1') `
+    -PlayerRoot $players[0].Directory.FullName -VideoPath $benchmarkClip -Evidence (Join-Path $root 'evidence')
+$desktopBenchmarkExit = $LASTEXITCODE
+
 $projectFile = Join-Path $PSScriptRoot 'UltimateAiPlayer.Playback.Tests.csproj'
 # The WPF acceptance host loads the packaged assembly into the same context
 # as its project references. Their assembly versions must match the package.
-$testVersion = $env:UAI_CI_VERSION ?? '0.4.0'
-dotnet run --project $projectFile -c Release "-p:Version=$testVersion" -- $InstalledApp $players[0].Directory.FullName $fixture (Join-Path $root 'evidence')
-if ($LASTEXITCODE -ne 0) { throw 'Windows playback and visual acceptance failed.' }
+$testVersion = $env:UAI_CI_VERSION ?? '0.4.1'
+# The visible-window test exercises WM_CLOSE and physical monitor selection on a hosted
+# runner. Use the Windows software D3D device in the extracted test copy for that window.
+$config = Join-Path $players[0].Directory.FullName 'portable_config/mpv.conf'
+$original = [IO.File]::ReadAllBytes($config)
+try {
+    [IO.File]::AppendAllText($config, "`nvo=gpu`ngpu-api=d3d11`ngpu-context=d3d11`nd3d11-warp=yes`nhwdec=no`nao=null`n")
+    dotnet run --project $projectFile -c Release "-p:Version=$testVersion" -- $InstalledApp $players[0].Directory.FullName $fixture (Join-Path $root 'evidence')
+    if ($LASTEXITCODE -ne 0) { throw 'Windows playback and visual acceptance failed.' }
+} finally {
+    [IO.File]::WriteAllBytes($config, $original)
+}
+if ($desktopBenchmarkExit -ne 0) { throw 'Windows PowerShell 5.1 benchmark acceptance failed.' }

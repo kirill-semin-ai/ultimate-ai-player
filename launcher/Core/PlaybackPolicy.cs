@@ -6,7 +6,7 @@ public enum VideoColor { Unknown, Sdr, Hdr }
 public enum ActiveProfile { Original, CinemaBalanced, Anime }
 
 public sealed record VideoSource(int Width, int Height, double? Fps, VideoColor Color, int Rotation = 0);
-public sealed record PlaybackDecision(ActiveProfile Profile, int? Width, int? Height, double? Fps)
+public sealed record PlaybackDecision(ActiveProfile Profile, int? Width, int? Height, double? Fps, bool Interpolates = false, string? BypassReason = null)
 {
     public string Expected => Describe(Width, Height, Fps);
 
@@ -21,25 +21,34 @@ public static class PlaybackPolicy
 
     public static PlaybackDecision Select(PlaybackMode mode, VideoSource video, bool cinemaAvailable, bool animeAvailable)
     {
-        var original = new PlaybackDecision(ActiveProfile.Original,
-            Positive(video.Width), Positive(video.Height), video.Fps);
-        if (mode == PlaybackMode.Original || video.Color != VideoColor.Sdr ||
-            video.Width <= 0 || video.Height <= 0 || video.Fps is not > 0 ||
-            !double.IsFinite(video.Fps.Value) || video.Rotation != 0 ||
-            Math.Max(video.Width, video.Height) >= 3840 || Math.Min(video.Width, video.Height) >= 1440)
-            return original;
-
+        PlaybackDecision Original(string reason) => new(ActiveProfile.Original,
+            Positive(video.Width), Positive(video.Height), video.Fps, BypassReason: reason);
+        if (mode == PlaybackMode.Original)
+            return Original("Выбран режим «Оригинал».");
+        if (video.Color == VideoColor.Hdr)
+            return Original("Сохраняется исходный HDR.");
+        if (video.Color != VideoColor.Sdr || video.Width <= 0 || video.Height <= 0 ||
+            video.Fps is not > 0 || !double.IsFinite(video.Fps.Value))
+            return Original("Данные об SDR, размерах или частоте источника не подтверждены.");
+        if (video.Rotation != 0)
+            return Original("Источник содержит поворот кадра.");
+        if (Math.Max(video.Width, video.Height) >= 3840 || Math.Min(video.Width, video.Height) >= 1440)
+            return Original("Сохраняется исходное высокое разрешение.");
         if (mode == PlaybackMode.Anime)
-            return animeAvailable ? new(ActiveProfile.Anime, null, null, null) : original;
-        if (!cinemaAvailable || !Cinema.Eligibility.Contains(video))
-            return original;
+            return animeAvailable ? new(ActiveProfile.Anime, null, null, null)
+                : Original("Настроенный профиль аниме недоступен.");
+        if (!cinemaAvailable)
+            return Original("Компоненты CinemaBalanced недоступны.");
+        if (!Cinema.Eligibility.Contains(video))
+            return Original("Размер или частота кадра выходят за пределы CinemaBalanced.");
 
         var fps = video.Fps.Value;
         var interpolation = Cinema.Interpolation;
-        if (fps >= interpolation.MinFps && fps <= interpolation.MaxFps)
+        var interpolates = fps >= interpolation.MinFps && fps <= interpolation.MaxFps;
+        if (interpolates)
             fps = fps * interpolation.Numerator / interpolation.Denominator;
         return new(ActiveProfile.CinemaBalanced, video.Width * Cinema.ExpectedScale,
-            video.Height * Cinema.ExpectedScale, fps);
+            video.Height * Cinema.ExpectedScale, fps, interpolates);
     }
 
     private static int? Positive(int value) => value > 0 ? value : null;

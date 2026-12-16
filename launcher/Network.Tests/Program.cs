@@ -12,10 +12,15 @@ using UltimateAiPlayer.Network;
 
 if (args.Contains("--flat-playlist", StringComparer.Ordinal))
     return await PlaylistChecks.RunExtractorAsync(args);
+if (args is ["--resolve-restart-fixture", var restartUrl])
+    return await RestartRecoveryChecks.ResolveInChildAsync(restartUrl);
 
 var tests = new List<(string Name, Func<Task> Run)>();
 void Add(string name, Action action) => tests.Add((name, () => { action(); return Task.CompletedTask; }));
 void AddAsync(string name, Func<Task> test) => tests.Add((name, test));
+
+AddAsync("Interrupted component activation rolls back atomically and preserves newer user changes", ComponentMaintenanceChecks.RunAsync);
+AddAsync("User retry in a new process recovers after previous playback exhausted its network budget", RestartRecoveryChecks.RunAsync);
 
 using var fixture = new LocalFixture();
 var policy = new NetworkAddressPolicy(address => address.Equals(IPAddress.Loopback));
@@ -37,7 +42,7 @@ AddAsync("File input passes absolute path as media", async () =>
     finally { File.Delete(path); }
 });
 
-foreach (var path in new[] { "/file.mp4", "/stream.m3u8", "/stream.mpd", "/without-extension", "/binary-file", "/redirect.mp4", "/get-only.mp4" })
+foreach (var path in new[] { "/file.mp4", "/stream.m3u8", "/stream.mpd", "/without-extension", "/binary-file", "/hls-no-extension", "/dash-no-extension", "/redirect.mp4", "/get-only.mp4" })
     AddAsync($"Direct media: {path}", async () =>
     {
         var result = await Resolve(path);
@@ -50,8 +55,8 @@ foreach (var path in new[] { "/file.mp4", "/stream.m3u8", "/stream.mpd", "/witho
 
 foreach (var (code, reason, count) in new[]
 {
-    (403, ResolveError.AccessDenied, 2), (404, ResolveError.Unsupported, 1),
-    (429, ResolveError.RateLimited, 2), (500, ResolveError.Network, 2), (502, ResolveError.Network, 2)
+    (403, ResolveError.AccessDenied, 2), (404, ResolveError.HttpNotFound, 1),
+    (500, ResolveError.HttpServer, 3), (502, ResolveError.HttpServer, 3)
 })
     AddAsync($"HTTP {code}, bounded handling", async () =>
     {
@@ -59,6 +64,99 @@ foreach (var (code, reason, count) in new[]
         await ExpectReason(reason, () => Resolve(path));
         Check(fixture.Requests[path] == count, $"Expected {count} requests.");
     });
+
+AddAsync("Interim and final HTTP headers retain all prefetched media bytes", async () =>
+{
+    using var client = guarded.CreateHttpClient();
+    using var result = await client.GetAsync(fixture.BaseUrl + "/early.mp4");
+    Check(result.IsSuccessStatusCode && await result.Content.ReadAsStringAsync() == "MP4",
+        "Interim headers swallowed part of the application response.");
+});
+
+AddAsync("HTTP 429 without Retry-After makes at most two delayed retries", async () =>
+{
+    using var origin = new LocalFixture();
+    var watch = System.Diagnostics.Stopwatch.StartNew();
+    await ExpectReason(ResolveError.RateLimited, () => resolver.ResolveAsync(origin.BaseUrl + "/status-429.mp4",
+        VideoQuality.Auto, options, guarded, default));
+    Check(origin.Requests["/status-429.mp4"] == 3 && watch.Elapsed >= TimeSpan.FromSeconds(4),
+        "Expected a bounded, increasing retry delay.");
+});
+
+AddAsync("HTTP 429 origin cooldown suppresses range seeks, other paths and repeated resolves", async () =>
+{
+    using var origin = new LocalFixture();
+    var url = origin.BaseUrl + "/limited.mp4?token=private";
+    using var localProxy = new GuardedMediaProxy(policy);
+    try { await resolver.ResolveAsync(url, VideoQuality.Auto, options, localProxy, default); }
+    catch (ResolveException error) when (error.Reason == ResolveError.RateLimited)
+    {
+        Check(GuardedMediaProxy.RetryTime(error) > DateTimeOffset.UtcNow.AddSeconds(55) &&
+            !error.Message.Contains("private") && error.Message.Contains("429"), "Retry deadline or privacy lost.");
+    }
+    Check(localProxy.LastRetryAt > DateTimeOffset.UtcNow.AddSeconds(55), "Playback did not receive cooldown.");
+    using var otherSession = new GuardedMediaProxy(policy);
+    using var client = otherSession.CreateHttpClient();
+    using var seek = new HttpRequestMessage(HttpMethod.Get, origin.BaseUrl + "/segment.mp4");
+    seek.Headers.Range = new(12000, 14000);
+    using var response = await client.SendAsync(seek);
+    Check((int)response.StatusCode == 429 && response.Headers.RetryAfter?.Delta > TimeSpan.FromSeconds(55),
+        "Proxy forwarded an unbuffered seek or lost Retry-After.");
+    await ExpectReason(ResolveError.RateLimited, () => resolver.ResolveAsync(url, VideoQuality.Auto, options, otherSession, default));
+    Check(origin.Requests.Values.Sum() == 1 && otherSession.GetRetryAt(fixture.BaseUrl) == null,
+        "A seek reached the limited origin or poisoned an independent origin.");
+});
+
+AddAsync("Unattributed native HTTPS 429 blocks only playback's own proxy", async () =>
+{
+    using var origin = new LocalFixture();
+    using var affected = new GuardedMediaProxy(policy);
+    using var independent = new GuardedMediaProxy(policy);
+    var until = affected.NoteNativeRateLimit();
+    Check(affected.LastRetryAt == until && affected.NoteNativeRateLimit() == until, "Duplicate notices extended the wait.");
+    using var held = affected.CreateHttpClient();
+    using var rejected = await held.GetAsync(origin.BaseUrl + "/file.mp4");
+    Check((int)rejected.StatusCode == 429 && origin.Requests.IsEmpty, "Unattributed 429 did not gate new requests.");
+    using var free = independent.CreateHttpClient();
+    using var allowed = await free.GetAsync(origin.BaseUrl + "/file.mp4");
+    Check(allowed.IsSuccessStatusCode && origin.Requests.Values.Sum() == 1 &&
+        independent.GetRetryAt(origin.BaseUrl) == null, "Unknown native origin poisoned independent playback.");
+});
+
+Add("Retry-After HTTP date is retained and cannot be shortened", () =>
+{
+    var limits = new OriginRateLimits();
+    var uri = new Uri("https://media.example/video");
+    var date = DateTimeOffset.FromUnixTimeSeconds(DateTimeOffset.UtcNow.ToUnixTimeSeconds() + 120);
+    Check(limits.Record(uri, date.ToString("R"), TimeSpan.FromSeconds(1)) == date &&
+        limits.Record(uri, "2", TimeSpan.FromSeconds(1)) == date, "Server deadline changed.");
+    Check(limits.Record(uri, "99999999999999999999999999", TimeSpan.Zero) == DateTimeOffset.MaxValue,
+        "Long but valid Retry-After must not fall back to an immediate retry.");
+});
+
+AddAsync("HTML5 frame, first video variants, entity decoding and captions work without yt-dlp", async () =>
+{
+    var simple = new UniversalLinkResolver(policy, executableLookup: (_, _) => null);
+    var result = await simple.ResolveAsync(fixture.BaseUrl + "/html-outer", VideoQuality.Auto, options, guarded, default);
+    Check(result.Source.EndsWith("/html-outer") && result.Candidates.Count == 2, "Candidate list or page identity lost.");
+    Check(result.Candidates[0].Video == fixture.BaseUrl + "/clips/video.webm?a=1&b=2" &&
+        result.Candidates[1].Video.EndsWith("/clips/alternative.mp4") &&
+        result.Candidates[0].Subtitles?.Single() is { Language: "en" } track && track.Url.EndsWith("/clips/en.vtt"),
+        "Incorrect relative sources/subtitles or executed inert markup.");
+    var limited = await simple.ResolveAsync(fixture.BaseUrl + "/html-inner", VideoQuality.P1080, options, guarded, default);
+    Check(limited.Candidates[0].Height == 1080 && limited.Candidates[0].Video.EndsWith("/clips/alternative.mp4"),
+        "Declared HTML variant heights ignored the explicit source-quality cap.");
+});
+
+AddAsync("HTML5 frame depth is bounded and private media destinations are refused", async () =>
+{
+    var simple = new UniversalLinkResolver(policy, executableLookup: (_, _) => null);
+    await ExpectReason(ResolveError.MissingDependency, () => simple.ResolveAsync(fixture.BaseUrl + "/html-loop",
+        VideoQuality.Auto, options, guarded, default));
+    Check(fixture.Requests["/html-loop"] <= 3, "Recursive HTML traversal.");
+    await ExpectReason(ResolveError.UnsafeAddress, () => simple.ResolveAsync(fixture.BaseUrl + "/html-private",
+        VideoQuality.Auto, options, guarded, default));
+});
 
 AddAsync("Missing extractor reports a dependency error for a page", async () =>
 {
@@ -98,8 +196,8 @@ AddAsync("Manual and system HTTP proxies use the checked destination", async () 
 AddAsync("Connection reset gets a bounded retry", async () =>
 {
     const string path = "/reset.mp4";
-    await ExpectReason(ResolveError.Network, () => Resolve(path));
-    Check(fixture.Requests[path] == 2, $"Expected two connections, got {fixture.Requests[path]}.");
+    await ExpectReason(ResolveError.ServerUnreachable, () => Resolve(path));
+    Check(fixture.Requests[path] == 3, $"Expected three bounded requests, got {fixture.Requests[path]}.");
 });
 AddAsync("Cancellation stops network analysis", async () =>
 {
@@ -204,6 +302,22 @@ Add("Maximum native 4K beats compatible lower formats with separate audio", () =
     Check(result.Candidates[1].Video == first.Video && result.Candidates[1].Audio != first.Audio,
         "The preferred video lacks a fallback audio format.");
 });
+Add("Auto preserves declared HDR at equal source resolution before bitrate and FPS", () =>
+{
+    using var meta = JsonDocument.Parse("""
+    {"formats":[
+      {"url":"https://media.example/hdr.mp4","dynamic_range":"HDR10","height":2160,"width":3840,"vcodec":"hevc","acodec":"aac","fps":24,"tbr":8000},
+      {"url":"https://media.example/sdr.mp4","dynamic_range":"SDR","height":2160,"width":3840,"vcodec":"avc1","acodec":"aac","fps":60,"tbr":18000},
+      {"url":"https://media.example/protected.mp4","dynamic_range":"HDR10+","has_drm":true,"height":4320,"vcodec":"hevc","acodec":"aac"},
+      {"url":"https://media.example/lower.mp4","dynamic_range":"HDR10+","height":1080,"vcodec":"hevc","acodec":"aac","fps":120,"tbr":24000}
+    ]}
+    """);
+    var auto = MediaFormats.Select("https://media.example/page", meta.RootElement, VideoQuality.Auto);
+    Check(auto.Candidates[0].Video.EndsWith("/hdr.mp4") && auto.Candidates.All(item => !item.Video.EndsWith("/protected.mp4")),
+        "Auto discarded native HDR or selected protected media.");
+    var manual = MediaFormats.Select("https://media.example/page", meta.RootElement, VideoQuality.P2160);
+    Check(manual.Candidates[0].Video.EndsWith("/sdr.mp4"), "Manual source-quality ranking regressed.");
+});
 Add("Explicit quality prefers a compatible format at or below the limit", () =>
 {
     Check(Select(VideoQuality.P1080).Candidates[0].Height == 1080, "1080p limit ignored.");
@@ -235,8 +349,10 @@ Add("Extractor diagnostic strips paths, URLs and secrets", () =>
     var error = UniversalLinkResolver.ExtractorError($"ERROR: HTTP Error 403: Forbidden: {secret}");
     Check(error.Reason == ResolveError.AccessDenied && !error.ToString().Contains("password") &&
           !error.ToString().Contains("token") && !error.ToString().Contains("example.test"), "Raw extractor error leaked.");
+    Check(UniversalLinkResolver.ExtractorError("CAPTCHA challenge").Reason == ResolveError.AccessDenied,
+        "A challenge must not enter a fallback resolver.");
     Check(UniversalLinkResolver.ExtractorError("Requested format is not available").Reason == ResolveError.NoFormats, "Unavailable format classification.");
-    Check(UniversalLinkResolver.ExtractorError("Remote end closed connection").Reason == ResolveError.Network, "Interrupted connection classification.");
+    Check(UniversalLinkResolver.ExtractorError("Remote end closed connection").Reason == ResolveError.ServerUnreachable, "Interrupted connection classification.");
 });
 Add("Update checksum parser accepts only a single official asset hash", () =>
 {
@@ -247,6 +363,7 @@ Add("Update checksum parser accepts only a single official asset hash", () =>
 });
 
 tests.AddRange(PlaylistChecks.Tests());
+tests.AddRange(TransportChecks.Tests());
 var failures = 0;
 foreach (var test in tests)
 {
@@ -388,7 +505,9 @@ sealed class LocalFixture : IDisposable
                     "/stream.mpd" => "application/dash+xml",
                     "/without-extension" => "video/webm",
                     "/binary-file" => "application/octet-stream",
-                    "/video-page" => "text/html",
+                    "/hls-no-extension" => "text/plain",
+                    "/dash-no-extension" => "application/xml",
+                    "/video-page" or "/html-outer" or "/html-inner" or "/html-loop" or "/html-private" => "text/html",
                     _ => "video/mp4"
                 };
                 if (path == "/redirect.mp4")
@@ -405,8 +524,34 @@ sealed class LocalFixture : IDisposable
                     code = 405;
                 if (path.StartsWith("/status-", StringComparison.Ordinal))
                     code = int.Parse(path[8..^4]);
-                var body = path == "/binary-file" ? "1234ftypisom" : "MP4";
+                if (path == "/restart.mp4" && Requests[path] <= 4)
+                    code = 503;
+                if (path.StartsWith("/limited.mp4", StringComparison.Ordinal) || path == "/maintenance.mp4")
+                {
+                    code = path == "/maintenance.mp4" ? 503 : 429;
+                    headers = "Retry-After: 60\r\n";
+                }
+                var body = path switch
+                {
+                    "/binary-file" => "1234ftypisom",
+                    "/hls-no-extension" => "  #EXTM3U\n#EXT-X-VERSION:3",
+                    "/dash-no-extension" => "<?xml version=\"1.0\"?><MPD/>",
+                    "/html-outer" => """<iframe src="/html-inner" allowfullscreen></iframe>""",
+                    "/html-loop" => """<iframe src="/html-loop"></iframe>""",
+                    "/html-private" => """<video src="http://127.0.0.2/private.mp4"></video>""",
+                    "/html-inner" => """
+                        <!doctype html><base href="/clips/"><script>let s="<video src='bad.mp4'>";</script>
+                        <!-- <video src="comment.mp4"/> --><div title="<video src='attr.mp4'>">Fixture</div>
+                        <video poster="not-a-video.png"><source src="audio.opus" type="audio/opus">
+                        <source src="video.webm?a=1&amp;b=2" width="3840" height="1600">
+                        <source src="alternative.mp4" data-res="1080p"><track kind="captions" srclang="en" src="en.vtt"></video>
+                        <video src="unrelated.mp4"></video>
+                        """,
+                    _ => "MP4"
+                };
                 var wire = $"HTTP/1.1 {code} Fixture\r\n{headers}Content-Type: {media}\r\nContent-Length: {body.Length}\r\nConnection: close\r\n\r\n";
+                if (path.StartsWith("/limited.mp4", StringComparison.Ordinal) || path == "/early.mp4")
+                    wire = "HTTP/1.1 103 Early Hints\r\nLink: </example>\r\n\r\n" + wire;
                 await stream.WriteAsync(Encoding.ASCII.GetBytes(wire + (parts[0] == "HEAD" ? "" : body)), ct);
             }
             catch (IOException) { }

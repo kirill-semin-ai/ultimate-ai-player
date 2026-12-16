@@ -1,7 +1,8 @@
 #requires -Version 7.4
 [CmdletBinding()]
 param(
-    [Parameter(Mandatory)][string]$Archive,
+    [Parameter(Mandatory)][string]$Installer,
+    [Parameter(Mandatory)][string]$UpdateArchive,
     [Parameter(Mandatory)][string]$Evidence
 )
 $ErrorActionPreference = 'Stop'
@@ -18,8 +19,13 @@ try {
     $build = Join-Path $work 'driver'
     dotnet build (Join-Path $PSScriptRoot 'SetupAcceptance/SetupAcceptance.csproj') -c Release -o $build
     if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-    $copy = Join-Path $work 'setup.zip'
-    Copy-Item -LiteralPath $Archive -Destination $copy
+    $installer = (Resolve-Path -LiteralPath $Installer).Path
+    $updateArchive = (Resolve-Path -LiteralPath $UpdateArchive).Path
+    $copy = Join-Path $work ([IO.Path]::GetFileName($installer))
+    $tampered = Join-Path $work 'setup-damaged.exe'
+    Copy-Item -LiteralPath $installer -Destination $copy
+    python (Join-Path $PSScriptRoot 'setup_payload.py') $installer $updateArchive $tampered
+    if ($LASTEXITCODE -ne 0) { throw 'Could not prepare a corrupt copy of the embedded payload.' }
     $result = Join-Path $work 'evidence'
     $stdout = Join-Path $work 'stdout.txt'
     $stderr = Join-Path $work 'stderr.txt'
@@ -37,7 +43,7 @@ try {
         TMP = (Join-Path $localData 'Temp')
     }
     $process = Start-Process -FilePath (Join-Path $build 'SetupAcceptance.exe') -Credential ([pscredential]::new($identity, $password)) `
-        -LoadUserProfile -Environment $environment -WorkingDirectory $work -ArgumentList ('"{0}" "{1}"' -f $copy, $result) `
+        -LoadUserProfile -Environment $environment -WorkingDirectory $work -ArgumentList ('"{0}" "{1}" "{2}"' -f $copy, $tampered, $result) `
         -RedirectStandardOutput $stdout -RedirectStandardError $stderr -PassThru
     if (!$process.WaitForExit(720000)) {
         $process.Kill($true)

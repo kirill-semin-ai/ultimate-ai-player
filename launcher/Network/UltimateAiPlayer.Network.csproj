@@ -3,10 +3,11 @@
     <TargetFramework>net10.0</TargetFramework>
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
-    <Version>0.4.0</Version>
+    <Version>0.4.1</Version>
   </PropertyGroup>
   <ItemGroup>
     <EmbeddedResource Include="../../models/catalog.json" LogicalName="ApprovedModels.json" />
+    <ProjectReference Include="../Maintenance/UltimateAiPlayer.Maintenance.csproj" />
     <ProjectReference Include="../Core/UltimateAiPlayer.Core.csproj" />
     <InternalsVisibleTo Include="UltimateAiPlayer.Network.Tests" />
     <InternalsVisibleTo Include="UltimateAiPlayer.Playback.Tests" />

@@ -4,7 +4,7 @@ param(
     [string]$OutputDir = (Join-Path $PSScriptRoot 'launcher/artifacts'),
     [string]$DotnetPath = 'dotnet',
     [ValidatePattern('^(?:0|[1-9][0-9]{0,3})\.(?:0|[1-9][0-9]{0,3})\.(?:0|[1-9][0-9]{0,3})(?:-test\.[1-9][0-9]{0,5})?$')]
-    [string]$Version = '0.4.0',
+    [string]$Version = '0.4.1',
     [string]$ReleasePublicKey = $env:UAI_RELEASE_PUBLIC_KEY
 )
 $ErrorActionPreference = 'Stop'
@@ -60,7 +60,8 @@ try {
     Copy-Item -LiteralPath (Join-Path $worker 'UltimateAIPlayer.Updater.exe') -Destination $app
     foreach ($file in @('Install-Launcher.ps1','Rollback-Launcher.ps1','LICENSE','README.md','CHANGELOG.md',
             'COMPATIBILITY.md','REPORT.md','REVIEW.md','PROGRESS.md','SOURCES.md','README.en.md',
-            'THIRD_PARTY_NOTICES.md','SECURITY.md','PUBLIC_RELEASE_AUDIT.md','RELEASE_NOTES.md')) {
+            'THIRD_PARTY_NOTICES.md','SECURITY.md','PUBLIC_RELEASE_AUDIT.md','RELEASE_NOTES.md',
+            'INSTALL.txt','УСТАНОВКА.txt')) {
         Copy-Item -LiteralPath (Join-Path $PSScriptRoot $file) -Destination $package
     }
     $references = Join-Path $package 'docs'

@@ -10,7 +10,7 @@ public sealed class UniversalLinkResolver
     private static readonly string[] PageDomains =
         ["youtube.com", "youtu.be", "youtube-nocookie.com", "vk.com", "vkvideo.ru", "rutube.ru", "vimeo.com"];
     private static readonly string[] VideoExtensions =
-        [".mp4", ".m4v", ".mkv", ".webm", ".mov", ".avi", ".mpeg", ".mpg", ".ts", ".wmv", ".ogv", ".flv"];
+        [".mp4", ".m4v", ".mkv", ".webm", ".mov", ".avi", ".mpeg", ".mpg", ".ts", ".wmv", ".ogv", ".flv", ".m2ts", ".mts", ".m2v", ".3gp", ".3g2", ".vob"];
     private static readonly string[] ManifestExtensions = [".m3u8", ".mpd"];
     private static readonly IReadOnlyDictionary<string, string> NoHeaders = new Dictionary<string, string>();
     private readonly NetworkAddressPolicy addressPolicy;
@@ -31,13 +31,18 @@ public sealed class UniversalLinkResolver
     {
         if (TryLocal(source, out var local))
             return local;
-        using var proxy = GuardedMediaProxy.Start(options.Proxy);
+        using var proxy = new GuardedMediaProxy(addressPolicy, options.Proxy, useSystemProxy: true);
         return await ResolveAsync(source, quality, options, proxy, cancellationToken);
     }
 
-    public async Task<ResolvedMedia> ResolveAsync(string source, VideoQuality quality, ResolverOptions options,
+    public Task<ResolvedMedia> ResolveAsync(string source, VideoQuality quality, ResolverOptions options,
+        GuardedMediaProxy proxy, CancellationToken cancellationToken) =>
+        new RecoveryEngine(renewConnection: proxy.RefreshConnections).ExecuteAsync(token => ResolveOnceAsync(source, quality, options, proxy, token), cancellationToken);
+
+    public async Task<ResolvedMedia> ResolveOnceAsync(string source, VideoQuality quality, ResolverOptions options,
         GuardedMediaProxy proxy, CancellationToken cancellationToken)
     {
+        proxy.BeginNetworkAttempt();
         cancellationToken.ThrowIfCancellationRequested();
         if (TryLocal(source, out var local))
             return local;
@@ -48,30 +53,62 @@ public sealed class UniversalLinkResolver
         var ct = timeout.Token;
         try
         {
-            await addressPolicy.GetPublicAddressesAsync(uri, ct);
+            if (proxy.GetPendingFailure(uri.AbsoluteUri) is { } held) throw held;
+            await proxy.CheckAddressAsync(uri, ct);
             if (!PageDomains.Any(domain => AtDomain(uri.IdnHost, domain)))
             {
-                var direct = await RetryAsync(token => ProbeDirectAsync(uri, proxy, token), ct);
+                var direct = await ProbeDirectAsync(uri, proxy, ct);
                 if (direct is not null)
                     return direct;
             }
 
             var executable = findExecutable("yt-dlp", options.PlayerRoot);
+            ResolveException fallbackReason;
             if (executable is null)
-                throw new ResolveException(ResolveError.MissingDependency,
-                    "Для страниц сайтов нужен yt-dlp. Установите или обновите его в разделе диагностики.");
-
-            var args = ExtractorArguments(options.PlayerRoot, proxy.ProxyUrl);
-
-            try
             {
-                return await RetryAsync(token => ExtractAsync(executable, args, uri, quality, proxy, token), ct);
+                fallbackReason = new ResolveException(ResolveError.MissingDependency,
+                    "На странице нет открытого HTML5-видео. Для других плееров проверьте yt-dlp в разделе диагностики.");
             }
-            catch (ResolveException ex) when (ex.Reason == ResolveError.Unsupported && !WasGeneric(ex))
+            else
             {
-                args.Add("--force-generic-extractor");
-                return await ExtractAsync(executable, args, uri, quality, proxy, ct);
+                var args = ExtractorArguments(options.PlayerRoot, proxy.ProxyUrl);
+                try
+                {
+                    try
+                    {
+                        return await ExtractAsync(executable, args, uri, quality, proxy, ct);
+                    }
+                    catch (ResolveException ex) when (ex.Reason == ResolveError.Unsupported && !WasGeneric(ex))
+                    {
+                        args.Add("--force-generic-extractor");
+                        return await ExtractAsync(executable, args, uri, quality, proxy, ct);
+                    }
+                }
+                catch (ResolveException ex) when (ex.Reason is ResolveError.Unsupported or ResolveError.NoFormats)
+                {
+                    fallbackReason = ex;
+                }
             }
+
+            var html = await HtmlVideoPage.FindAsync(uri, quality, proxy, ct);
+            if (html is not null)
+                return html;
+            if (fallbackReason.Reason != ResolveError.Unsupported)
+                throw fallbackReason;
+            throw new ResolveException(ResolveError.Unsupported,
+                "Поток не найден в метаданных сайта и открытой HTML5-разметке. Если видео уже играет в браузере, выберите его в расширении. Плееры с DRM или обязательным входом не поддерживаются.");
+        }
+        catch (HttpRequestException ex)
+        {
+            throw NetworkFault.Http(ex);
+        }
+        catch (IOException)
+        {
+            throw NetworkFault.Error(proxy.NetworkChangedSinceAttempt ? ResolveError.NetworkChanged : ResolveError.ServerUnreachable);
+        }
+        catch (Exception ex) when (ex is InvalidOperationException or FormatException)
+        {
+            throw NetworkFault.Error(ResolveError.ApplicationFault);
         }
         catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
         {
@@ -151,46 +188,32 @@ public sealed class UniversalLinkResolver
         return true;
     }
 
-    private static async Task<T> RetryAsync<T>(Func<CancellationToken, Task<T>> operation, CancellationToken ct)
+    internal static ResolveException ResponseError(Uri target, HttpResponseMessage response, GuardedMediaProxy proxy)
     {
-        try { return await operation(ct); }
-        catch (ResolveException ex) when (ex.Reason is ResolveError.Network or ResolveError.RateLimited or ResolveError.Timeout)
-        {
-            await Task.Delay(ex.Reason == ResolveError.RateLimited ? TimeSpan.FromSeconds(2) : TimeSpan.FromMilliseconds(350), ct);
-            return await operation(ct);
-        }
+        var retry = response.Headers.TryGetValues("Retry-After", out var values) ? values.FirstOrDefault() : null;
+        return proxy.ResponseError(target, response.StatusCode, retry);
     }
 
     private async Task<ResolvedMedia?> ProbeDirectAsync(Uri source, GuardedMediaProxy proxy, CancellationToken ct)
     {
         var expectMedia = IsMediaExtension(source);
-        using var client = proxy.CreateHttpClient();
+        using var client = proxy.CreateResolverHttpClient();
         var current = source;
         var method = HttpMethod.Head;
         for (var redirects = 0; redirects <= 5; redirects++)
         {
-            await addressPolicy.GetPublicAddressesAsync(current, ct);
+            if (proxy.GetPendingFailure(current.AbsoluteUri) is { } held) throw held;
+            await proxy.CheckAddressAsync(current, ct);
             using var request = new HttpRequestMessage(method, current);
             if (method == HttpMethod.Get)
                 request.Headers.Range = new System.Net.Http.Headers.RangeHeaderValue(0, 4095);
-            HttpResponseMessage response;
-            try
-            {
-                response = await client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, ct);
-            }
-            catch (HttpRequestException)
-            {
-                if (!expectMedia)
-                    return null;
-                throw new ResolveException(ResolveError.Network, "Не удалось подключиться к видеопотоку.");
-            }
-
+            var response = await client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, ct);
             using (response)
             {
                 if ((int)response.StatusCode is 301 or 302 or 303 or 307 or 308 && response.Headers.Location is { } location)
                 {
                     if (redirects == 5)
-                        throw new ResolveException(ResolveError.Network, "Слишком много перенаправлений видеоссылки.");
+                        throw new ResolveException(ResolveError.Unsupported, "Слишком много перенаправлений видеоссылки.");
                     current = NetworkAddressPolicy.Parse(new Uri(current, location).AbsoluteUri);
                     expectMedia |= IsMediaExtension(current);
                     continue;
@@ -206,14 +229,18 @@ public sealed class UniversalLinkResolver
 
                 if (!response.IsSuccessStatusCode)
                 {
-                    var reason = HttpError(response.StatusCode);
-                    if (!expectMedia && reason.Reason is ResolveError.AccessDenied or ResolveError.Unsupported)
-                        return null;
+                    var reason = ResponseError(current, response, proxy);
+                    if (method == HttpMethod.Head && !expectMedia && response.StatusCode == HttpStatusCode.Forbidden)
+                    {
+                        method = HttpMethod.Get;
+                        redirects--;
+                        continue;
+                    }
                     throw reason;
                 }
 
                 var mediaType = response.Content.Headers.ContentType?.MediaType?.ToLowerInvariant();
-                if (!expectMedia && mediaType is null or "application/octet-stream")
+                if (!expectMedia && mediaType is null or "application/octet-stream" or "text/plain" or "text/xml" or "application/xml")
                 {
                     if (method == HttpMethod.Head)
                     {
@@ -232,7 +259,7 @@ public sealed class UniversalLinkResolver
                     [new MediaCandidate(current.AbsoluteUri, null, null, null, null, NoHeaders, MediaFormats.Expiry(current.AbsoluteUri))], false);
             }
         }
-        throw new ResolveException(ResolveError.Network, "Слишком много перенаправлений видеоссылки.");
+        throw new ResolveException(ResolveError.Unsupported, "Слишком много перенаправлений видеоссылки.");
     }
 
     private static async Task<bool> HasMediaSignatureAsync(HttpResponseMessage response, CancellationToken ct)
@@ -241,13 +268,17 @@ public sealed class UniversalLinkResolver
         var buffer = new byte[512];
         int length;
         try { length = await body.ReadAtLeastAsync(buffer, buffer.Length, false, ct); }
-        catch (IOException) { throw new ResolveException(ResolveError.Network, "Видеосервер прервал передачу."); }
+        catch (IOException) { throw NetworkFault.Error(ResolveError.ServerUnreachable); }
         var bytes = buffer.AsSpan(0, length);
-        return bytes.StartsWith("#EXTM3U"u8) ||
+        var text = bytes.StartsWith(new byte[] { 0xef, 0xbb, 0xbf }) ? bytes[3..] : bytes;
+        while (!text.IsEmpty && text[0] is 9 or 10 or 13 or 32)
+            text = text[1..];
+        return text.StartsWith("#EXTM3U"u8) || bytes.StartsWith("OggS"u8) || bytes.StartsWith("FLV"u8) ||
+               (bytes.Length >= 12 && bytes.StartsWith("RIFF"u8) && bytes.Slice(8, 4).SequenceEqual("AVI "u8)) ||
                bytes.StartsWith(new byte[] { 0x1a, 0x45, 0xdf, 0xa3 }) ||
                (bytes.Length >= 8 && bytes.Slice(4, 4).SequenceEqual("ftyp"u8)) ||
-               (bytes.StartsWith("<?xml"u8) && bytes.IndexOf("<MPD"u8) >= 0) ||
-               bytes.StartsWith("<MPD"u8);
+               (text.StartsWith("<?xml"u8) && text.IndexOf("<MPD"u8) >= 0) ||
+               text.StartsWith("<MPD"u8);
     }
 
     internal static bool IsMediaExtension(Uri uri) =>
@@ -258,13 +289,13 @@ public sealed class UniversalLinkResolver
         contentType?.StartsWith("video/", StringComparison.OrdinalIgnoreCase) == true ||
         contentType is "application/vnd.apple.mpegurl" or "application/x-mpegurl" or "application/dash+xml" or "audio/mpegurl" or "audio/x-mpegurl";
 
-    private static ResolveException HttpError(HttpStatusCode code) => (int)code switch
+    public static ResolveException HttpError(HttpStatusCode code) => (int)code switch
     {
         401 or 403 or 451 => new(ResolveError.AccessDenied, $"Сайт отказал в доступе (HTTP {(int)code})."),
-        404 or 410 => new(ResolveError.Unsupported, $"Видео недоступно (HTTP {(int)code})."),
+        404 or 410 => new(ResolveError.HttpNotFound, $"Видео недоступно (HTTP {(int)code})."),
         408 or 504 => new(ResolveError.Timeout, $"Время ожидания сервера истекло (HTTP {(int)code})."),
         429 => new(ResolveError.RateLimited, "Сайт временно ограничил число запросов (HTTP 429)."),
-        >= 500 => new(ResolveError.Network, $"Видеосервер временно недоступен (HTTP {(int)code})."),
+        >= 500 => new(ResolveError.HttpServer, $"Видеосервер временно недоступен (HTTP {(int)code})."),
         _ => new(ResolveError.Unsupported, $"Сервер не предоставил видеопоток (HTTP {(int)code}).")
     };
 
@@ -274,7 +305,15 @@ public sealed class UniversalLinkResolver
         var response = await SafeProcess.RunAsync(executable, [.. args, "--", source.AbsoluteUri],
             proxy.ProxyUrl, 24 * 1024 * 1024, ct);
         if (response.Code != 0)
-            throw ExtractorError(response.StandardError);
+        {
+            var error = ExtractorError(response.StandardError);
+            if (error.Reason is ResolveError.Network or ResolveError.HttpServer or ResolveError.ServerUnreachable &&
+                proxy.LastNetworkFailure is { } failure)
+                throw failure;
+            if (error.Reason == ResolveError.RateLimited)
+                throw GuardedMediaProxy.RateLimitError(proxy.LastRetryAt ?? proxy.NoteNativeRateLimit());
+            throw error;
+        }
         try
         {
             using var metadata = JsonDocument.Parse(response.StandardOutput, new JsonDocumentOptions { MaxDepth = 64 });
@@ -297,16 +336,19 @@ public sealed class UniversalLinkResolver
         var httpCode = Regex.Match(error, @"(?:http(?: error| status(?: code)?)?[: ]+)([45][0-9]{2})\b");
         if (httpCode.Success && int.TryParse(httpCode.Groups[1].Value, out var code))
             return HttpError((HttpStatusCode)code);
-        if (error.Contains("drm") || error.Contains("sign in") || error.Contains("login") ||
+        if (error.Contains("drm") || error.Contains("sign in") || error.Contains("sign-in") || error.Contains("login") ||
+            error.Contains("captcha") || error.Contains("confirm you") && error.Contains("bot") || error.Contains("paywall") ||
             error.Contains("private video") || error.Contains("not available in your country") || error.Contains("members-only"))
             return new ResolveException(ResolveError.AccessDenied, "Видео требует входа, подписки или ограничено сайтом.");
         if (error.Contains("timed out") || error.Contains("timeout"))
             return new ResolveException(ResolveError.Timeout, "Истекло время ожидания данных источника.");
         if (error.Contains("ejs") || error.Contains("javascript runtime") || error.Contains("signature solving"))
             return new ResolveException(ResolveError.MissingDependency, "Для источника требуется совместимый Deno или Node.js и актуальный yt-dlp с EJS.");
-        if (error.Contains("network") || error.Contains("connection") || error.Contains("remote end closed") ||
-            error.Contains("name resolution") || error.Contains("certificate"))
-            return new ResolveException(ResolveError.Network, "Во время анализа произошла сетевая ошибка.");
+        if (error.Contains("certificate") || error.Contains("tls handshake") || error.Contains("sslerror"))
+            return NetworkFault.Error(ResolveError.Tls);
+        if (error.Contains("name resolution")) return NetworkFault.Error(ResolveError.DnsTemporary);
+        if (error.Contains("network") || error.Contains("connection") || error.Contains("remote end closed"))
+            return NetworkFault.Error(ResolveError.ServerUnreachable);
         if (error.Contains("requested format") || error.Contains("no video formats"))
             return new ResolveException(ResolveError.NoFormats, "Источник не предоставил подходящий формат.");
         var unsupported = new ResolveException(ResolveError.Unsupported, "Не удалось найти открытый видеопоток на этой странице.");

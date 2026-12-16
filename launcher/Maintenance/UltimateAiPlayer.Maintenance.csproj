@@ -1,0 +1,15 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <Version>0.4.1</Version>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../Core/UltimateAiPlayer.Core.csproj" />
+    <Compile Include="../Setup/Downloads.cs;../Setup/SetupCatalog.cs;../Setup/SetupFiles.cs" />
+    <EmbeddedResource Include="ComponentFiles.tsv" LogicalName="ComponentFiles.tsv" />
+    <InternalsVisibleTo Include="UltimateAiPlayer.Network.Tests" />
+    <InternalsVisibleTo Include="UltimateAIPlayer.Setup" />
+  </ItemGroup>
+</Project>

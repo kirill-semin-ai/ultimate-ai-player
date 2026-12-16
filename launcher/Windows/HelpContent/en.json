@@ -1,0 +1,240 @@
+{
+  "title": "Help",
+  "languageLabel": "Help language",
+  "detailsLabel": "Technical details",
+  "welcome": {
+    "title": "Welcome to Ultimate AI Player",
+    "description": "Watch local videos and open supported links. Start with a video you know.",
+    "steps": [
+      "On Home (Главная), choose a file or paste a link, then select Watch (Смотреть).",
+      "Choose Automatic for suitable SDR movies, Anime AI for your configured anime profile, or Original for playback without AI.",
+      "Help works offline. Use Diagnostics (Диагностика) to check components."
+    ],
+    "start": "Start watching",
+    "openHelp": "Open Help",
+    "skip": "Skip",
+    "reopen": "Show welcome"
+  },
+  "tooltips": {
+    "sourceQuality": "Preferred resolution for an online stream. Available options depend on the source.",
+    "viewingMode": "Choose automatic processing, a cinema or anime profile, or original playback.",
+    "automatic": "Uses CinemaBalanced for suitable SDR sources. Select Anime AI manually.",
+    "interpolation": "CinemaBalanced adds frames at 23.976–24 FPS. Other eligible sources retain their frame rate.",
+    "hdr": "The player keeps its original playback path for HDR and native 4K.",
+    "diagnostics": "Check components, the network and GPU. Repair managed files and restore available configuration backups here.",
+    "aiTarget": "Performance adaptive checks dropped frames and A/V sync during playback. Auto by monitor uses the display size. Maximum quality keeps the full processing chain."
+  },
+  "categories": [
+    {
+      "id": "quick-start",
+      "title": "Quick start",
+      "summary": "Start with a local file or a public video link.",
+      "sections": [
+        {
+          "title": "Open a video",
+          "paragraphs": [
+            "On Home (Главная), select Choose file (Выбрать файл) or drop a file in the playback area. For a link, use Paste (Вставить) or press Ctrl+V in the input box.",
+            "Choose a mode and select Watch (Смотреть). Automatic is a good starting point. Choose Original to inspect the source as it is or reduce processing load."
+          ],
+          "details": [
+            "Press F1 to open Help. Save the default mode and online quality in Settings (Настройки). If you enable the corresponding option, the app can remember a mode for individual sites."
+          ]
+        }
+      ]
+    },
+    {
+      "id": "viewing-modes",
+      "title": "Viewing modes",
+      "summary": "The mode controls image processing. Online stream quality is a separate choice.",
+      "sections": [
+        {
+          "title": "Automatic and Original",
+          "paragraphs": [
+            "Automatic (Автоматический) checks the decoded video and selects CinemaBalanced for suitable SDR. Other sources use original playback.",
+            "Original (Оригинал) plays the source without AI upscaling or frame interpolation. Use it for native 4K, HDR or lower processing load."
+          ],
+          "details": [
+            "Automatic does not classify video by genre. Choose Anime AI manually to use your configured anime profile.",
+            "Source protection applies in every mode. HDR, unknown color, rotation, dimensions of 3840 or more on either axis, or a shortest side of at least 1440 use original playback."
+          ]
+        },
+        {
+          "title": "Cinema AI and Anime AI",
+          "paragraphs": [
+            "Cinema AI (Кино AI) uses CinemaBalanced for suitable SDR movies when the models and Native CUDA are available. When those conditions are unmet, it uses original playback.",
+            "Anime AI (Аниме AI) uses the selected slot in the installed AnimeJaNai. The result and frame rate depend on that profile, the source and system performance. Original playback is used when the profile is unavailable."
+          ],
+          "details": [
+            "CinemaBalanced scales the picture 2× using LiveActionV1 SPAN and runs RIFE 4.26 Heavy after upscaling. It doubles frames at 23.976–24 FPS. Eligible 25 and 30 FPS SDR sources retain the input frame rate.",
+            "The approximate 35–36 FPS target for the existing anime profile applies to the corresponding configuration. Open Technical details during playback for the estimated filter output FPS."
+          ]
+        }
+      ]
+    },
+    {
+      "id": "ai-enhancement",
+      "title": "AI image enhancement",
+      "summary": "Upscaling increases resolution. Frame interpolation adds frames between the original ones.",
+      "sections": [
+        {
+          "title": "When processing helps",
+          "paragraphs": [
+            "Upscaling can make contours look less blurred. Interpolation can make motion appear smoother. Both steps need more GPU processing.",
+            "AI estimates missing pixels and motion. It can make mistakes in fine details, fast motion and cuts. Choose Original if you want the source texture and timing or see unwanted artifacts."
+          ],
+          "details": [
+            "Higher resolution, a longer model chain and a higher source frame rate can increase GPU load. Compare expected and actual values on Home. The expected values are projections.",
+            "CinemaBalanced applies the approved settings to eligible video in its own session. Choose Original to turn off AI processing. The launcher offers no separate interpolation-strength control."
+          ]
+        },
+        {
+          "title": "AI processing resolution",
+          "paragraphs": [
+            "On Home, choose an AI processing target for playback or the queue. To keep a default, open Settings (Настройки), choose the target there and save.",
+            "Maximum quality keeps the full CinemaBalanced chain. Auto by monitor, Full HD, QHD and 4K set a frame size limit and preserve the aspect ratio, including on ultrawide displays. Performance adaptive responds to sustained frame drops in Cinema playback. It can reduce the RIFE frame size or switch to Original and explains each change."
+          ],
+          "details": [
+            "Auto reads the current physical pixel mode of the display containing the mpv video window and follows it across monitors. Full processing is retained until Windows reports the display.",
+            "For 23.976–24 FPS cinema, SPAN scales 2× first. If the result exceeds the selected bounds, the experimental chain resizes it before RIFE 4.26 Heavy. Cadence stays at 2:1. Eligible 25/30 FPS cinema retains source cadence and full SPAN upscaling. Anime uses your installed slot.",
+            "Technical details on Home show source size and FPS, planned stage sizes, observed filter output and the visible video area in the window. mpv estimates filter FPS from frame timestamps. Enable Measure actual FPS (Измерять фактические FPS) before playback to see a two-second rolling rate of completed video output flips. The rate is unavailable while paused or when the output supplies no events. For a longer comparison, run the local Benchmark.ps1 comparison with -CompareCinemaQhd."
+          ]
+        }
+      ]
+    },
+    {
+      "id": "online",
+      "title": "Online viewing",
+      "summary": "The app opens available video through public HTTP and HTTPS links.",
+      "sections": [
+        {
+          "title": "Links and quality",
+          "paragraphs": [
+            "Paste a public video, HLS, DASH or page URL. If yt-dlp cannot find the stream, the player also checks static HTML5 video markup and a limited number of embedded players. Availability depends on the site.",
+            "Source video quality (Качество исходного видео) selects an online stream. Auto selects the best available compatible stream. 480p through 2160p request a preferred resolution. Local files retain their source resolution."
+          ],
+          "details": [
+            "YouTube playback can depend on current yt-dlp, a Deno or Node.js runtime, and the EJS component. Some streams deliver audio separately.",
+            "Login requirements, geographic restrictions, site changes and missing streams can block a link. DRM video is unsupported. When Open page (Открыть страницу) is available, use it to open the source in your browser.",
+            "The browser extension lets you select a public video in the active tab. For blob or MediaSource video, you can send the page itself. The player needs publicly accessible stream URLs.",
+            "HTTP 429 delays new requests. Seeking within buffered video may still work. Seeking beyond it needs another request. Short limits permit a bounded retry. For longer limits, wait until the time shown."
+          ]
+        },
+        {
+          "title": "Queue and episodes",
+          "paragraphs": [
+            "In Queue (Очередь), add a supported list URL, an individual link, or files. Select an episode to watch. Stream links are resolved when each episode begins.",
+            "If the site provides no episode list, add the videos yourself. Choose queue quality and mode on the same tab."
+          ],
+          "details": [
+            "Auto advance (Автопереход) starts the next episode after natural playback completion. Skip watched (Пропускать просмотренные) skips completed entries when moving forward."
+          ]
+        }
+      ]
+    },
+    {
+      "id": "controls",
+      "title": "Playback controls",
+      "summary": "Shortcuts work while the video window is active.",
+      "sections": [
+        {
+          "title": "Shortcuts in the video window",
+          "paragraphs": [
+            "Space pauses or resumes. F toggles full screen. Left and Right seek by five seconds. Up and Down change volume. Esc exits playback."
+          ],
+          "details": [
+            "In the launcher window, Esc cancels the current analysis or playback. Seeking in live video depends on the source."
+          ]
+        },
+        {
+          "title": "Tracks and resuming",
+          "paragraphs": [
+            "During playback, use the audio (Озвучка) and subtitle (Субтитры) controls on Home when tracks are available. Settings lets you save preferred languages and whether subtitles are shown.",
+            "Continue watching (Продолжить просмотр) offers a recent unfinished video. In History (История), you can resume, restart or remove an entry. Turn history recording on or off from Settings."
+          ],
+          "details": [
+            "Preferred languages apply when matching tracks exist. Resuming may be unavailable for live streams or links that depend on temporary access parameters.",
+            "You can reorder the queue, open the previous or next episode and resume unfinished items. Auto advance happens after natural playback completion."
+          ]
+        }
+      ]
+    },
+    {
+      "id": "hdr",
+      "title": "HDR and picture quality",
+      "summary": "HDR uses a wider brightness range and needs a suitable video and display.",
+      "sections": [
+        {
+          "title": "HDR, native 4K and upscaling",
+          "paragraphs": [
+            "For HDR and native 4K, the app keeps the original playback path. HDR output depends on the display, Windows settings and your mpv configuration.",
+            "Native 4K contains detail in the source frames. Upscaled video estimates extra detail from lower-resolution frames. To compare, play the same file using Original."
+          ],
+          "details": [
+            "HDR signals, rotated video and uncertain source properties bypass the cinema chain. Selecting 2160p requests an online source quality and does not enable HDR.",
+            "Home shows the expected and measured video dimensions and frame rate. Video FPS and the display refresh rate measure different things."
+          ]
+        }
+      ]
+    },
+    {
+      "id": "troubleshooting",
+      "title": "Troubleshooting",
+      "summary": "Try a local video in Original mode to test playback on its own.",
+      "sections": [
+        {
+          "title": "Video cannot open",
+          "paragraphs": [
+            "Check that the local file exists, or that the link is available through a public HTTP or HTTPS address. If Open page (Открыть страницу) is available, check the source page.",
+            "Select Diagnose and repair (Диагностика и восстановление) beside the error or on the Diagnostics tab. The app checks local configuration, components, connectivity and the GPU. If a web link is entered, it also checks that source. You can cancel the check."
+          ],
+          "details": [
+            "Check yt-dlp for website links. If YouTube fails, also check Deno or Node.js and EJS. If a download fails, check the connection and available disk space, then retry.",
+            "For a recurring error, copy the error details or save a local diagnostic report. The diagnostics tab also lets you update yt-dlp or restore its previous version.",
+            "For a temporary network failure, the player makes a limited number of attempts to reconnect and resume from the available position. For a missing component it makes one check of managed components and retries playback after a replacement.",
+            "If you selected AI models in the installer and video processing fails, the player checks the installed models and engine against their checksums and attempts to repair damaged files. For an older installation with a surviving model, select Diagnose and repair manually.",
+            "For an unknown address, check the link. A proxy error offers a shortcut to proxy settings. For an access restriction, open the original page. After correcting the cause you can retry playback. Diagnostic reports are saved locally when you choose to export them."
+          ]
+        },
+        {
+          "title": "Low FPS, dropped frames and update errors",
+          "paragraphs": [
+            "Switch to Original. For online video, you can also try a lower source quality. Compare the actual frame rate and motion on the same scene.",
+            "If a newer version behaves worse, stop playback and select Restore previous version (Вернуть предыдущую версию) in Updates when a rollback is available."
+          ],
+          "details": [
+            "If the same local video plays well in Original but struggles with AI, check your driver, models and GPU load. A target interpolation rate alone does not confirm smooth playback.",
+            "During GitHub rate limiting, the app may show when you can try again. A damaged or unsigned package cannot be installed as an update. Use an official package."
+          ]
+        }
+      ]
+    },
+    {
+      "id": "updates",
+      "title": "Updates",
+      "summary": "Check and verify official updates inside the app.",
+      "sections": [
+        {
+          "title": "Check and install",
+          "paragraphs": [
+            "Open Updates (Обновления), keep the stable channel selected and choose Check for updates (Проверить обновления). When a new version is available, choose Download update (Скачать обновление).",
+            "After verification, stop playback and choose Install and restart (Установить и перезапустить). For a package already on disk, use Choose local ZIP (Выбрать локальный ZIP) with the .release.json signature file beside the ZIP."
+          ],
+          "details": [
+            "The updater checks the release's ECDSA signature, SHA-256 digest and file manifest. The local ZIP follows the same checks. Download the setup EXE separately for a fresh install.",
+            "GitHub API limits can trigger a fallback lookup for the official release. A separate test channel is available for previews."
+          ]
+        },
+        {
+          "title": "Restore the previous version",
+          "paragraphs": [
+            "In Updates, choose Restore previous version (Вернуть предыдущую версию) if a backup is available. Confirm after playback has stopped.",
+            "Settings, history, the queue and playback positions are stored separately from application files and survive a normal update or rollback."
+          ],
+          "details": [
+            "If rollback is unavailable, check the message in Updates and consult Diagnostics. User data is stored under %LOCALAPPDATA%\\UltimateAIPlayer."
+          ]
+        }
+      ]
+    }
+  ]
+}

@@ -16,7 +16,8 @@ public sealed class UpdateService
     private static readonly ReleaseDiscovery Discovery = new(Client, TimeProvider.System,
         Path.Combine(WorkPaths.Root, "release-catalog.json"));
 
-    public string CurrentVersion => ReleaseFormat.Current;
+    public static string BuildVersion => ReleaseFormat.Current;
+    public string CurrentVersion => BuildVersion;
     public bool CanVerify => ReleaseProof.IsTrustedKey(ReleaseFormat.PublicKey);
     public bool CanRollback
     {

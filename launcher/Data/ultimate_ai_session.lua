@@ -10,6 +10,9 @@ local ai_failed_property = 'user-data/ultimate-ai/ai-failed'
 local guard_fatal_property = 'user-data/ultimate-ai/guard-fatal'
 local original = 'Original'
 local requested = original
+local cinema_filter = config.cinemaFilter
+local adaptive_width, adaptive_height
+local adaptive_failed = false
 local active = original
 local disabled = false
 local started_file = false
@@ -54,7 +57,14 @@ local function reset()
     return true
 end
 
-local function disable_ai()
+local function disable_ai(retry_full)
+    if retry_full and adaptive_width and not adaptive_failed then
+        adaptive_failed = true
+        mp.set_property_bool('user-data/ultimate-ai/adaptive-failed', true)
+        cinema_filter, adaptive_width, adaptive_height = config.cinemaFilter, nil, nil
+        reset()
+        return
+    end
     disabled = true
     mp.set_property_bool(ai_failed_property, true)
     reset()
@@ -78,7 +88,10 @@ local function target_filter()
     local fps = mp.get_property_number('container-fps')
     local limits = requested == 'CinemaBalanced' and config.eligibility or nil
     if evaluate(raw, resolved, tracks, fps, limits, false) ~= 'eligible' then return nil end
-    if requested == 'CinemaBalanced' then return config.cinemaFilter end
+    if requested == 'CinemaBalanced' then
+        if adaptive_width and (raw.w ~= adaptive_width or raw.h ~= adaptive_height) then return nil end
+        return cinema_filter
+    end
     if requested == 'Anime' and raw and fps and fps > 0
         and math.max(raw.w, raw.h) < 3840 and math.min(raw.w, raw.h) < 1440
         and (raw.rotate or 0) == 0 and (resolved.rotate or 0) == 0 then
@@ -96,7 +109,7 @@ local function refresh()
     end
     if active == requested and #filters == 1 and same_filter(filters[1], expected) then return end
     if active == requested or #filters ~= 0 then
-        disable_ai()
+        disable_ai(#filters == 0)
         return
     end
     if not reset() then return end
@@ -111,7 +124,7 @@ local function refresh()
         end
     end
     if not mp.set_property_native('vf', { expected }) then
-        disable_ai()
+        disable_ai(true)
         return
     end
     active = requested
@@ -135,7 +148,27 @@ end)
 for _, name in ipairs({'video-dec-params', 'video-params', 'track-list', 'container-fps', 'vf'}) do
     mp.observe_property(name, 'native', refresh)
 end
-mp.register_script_message('profile', function(value)
+mp.register_script_message('profile', function(value, variant, width, height)
+    if value == 'CinemaBalanced' and config.cinemaFilter then
+        local current = config.cinemaFilter
+        local w, h
+        if variant and variant ~= '0' and not adaptive_failed then
+            if not variant:match('^[1-9]%d?$') or tonumber(variant) > 32 or
+                type(current.params.conf) ~= 'string' then return end
+            w, h = tonumber(width), tonumber(height)
+            if not w or not h or w <= 0 or h <= 0 then return end
+            local params = {}
+            for k, v in pairs(current.params) do params[k] = v end
+            -- Only numbered variants of this session's verified configuration.
+            params.conf = params.conf .. '.' .. variant
+            params.stats = params.stats .. '.' .. variant
+            current = {name=current.name, label=current.label, enabled=true, params=params}
+        end
+        if active == value and cinema_filter.params.conf ~= current.params.conf then
+            if not reset() then return end
+        end
+        cinema_filter, adaptive_width, adaptive_height = current, w, h
+    end
     if value == original or (value == 'CinemaBalanced' and config.cinemaFilter)
         or (value == 'Anime' and installed_anime) then
         requested = value
@@ -143,6 +176,7 @@ mp.register_script_message('profile', function(value)
     end
 end)
 
+mp.set_property_bool('user-data/ultimate-ai/adaptive-failed', false)
 mp.set_property_bool(ai_failed_property, false)
 mp.set_property_bool(guard_fatal_property, false)
 if reset() then

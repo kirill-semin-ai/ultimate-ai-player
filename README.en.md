@@ -1,35 +1,49 @@
-# Ultimate AI Player 0.4.0
+# Ultimate AI Player 0.4.1
 
 **[Download the latest Windows release](https://github.com/kirill-semin-ai/ultimate-ai-player/releases/latest)** · [Русский](README.md)
 
+Until 0.4.1 is published, the download above points to the previous stable release. To try the candidate, open the successful Windows check for [PR #4](https://github.com/kirill-semin-ai/ultimate-ai-player/pull/4/checks), download the artifact ending in `-win-x64`, extract it and launch the setup EXE.
+
 ## Install in three steps
 
-1. Download the `-setup-win-x64.zip` asset from the release page and extract the entire archive.
-2. Open **UltimateAIPlayer.Setup.exe**, choose your language and folder, then select **Install**. Keep the enclosed ZIP alongside the EXE.
-3. Select **Open player** and choose a video file or paste a supported link.
+1. Download `Ultimate-AI-Player-0.4.1-Setup-win-x64.exe` from the Assets section of the 0.4.1 release.
+2. Open the EXE, choose your language and destination, then select **Install**. Setup contains the launcher files and shows which components need downloading.
+3. Select **Open player**. On **Главная** (Home), choose a file or paste a supported link, then select **Смотреть** (Watch).
 
-Setup requires Windows 11 x64 and internet access for missing components. A clean installation downloads about 464 MiB for standard tools plus up to 443 MiB for the optional AI models. Allow up to 5 GiB free. Standard setup needs no administrator, terminal, account or browser extension. Site availability varies and DRM video is unsupported. [Full instructions](docs/SETUP.md)
+Setup needs Windows 11 x64. The default location works under a standard account. Setup can download portable PowerShell and other required tools. Standard installation needs no terminal, separate .NET runtime, GitHub account or browser extension. Internet access is required for missing components. Allow up to 5 GiB for the app, downloads and temporary files. Standard component downloads total about 464 MiB, plus up to 443 MiB for optional AI models. [Full instructions](docs/SETUP.md)
 
-A Windows 11 x64 launcher for an existing mpv-AnimeJaNai 3.13.0 installation. Open a file or paste a URL, choose Automatic, Cinema AI, Anime AI or Original, and select **Смотреть** (Watch). Automatic analyzes the decoded video and enables CinemaBalanced for eligible SDR sources. Choose Anime AI yourself when you want the configured anime profile. Original preserves the established playback path for native 4K and HDR.
+## First playback and Help
 
-## Install or upgrade manually from 0.3.0
+A brief welcome appears after a clean first installation. Open **Инструкция** (Help) or press **F1** for the offline guide. Switch between Russian and English, expand technical details or reopen the welcome.
 
-For testing, use the ZIP from a successful [Windows CI run](https://github.com/kirill-semin-ai/ultimate-ai-player/actions/workflows/launcher-windows.yml). Extract the GitHub Actions archive to get the installer ZIP and `SHA256SUMS.txt`. The [Releases page](https://github.com/kirill-semin-ai/ultimate-ai-player/releases) will carry the official signed package once published. The application and installer run as the current user. PowerShell 7.4+ is required for setup, updates and rollback, and the ZIP includes the .NET runtime.
+Automatic enables CinemaBalanced for suitable SDR sources. Select Anime AI for your configured anime profile. Original preserves the existing path for native 4K and HDR. Site availability varies and DRM video is unsupported.
 
-Version 0.3.0 points to the previous update repository, so this migration uses the installer once. Close the application. Compare the ZIP’s SHA-256 with the entry for its filename in `SHA256SUMS.txt`. Extract it and run `Install-Launcher.ps1` in PowerShell 7.4+ to preview the operation, then `Install-Launcher.ps1 -Apply` to install. Use the same installation folder as before. The existing shortcut and local settings, history, queues and playback positions are retained. Administrator privileges are unnecessary for the default location. Standard setup works without extensions and leaves Native Messaging registration untouched. To register the optional browser host, use `-Apply -RegisterBrowser`. For the full command sequence, see the [Russian installation instructions](README.md#ручное-обновление-с-030-и-чистая-установка).
+## Source quality and AI target
 
-Set the location of your existing mpv-AnimeJaNai in **Настройки** (Settings). For internet pages, configure yt-dlp through settings. YouTube also requires its applicable JavaScript runtime and EJS components as described in [yt-dlp documentation](https://github.com/yt-dlp/yt-dlp/wiki/EJS). The package includes neither mpv nor models, CUDA, FFmpeg, yt-dlp or third-party media. RTX 5090 is the reference target. See [compatibility](COMPATIBILITY.md) for verified scenarios and manual GPU/display checks.
+Source quality selects a format offered by the site. Auto prefers the highest available resolution. The resolver can also read public HTML video sources and embedded players. The optional browser extension lets you choose a video on the active page or send the page itself. DRM, access restrictions and browser-only media URLs limit which sources can be opened. [Browser integration](docs/BROWSER.md)
+
+AI target resolution is independent of source quality and playback mode. Maximum quality uses the full chain. Auto follows the physical display containing the playback window. For eligible cinema interpolation, Full HD and QHD can reduce the raster between SPAN 2× and RIFE Heavy. SPAN still produces a 4K frame from 1080p video. The experimental path preserves the aspect ratio. Enable «Измерять фактические FPS» before playback to sample completed video output flips. Hardware performance and visual quality require local measurements. [Hardware comparison](benchmarks/README.md)
+
+For Cinema playback, you can select **Performance adaptive**. The player watches for sustained frame drops and sync drift, reduces the frame size before RIFE, and shows what changed. If the available AI stages still struggle, playback continues in Original. [RTX 5070 Ti diagnostic findings](REPORT.md#диагностика-rtx-5070-ti)
+
+## If a video fails to open
+
+After a temporary network failure, the player attempts to reconnect and resume at the saved position. If the server denies access, removes the video or asks you to wait, the player explains what happened. For a long rate limit, try again after the displayed time.
+
+Leave the link in the source field and open **Diagnostics and repair**. The player checks that video server, local settings and installed components, downloads verified replacements when needed and shows the result. You can cancel from the same screen or open the player’s proxy settings. If a local AI performance check suggests another viewing mode, you decide whether to apply it.
 
 ## Playback and updates
 
 - **Очередь и эпизоды** (Queue and episodes) accepts a supported playlist URL or a manually ordered list of files and links. Open a particular episode, resume the latest unfinished one, or configure automatic advancement and skipping. Each episode is resolved when it is played. For a site without playlist metadata, assemble a queue manually or open the original page in your browser.
 - **Продолжить просмотр** (Continue watching) shows recent items and saved progress. History can be disabled or entries deleted. Local playback, settings, queue and progress stay on this device. Expiring URLs and credentials are excluded from persistent history and exports.
 - While mpv is playing, use the track controls to select available audio or subtitles. Saved preferences apply when a matching track exists. Temporary network interruptions can trigger bounded recovery from the last position. Live playback resumes at the live edge when earlier playback cannot be restored.
-- **Обновления** (Updates) checks GitHub Releases and asks before installing. Select the stable channel to upgrade from the preview. Starting with `0.3.2-test.1`, the launcher checks the GitHub Releases website if the API is rate-limited and shows when it can retry. If `0.3.1` hits the API limit, open the official ZIP using **Выбрать локальный ZIP…** (Choose local ZIP) with its matching `<archive>.release.json` in the same folder. Signed updates require a build with the owner’s pinned public key. The launcher is restarted following installation. For rollback, use **Вернуть предыдущую версию** or run `Rollback-Launcher.ps1 -Apply` while the application is closed. Local user state is stored separately in `%LOCALAPPDATA%\UltimateAIPlayer`.
+- **Обновления** (Updates) installs signed updates from the stable channel. When upgrading from 0.4.0, check for updates, download the package, close the current video and confirm installation. To use a local package, open its official ZIP with the matching `<archive>.release.json` beside it. Use **Вернуть предыдущую версию…** (Restore previous version) for rollback when available. User state stays under `%LOCALAPPDATA%\UltimateAIPlayer`.
 
-The browser extension is optional. Consult [browser setup](docs/BROWSER.md) for Chrome/Brave and Firefox, including signing and temporary testing. Read the [release process](docs/RELEASING.md), [third-party notices](THIRD_PARTY_NOTICES.md), and [security policy](SECURITY.md).
+Version 0.3.0 points to the previous update repository. To migrate, open the new setup EXE and select the existing installation folder. The browser extension is optional. [Browser setup](docs/BROWSER.md) · [Release process](docs/RELEASING.md) · [Third-party notices](THIRD_PARTY_NOTICES.md) · [Security policy](SECURITY.md)
 
-Windows CI verifies playback without browser extensions, manual migration from 0.3.0, and signed upgrades to 0.4.0 from 0.3.1, 0.3.2, and 0.3.2-test.1. The isolated signature and rollback tests use a disposable key. [Windows CI](https://github.com/kirill-semin-ai/ultimate-ai-player/actions/workflows/launcher-windows.yml)
+## Build from source
+
+Run `.\Build-Launcher.ps1` and then `.\Build-GuiSetup.ps1 -Version 0.4.1` using PowerShell 7.4+ and .NET SDK 10.0.405. The installer EXE, in-app update package, manifest and SHA-256 checksums are saved under `launcher/artifacts`. [Windows CI](https://github.com/kirill-semin-ai/ultimate-ai-player/actions/workflows/launcher-windows.yml) · [Changelog](CHANGELOG.md)
 
 ## License
 
