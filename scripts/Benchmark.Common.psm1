@@ -130,7 +130,8 @@ function Get-PlaybackWindow {
         $Last,
         [double] $RequestedStart,
         [double] $RequestedSeconds,
-        [ValidateSet('clocked','throughput')][string] $Mode
+        [ValidateSet('clocked','throughput')][string] $Mode,
+        [double] $ObservedVoFps = 0
     )
     $result = [ordered]@{
         mediaStartSeconds = Get-TelemetryValue $First 'pos'
@@ -142,11 +143,14 @@ function Get-PlaybackWindow {
     }
     foreach ($key in @('mediaStartSeconds','mediaEndSeconds','monoStartSeconds','monoEndSeconds')) {
         $number = $result[$key]
-        if (($number -isnot [double] -and $number -isnot [int] -and $number -isnot [long]) -or
+        # Desktop and Core may expose fractional JSON numbers as Decimal or Double.
+        # Reject numeric-looking strings and booleans in a controller report.
+        if (($number -isnot [decimal] -and $number -isnot [double] -and $number -isnot [single] -and
+             $number -isnot [int] -and $number -isnot [long]) -or
             [double]::IsNaN($number) -or [double]::IsInfinity($number) -or $number -lt 0) {
             $result[$key] = $null
             $result.issue = 'Недоступны или некорректны фактические границы замера.'
-        }
+        } else { $result[$key] = [double]$number }
     }
     if ($result.issue) { return [pscustomobject]$result }
     $result.mediaSeconds = $result.mediaEndSeconds - $result.mediaStartSeconds
@@ -164,14 +168,18 @@ function Get-PlaybackWindow {
     # A timer poll and frame granularity move boundaries by a small amount.
     # Uncapped playback can advance farther on the timeline during one poll.
     $edgeTolerance = [math]::Min(0.75,[math]::Max($twoFrames,[math]::Max(0.10,0.04 * $rate)))
+    if ($Mode -eq 'clocked' -and $ObservedVoFps -gt 0) {
+        # The controller polls time-pos; an overloaded renderer can advance by several source frames in one poll.
+        $edgeTolerance = [math]::Max($edgeTolerance, [math]::Min(0.25, 1.5 / $ObservedVoFps))
+    }
     $requestedEnd = $RequestedStart + $RequestedSeconds
     if ([math]::Abs($result.mediaStartSeconds - $RequestedStart) -gt $edgeTolerance -or
         [math]::Abs($result.mediaEndSeconds - $requestedEnd) -gt $edgeTolerance -or
         [math]::Abs($result.mediaSeconds - $RequestedSeconds) -gt $edgeTolerance) {
         $result.issue = 'Фактический участок видео не покрывает запрошенный интервал.'
     } elseif ($Mode -eq 'clocked' -and
-        ([math]::Abs($result.wallSeconds - $RequestedSeconds) -gt [math]::Max($edgeTolerance,0.05 * $RequestedSeconds) -or
-         [math]::Abs($result.speed - 1) -gt 0.05)) {
+        ($result.wallSeconds -lt $RequestedSeconds - [math]::Max($edgeTolerance,0.05 * $RequestedSeconds) -or
+         $result.speed -gt 1.05)) {
         $result.issue = 'Длительность или скорость clocked-воспроизведения не соответствует запросу.'
     }
     [pscustomobject]$result
@@ -186,6 +194,10 @@ function Get-TraceCoverage {
     $requestedCoverage = $Trace.seconds / $Window.targetWallSeconds
     $frameRate = $TargetFps * $Window.speed
     $edgeTolerance = [math]::Max(0.015, [math]::Min(0.25, 3 / $frameRate))
+    $actualFps = Get-TelemetryValue $Trace 'fps'
+    if ($actualFps -gt 0) {
+        $edgeTolerance = [math]::Max($edgeTolerance, [math]::Min(0.25, 1.5 / $actualFps))
+    }
     $issue = if ($observedCoverage -lt 0.90 -or $requestedCoverage -lt 0.90 -or
         $lead -gt $edgeTolerance -or $tail -gt $edgeTolerance) {
         'Трасса VO не покрывает запрошенное окно измерения.'
@@ -193,6 +205,20 @@ function Get-TraceCoverage {
     [pscustomobject]@{
         leadSeconds = $lead; tailSeconds = $tail; observedRatio = $observedCoverage
         requestedRatio = $requestedCoverage; issue = $issue
+    }
+}
+
+# Use the clocked tolerances applied by Optimize.ps1 (default A/V limit 50 ms).
+# Measurement completeness is independent: a valid slow run is useful evidence.
+function Get-ClockedPlaybackQuality($Run) {
+    $failures = @(if ([math]::Abs($Run.voFps / $Run.targetFps - 1) -gt 0.025) { 'частота вывода' }
+        if ([math]::Abs($Run.mediaSpeedRatio - 1) -gt 0.025) { 'скорость воспроизведения' }
+        if ($Run.drop -gt 0 -or $Run.decoderDrop -gt 0) { 'пропуски кадров' }
+        if ($Run.traceP95Ms * $Run.targetFps -gt 1500 -or $Run.traceMaxMs * $Run.targetFps -gt 3000) { 'интервалы вывода' }
+        if ($Run.hasAudio -and $Run.avSyncMaxMs -gt 50) { 'синхронизация звука' })
+    [pscustomobject]@{
+        status = if ($failures.Count) { 'below-target' } else { 'meets-target' }
+        reason = $failures -join ', '
     }
 }
 
@@ -255,4 +281,49 @@ function Get-CinemaRasterEvidence([string]$ModelLog) {
     [pscustomobject]@{ srOutputRaster=$sr; rifeInputRaster=$rife; rifePaddedRaster=$padded }
 }
 
-Export-ModuleMember -Function Start-BenchmarkChild, Complete-BenchmarkChild, Measure-OutputTrace, Get-TelemetryValue, Get-SampleGpu, Get-PlaybackWindow, Get-TraceCoverage, Get-CinemaRasterEvidence
+# Operate on the private, already-generated benchmark slot only.
+function New-SpanControlText([string]$Text, [ValidateRange(1,9)][int]$Slot) {
+    $section = [regex]::Matches($Text, "(?ms)^\[slot_${Slot}\]\r?\n.*?(?=^\[|\z)")
+    if ($section.Count -ne 1) { throw 'Не найден единственный слот изолированного бенчмарка.' }
+    $original = $section[0].Value
+    $enabled = [regex]'(?m)^chain_1_rife=yes(?=\r?$)'
+    if ($enabled.Matches($original).Count -ne 1 -or $original -notmatch '(?m)^# ULTIMATE-AI CINEMA SLOT ') {
+        throw 'Эксперимент требует созданный для этого прогона кино-слот с RIFE.'
+    }
+    $replacement = $enabled.Replace($original,'chain_1_rife=no')
+    $replacement = [regex]::Replace($replacement, '(?m)^# ULTIMATE-AI CINEMA SLOT [^\r\n]+',
+        '# Benchmark-only SPAN control (RIFE disabled)')
+    return $Text.Remove($section[0].Index, $original.Length).Insert($section[0].Index, $replacement)
+}
+
+function Measure-FilterCadence([string]$Path, [double]$MediaStart, [double]$MediaEnd) {
+    if ($MediaEnd -le $MediaStart -or ![IO.File]::Exists($Path)) { return }
+    $sourceCount = 0
+    $midCount = 0
+    $first = $null
+    $last = $null
+    $firstPts = $null
+    $lastPts = $null
+    # Use PTS to select the same measured source interval. The mpv log clock can
+    # have a different origin from dump-stats. Timestamps within this log are comparable.
+    foreach ($line in [IO.File]::ReadLines($Path)) {
+        if ($line -notmatch '^\[\s*(?<time>[\d.]+)\]\[d\]\[animejanai\] rife: (?<kind>source frame|interp t=[\d.]+) pts=(?<pts>[\d.]+)\s*$') { continue }
+        $pts = [double]::Parse($Matches.pts, $script:Invariant)
+        if ($pts -lt $MediaStart -or $pts -gt $MediaEnd) { continue }
+        if ($Matches.kind -ne 'source frame') { $midCount++; continue }
+        $now = [double]::Parse($Matches.time, $script:Invariant)
+        if ($null -ne $last -and ($now -lt $last -or $pts -le $lastPts)) { return }
+        if ($null -eq $first) { $first = $now; $firstPts = $pts }
+        $last = $now
+        $lastPts = $pts
+        $sourceCount++
+    }
+    if ($sourceCount -lt 2 -or $last -le $first -or [math]::Abs($midCount-$sourceCount) -gt 1 -or
+        $firstPts-$MediaStart -gt 0.1 -or $MediaEnd-$lastPts -gt 0.1) { return }
+    [pscustomobject]@{
+        sourceMarkers = $sourceCount; intermediateMarkers = $midCount
+        pairsPerSecond = ($sourceCount - 1) / ($last - $first)
+    }
+}
+
+Export-ModuleMember -Function Start-BenchmarkChild, Complete-BenchmarkChild, Measure-OutputTrace, Get-TelemetryValue, Get-SampleGpu, Get-PlaybackWindow, Get-TraceCoverage, Get-ClockedPlaybackQuality, Get-CinemaRasterEvidence

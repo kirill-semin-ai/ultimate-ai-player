@@ -22,7 +22,7 @@
     "interpolation": "CinemaBalanced adds frames at 23.976–24 FPS. Other eligible sources retain their frame rate.",
     "hdr": "The player keeps its original playback path for HDR and native 4K.",
     "diagnostics": "Check components, the network and GPU. Repair managed files and restore available configuration backups here.",
-    "aiTarget": "Size limit for cinema interpolation. Auto follows the video window. Maximum quality keeps the full processing chain."
+    "aiTarget": "Performance adaptive checks dropped frames and A/V sync during playback. Auto by monitor uses the display size. Maximum quality keeps the full processing chain."
   },
   "categories": [
     {
@@ -91,7 +91,7 @@
           "title": "AI processing resolution",
           "paragraphs": [
             "On Home, choose an AI processing target for playback or the queue. To keep a default, open Settings (Настройки), choose the target there and save.",
-            "Maximum quality keeps the full CinemaBalanced chain. To try adaptive interpolation, choose Auto by monitor, Full HD, QHD or 4K. These bounds preserve the video aspect ratio, including on ultrawide displays."
+            "Maximum quality keeps the full CinemaBalanced chain. Auto by monitor, Full HD, QHD and 4K set a frame size limit and preserve the aspect ratio, including on ultrawide displays. Performance adaptive responds to sustained frame drops in Cinema playback. It can reduce the RIFE frame size or switch to Original and explains each change."
           ],
           "details": [
             "Auto reads the current physical pixel mode of the display containing the mpv video window and follows it across monitors. Full processing is retained until Windows reports the display.",

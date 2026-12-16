@@ -37,6 +37,7 @@ internal static class AdaptiveSessionCases
                 "2. Applied Resize Factor Before Upscale: 66.6667%;    New Video Resolution: 2560x1440\n" +
                 "3. Padded to 2560x1472, applied RIFE v4262 Interpolation 2.000x, cropped back to 2560x1440;    New Video FPS: 48.000\n";
             var source = new VideoSource(1920, 1080, 24, VideoColor.Sdr);
+            VerifyAdaptiveMeasurements(source, approved);
             var observed = AdaptiveCinemaSession.ParseStages(stats, source, qhd);
             if (observed is null || !observed.Contains("2560×1472", StringComparison.Ordinal) ||
                 AdaptiveCinemaSession.ParseStages(stats, source, fullHd) is not null ||
@@ -56,5 +57,25 @@ internal static class AdaptiveSessionCases
         {
             directory.Delete(recursive: true);
         }
+    }
+
+    private static void VerifyAdaptiveMeasurements(VideoSource source, PlaybackDecision decision)
+    {
+        var active = new MpvObservation(source, 3840, 2160, 48, 3, ActiveProfile.CinemaBalanced)
+        {
+            CanMeasureLoad = true, Speed = 1, VideoOutput = "gpu-next", DisplayHz = 60,
+            DroppedByVo = 4, DroppedByDecoder = 0, AudioVideoOffset = 0
+        };
+        if (!active.MeasuringActiveCinema(decision))
+            throw new InvalidDataException("A paced, confirmed, visible cinema session should admit observations.");
+        MpvObservation[] excluded = [
+            active with { CanMeasureLoad = false }, active with { Speed = null }, active with { Speed = 1.5 },
+            active with { VideoOutput = null }, active with { VideoOutput = "null" }, active with { DisplayHz = 30 },
+            active with { UserPaused = true }, active with { PausedForCache = true },
+            active with { OutputFps = 24 }, active with { OutputWidth = 1920 }, active with { Profile = ActiveProfile.Original }
+        ];
+        if (excluded.Any(sample => sample.MeasuringActiveCinema(decision)))
+            throw new InvalidDataException("An ineligible playback observation entered the performance window.");
+        Console.WriteLine("PASS adaptive measurement eligibility with synthetic mpv observations.");
     }
 }

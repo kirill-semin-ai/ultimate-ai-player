@@ -128,6 +128,9 @@ try
         && afterRollbackUse.Queue?.ResumeEpisode() is { PositionSeconds: 32, EpisodeNumber: 1 }
         && File.ReadAllBytes(convenienceFile).SequenceEqual(savedConvenience),
         "An older launcher's rewrite of settings and history preserves and merges the 0.3 queue and tracks.");
+    store.SaveSettings(store.Load().Settings with { AiTarget = AiTargetResolution.Adaptive }, rememberModes: false);
+    Verify(new LocalStateStore(directory).LoadForStartup().Settings.AiTarget == AiTargetResolution.Adaptive,
+        "An explicit performance-adaptive preference survives restart.");
 }
 finally
 {

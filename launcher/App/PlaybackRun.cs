@@ -24,7 +24,7 @@ internal sealed partial class PlayerSession
             ? "UltimateAIPlayer-" + Guid.NewGuid().ToString("N")
             : Path.Combine(sessionRoot, "mpv-" + Guid.NewGuid().ToString("N")[..8] + ".sock");
         using var process = new Process { StartInfo = StartInfo(name, media.IsLocal, proxy, settings.Quality) };
-        await using var presentationRate = PresentationRate.TryCreate(settings.MeasureOutputFps);
+        await using var presentationRate = PresentationRate.TryCreate(settings.MeasureOutputFps || adaptivePlayback is not null);
         if (presentationRate is not null)
             process.StartInfo.ArgumentList.Add("--dump-stats=" + presentationRate.PipePath);
         var state = new RunState(resume, media.IsLocal);
@@ -331,6 +331,7 @@ internal sealed partial class PlayerSession
         (int Width, int Height) requestedInput = default;
         var aiDisabled = false;
         var externalAudioConfirmed = false;
+        adaptivePlayback?.ResetWindow();
         var quality = candidate.Height is > 0 ? $"{candidate.Height}p" : "определяется плеером";
         while (true)
         {
@@ -340,6 +341,7 @@ internal sealed partial class PlayerSession
                 switch (MpvObservation.String(message, "event"))
                 {
                     case "seek":
+                        adaptivePlayback?.ResetWindow();
                         adaptiveCinema?.InvalidateObservation();
                         break;
                     case "start-file":
@@ -421,7 +423,7 @@ internal sealed partial class PlayerSession
 
             if (state.Loaded)
             {
-                var observation = await MpvObservation.ReadAsync(ipc, cancellationToken);
+                var observation = await MpvObservation.ReadAsync(ipc, cancellationToken, adaptivePlayback is not null);
                 state.Position = observation.Position ?? state.Position;
                 state.Duration = observation.Duration ?? state.Duration;
                 state.Seekable = observation.Seekable ?? state.Seekable;
@@ -458,8 +460,11 @@ internal sealed partial class PlayerSession
                         media.Title, PositionSeconds: state.Position, Notice: warning));
                 }
                 var approved = PlaybackPolicy.Select(aiDisabled ? PlaybackMode.Original : mode, observation.Source, cinemaAvailable, hasAnime);
-                var display = settings.AiTarget == AiTargetResolution.Auto ? PlaybackDisplay.ForProcess(process) : null;
-                var renderPlan = AdaptiveRendering.Plan(settings.AiTarget, approved, display);
+                var adaptiveCinemaSource = adaptivePlayback is not null && approved.Profile == ActiveProfile.CinemaBalanced;
+                if (adaptiveCinemaSource && adaptivePlayback!.UseOriginal)
+                    approved = PlaybackPolicy.Select(PlaybackMode.Original, observation.Source, cinemaAvailable, hasAnime);
+                var display = settings.AiTarget is AiTargetResolution.Auto or AiTargetResolution.Adaptive ? PlaybackDisplay.ForProcess(process) : null;
+                var renderPlan = AdaptiveRendering.Plan(settings.AiTarget, approved, adaptivePlayback?.Limit(display) ?? display);
                 var variant = observation.AdaptiveFailed ? 0 : adaptiveCinema?.Configuration(renderPlan) ?? 0;
                 if (variant != 0 && variant == requestedVariant && requestedInput == (observation.Source.Width, observation.Source.Height) &&
                     adaptiveCinema!.RejectMismatchedOutput(observation, renderPlan, Environment.TickCount64))
@@ -470,6 +475,7 @@ internal sealed partial class PlayerSession
                 var input = variant == 0 ? default : (observation.Source.Width, observation.Source.Height);
                 if (decision.Profile != requested || requestedVariant != variant || requestedInput != input)
                 {
+                    adaptivePlayback?.ResetWindow();
                     requested = decision.Profile;
                     adaptiveCinema?.InvalidateObservation();
                     requestedVariant = variant;
@@ -493,21 +499,52 @@ internal sealed partial class PlayerSession
                     status = "Оригинал · пользовательский профиль аниме недоступен";
                 if (state.Buffering is not null)
                     status = "Буферизация интернет-потока";
+                else if (adaptiveCinemaSource && adaptivePlayback!.Explanation is not null)
+                    status += adaptivePlayback.UseOriginal ? " · автонастройка выбрала Original" :
+                        variant != 0 ? " · автонастройка RIFE" : " · проверка доступной ступени AI";
                 var rendering = observation.DescribeRendering(renderPlan, settings.AiTarget, aiDisabled);
                 if (adaptiveCinema?.ObservedStages(variant, observation, renderPlan) is { } stages)
                     rendering += Environment.NewLine + stages;
                 double? presented = null;
-                if (settings.MeasureOutputFps)
+                if (settings.MeasureOutputFps || adaptivePlayback is not null)
                 {
                     if (!observation.UserPaused && !observation.PausedForCache && presentationRate?.FramesPerSecond() is { } rate)
                     {
-                        var driver = await ipc.PropertyAsync("current-vo", cancellationToken);
-                        if (driver.ValueKind == JsonValueKind.String && driver.GetString() is "gpu" or "gpu-next" or "direct3d" or "sdl")
+                        var driver = observation.VideoOutput;
+                        if (adaptivePlayback is null)
+                        {
+                            var value = await ipc.PropertyAsync("current-vo", cancellationToken);
+                            driver = value.ValueKind == JsonValueKind.String ? value.GetString() : null;
+                        }
+                        if (driver is "gpu" or "gpu-next" or "direct3d" or "sdl")
                             presented = rate;
                     }
                     rendering += Environment.NewLine + (presented is { } fps
                         ? $"Измеренная частота видеовывода (VO) · {fps:0.##} FPS"
                         : "Частота видеовывода (VO) · пока нет измерения.");
+                }
+                if (adaptivePlayback is not null)
+                {
+                    var av = observation.Tracks?.Any(track => track.Kind == PlaybackTrackKind.Audio && track.Selected) == true
+                        ? observation.AudioVideoOffset : null;
+                    if (av is { } offset) rendering += $"\nA/V (mpv) · {offset * 1000:0} мс";
+                    if (adaptiveCinemaSource && adaptivePlayback.Explanation is { } reason)
+                        rendering += Environment.NewLine + reason;
+                    if (adaptiveCinemaSource && !adaptivePlayback.UseOriginal && !observation.UserPaused && !observation.PausedForCache)
+                    {
+                        if (observation.DisplayHz is > 0 && observation.DisplayHz < decision.Fps * 0.97)
+                            rendering += "\nАвтонастройка ожидает дисплей с частотой, достаточной для выбранной каденции.";
+                        else if (!observation.CanMeasureLoad || observation.DroppedByVo is null || observation.DroppedByDecoder is null ||
+                            observation.VideoOutput is not ("gpu" or "gpu-next" or "direct3d" or "sdl"))
+                            rendering += "\nАвтонастройка ожидает видимое видео и доступные счётчики mpv.";
+                        else if (observation.Speed != 1)
+                            rendering += "\nАвтонастройка работает при обычной скорости воспроизведения (1×).";
+                    }
+                    if (observation.MeasuringActiveCinema(decision) && observation.DroppedByVo is { } vo &&
+                        observation.DroppedByDecoder is { } decoder && observation.Position is { } pos)
+                        adaptivePlayback.Observe(renderPlan, new(Environment.TickCount64, pos, vo, decoder, presented, av));
+                    else
+                        adaptivePlayback.ResetWindow();
                 }
                 progress.Report(new PlaybackUpdate(status, media.Title, quality, observation.Actual,
                     decision.Expected, state.Position, Started: true, DurationSeconds: state.Duration, Tracks: observation.Tracks,

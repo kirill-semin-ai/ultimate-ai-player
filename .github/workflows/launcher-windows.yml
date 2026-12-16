@@ -7,6 +7,9 @@ on:
       - 'launcher/**'
       - 'browser/**'
       - 'benchmarks/**'
+      - 'Benchmark.ps1'
+      - 'scripts/**'
+      - 'models/catalog.json'
       - 'profiles/**'
       - 'docs/**'
       - 'tests/**'
@@ -40,6 +43,14 @@ jobs:
           dotnet-version: 10.0.405
       - name: Test the Chromium and Firefox source chooser
         run: node --test tests/browser-extension.test.cjs
+      - name: Test benchmark telemetry on native Windows PowerShell 5.1
+        shell: powershell
+        run: |
+          if ($PSVersionTable.PSEdition -ne 'Desktop' -or
+              $PSVersionTable.PSVersion.Major -ne 5 -or $PSVersionTable.PSVersion.Minor -ne 1) {
+            throw 'Windows PowerShell Desktop 5.1 is required for this regression.'
+          }
+          ./tests/Test-BenchmarkTelemetry.ps1
       - name: Test baseline profiles and launcher installation
         shell: pwsh
         run: |

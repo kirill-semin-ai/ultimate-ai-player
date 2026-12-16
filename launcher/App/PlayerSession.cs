@@ -27,12 +27,15 @@ internal sealed partial class PlayerSession : IDisposable
     private bool cinemaAvailable;
     private bool checkedFailedAi;
     private AdaptiveCinemaSession? adaptiveCinema;
+    private readonly AdaptivePlayback? adaptivePlayback;
 
     public PlayerSession(PlayerSettings settings) : this(settings, null) { }
 
     internal PlayerSession(PlayerSettings settings, PlaybackTestOptions? test)
     {
         this.test = test;
+        if (settings.AiTarget == AiTargetResolution.Adaptive && settings.Mode is PlaybackMode.Auto or PlaybackMode.Cinema)
+            adaptivePlayback = new();
         data = test?.DataDirectory ?? Path.Combine(AppContext.BaseDirectory, "Session");
         if (!OperatingSystem.IsWindows() && test?.AllowNativeUnix != true)
             throw FailureException("MPV_PLATFORM", "player.lookup", nameof(PlatformNotSupportedException),

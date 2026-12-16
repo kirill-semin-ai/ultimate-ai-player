@@ -120,6 +120,13 @@ $seekFixture = Join-Path $assets 'seek-fixture.mp4'
     -movflags +faststart $seekFixture
 if ($LASTEXITCODE -ne 0) { throw 'Could not generate the seekable progressive HTTP fixture.' }
 
+$desktop = Join-Path ([Environment]::GetFolderPath('System')) 'WindowsPowerShell/v1.0/powershell.exe'
+$benchmarkClip = Join-Path $assets 'тест воспроизведения [24 fps].mp4'
+[IO.File]::Copy($seekFixture, $benchmarkClip, $true)
+& $desktop -NoProfile -NonInteractive -File (Join-Path $PSScriptRoot 'Invoke-DesktopBenchmark.ps1') `
+    -PlayerRoot $players[0].Directory.FullName -VideoPath $benchmarkClip -Evidence (Join-Path $root 'evidence')
+$desktopBenchmarkExit = $LASTEXITCODE
+
 $projectFile = Join-Path $PSScriptRoot 'UltimateAiPlayer.Playback.Tests.csproj'
 # The WPF acceptance host loads the packaged assembly into the same context
 # as its project references. Their assembly versions must match the package.
@@ -135,3 +142,4 @@ try {
 } finally {
     [IO.File]::WriteAllBytes($config, $original)
 }
+if ($desktopBenchmarkExit -ne 0) { throw 'Windows PowerShell 5.1 benchmark acceptance failed.' }

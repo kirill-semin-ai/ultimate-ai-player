@@ -42,7 +42,8 @@ public partial class MainWindow : Window
     [
         new(AiTargetResolution.Auto, "Авто — по монитору"), new(AiTargetResolution.FullHd, "Full HD — 1920×1080"),
         new(AiTargetResolution.Qhd, "QHD — 2560×1440"), new(AiTargetResolution.Uhd, "4K — 3840×2160"),
-        new(AiTargetResolution.Maximum, "Максимальное качество")
+        new(AiTargetResolution.Maximum, "Максимальное качество"),
+        new(AiTargetResolution.Adaptive, "Адаптивно — по производительности")
     ];
 
     private static readonly Choice<PlaybackMode>[] Modes =

@@ -51,6 +51,7 @@ CheckPlan(anime, AiTargetResolution.FullHd, null, null, null, false);
 HardwareChecks.Run();
 Console.WriteLine($"{checks} playback policy checks passed.");
 await RecoveryCases.RunAsync();
+AdaptivePlaybackChecks.Verify();
 
 void Check(VideoSource video, PlaybackMode mode, ActiveProfile profile, int? width, int? height, double? fps,
     bool cinemaReady = true, bool animeReady = true)

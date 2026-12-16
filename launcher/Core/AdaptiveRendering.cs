@@ -1,6 +1,6 @@
 namespace UltimateAiPlayer.Core;
 
-public enum AiTargetResolution { Maximum, Auto, FullHd, Qhd, Uhd }
+public enum AiTargetResolution { Maximum, Auto, FullHd, Qhd, Uhd, Adaptive }
 
 public sealed record VideoRaster(int Width, int Height)
 {
@@ -16,7 +16,7 @@ public static class AdaptiveRendering
     {
         var box = target switch
         {
-            AiTargetResolution.Auto when display is { Width: > 0, Height: > 0 } => display,
+            AiTargetResolution.Auto or AiTargetResolution.Adaptive when display is { Width: > 0, Height: > 0 } => display,
             AiTargetResolution.FullHd => new VideoRaster(1920, 1080),
             AiTargetResolution.Qhd => new VideoRaster(2560, 1440),
             AiTargetResolution.Uhd => new VideoRaster(3840, 2160),

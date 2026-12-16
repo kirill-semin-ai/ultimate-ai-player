@@ -214,7 +214,7 @@ internal sealed partial class MpvIpc : IAsyncDisposable
         var id = MpvObservation.Get(message, "request_id");
         if (id.ValueKind == JsonValueKind.Number && id.TryGetInt64(out var number) && pending.TryGetValue(number, out var entry))
             entry.TrySetResult(message.Clone());
-        else if (MpvObservation.String(message, "event") is "start-file" or "file-loaded" or "end-file" or "shutdown")
+        else if (MpvObservation.String(message, "event") is "start-file" or "file-loaded" or "end-file" or "shutdown" or "seek")
         {
             // An outstanding property request can fail before the polling loop consumes these events.
             if (MpvObservation.String(message, "event") == "shutdown" ||

@@ -23,6 +23,37 @@ SCANS = {
     "user directory": re.compile(r"[A-Z]:[\\/]Users[\\/][\w.-]+[\\/]|/home/[\w.-]+/", re.I),
 }
 
+
+def verify_approved_playback(package, prefix):
+    # Canonical JSON digests from v0.4.0, commit 1d839e5. Changes to other
+    # profiles, the style of the JSON, or the order of object keys are harmless.
+    expected = {
+        "CinemaBalanced": "666287a1e335043fed1b819ef395e7256a10a961f50a49f6701b60e34205806d",
+        "AnimeUltra": "0ed9baa8bde6e3e8c9d8b5fed6c0cfb7c80ac50881b3cc2a28ba3faaaa09d297",
+        "Original": "076c5171d22c3ebce4183d60b9ed2f036faafbe125b156ef919302a76fdd4e27",
+        "Native4KHDR": "4941d51d5f40a3b6a8ed2881110fc4958d5eac009fb74136258637cb8f31ad2d",
+    }
+
+    def check(name, value, digest):
+        canonical = json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=True)
+        if hashlib.sha256(canonical.encode("ascii")).hexdigest() != digest:
+            raise ValueError(f"{name} in the packaged player differs from the approved playback baseline")
+
+    profiles = json.loads(package.read(prefix + "profiles/catalog.json"))
+    colors = json.loads(package.read(prefix + "profiles/colors.json"))
+    models = json.loads(package.read(prefix + "models/catalog.json"))["models"]
+    for name, digest in expected.items():
+        check(name, profiles[name], digest)
+    modes = {profiles[name]["defaultColorMode"] for name in expected}
+    check("Color and HDR settings", {mode: colors[mode] for mode in modes},
+          "9e9c4b2c65e3345693ea7d837c23978e9683c6e281df06f484173d4da427e12c")
+    used = {filename for name in expected for filename in profiles[name]["models"]}
+    pins = {f"{m['directory']}/{m['file']}": m["sha256"] for m in models}
+    check("Playback model SHA-256 pins", {name: pins[name] for name in used},
+          "165c6fbabd04d56d17effef89802a27d403d6252f052dece462011b68b48d62a")
+    print("Approved CinemaBalanced, AnimeUltra, Original, native HDR, cadence and model pins verified in the payload.")
+
+
 archive_path = Path(os.environ["ARCHIVE"])
 project = Path(__file__).resolve().parent.parent
 legacy = os.environ.get("AUDIT_PRELICENSE_PACKAGE") == "1"
@@ -76,6 +107,8 @@ with ZipFile(archive_path) as package:
     manifest_data = package.read(f"{root}/package-manifest.json")
     installed = {path: digest for path, digest in json.loads(manifest_data).items() if not path.endswith("/")}
     prefix = f"{root}/app/"
+    if tuple(map(int, installer[1].split("."))) >= (0, 4, 1):
+        verify_approved_playback(package, prefix + "Session/Baseline/")
     entries = {file.filename.removeprefix(prefix) for file in files if file.filename.startswith(prefix)}
     if entries != installed.keys():
         raise ValueError("Installer manifest does not cover exactly the app payload")

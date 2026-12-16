@@ -78,6 +78,25 @@ try {
     $fastShort = Get-PlaybackWindow -First $start -Last @{pos=15.01;mono=101;sourceFps=24} -RequestedStart 5 -RequestedSeconds 20 -Mode throughput
     Check ($null -ne $fastShort.issue) 'Throughput still requires requested media interval'
 
+    $timeValues = '{"pos":5.020833,"mono":100.0,"sourceFps":24}' | ConvertFrom-Json
+    $desktopTimes = @{ pos=[decimal]20.104167; mono=[single]117.0; sourceFps=24 }
+    $slow = Get-PlaybackWindow $timeValues $desktopTimes 5 15 clocked -ObservedVoFps 7.13
+    $slowTrace = @{ firstSeconds=100.049; lastSeconds=116.859; seconds=16.81; fps=7.13 }
+    Check (!$slow.issue -and !(Get-TraceCoverage $slowTrace $slow 48).issue) 'Complete slow playback with fractional Desktop/Core JSON times and low VO cadence'
+    Check ($null -ne (Get-PlaybackWindow @{pos='5.0'; mono=100.0} $desktopTimes 5 15 clocked).issue) 'String timestamps remain invalid'
+    Check ($null -ne (Get-PlaybackWindow @{pos=5; mono=[double]::NaN} $desktopTimes 5 15 clocked).issue) 'Nonfinite timestamps remain invalid'
+    $slowTrace.lastSeconds = 116.1
+    Check ($null -ne (Get-TraceCoverage $slowTrace $slow 48).issue) 'Low cadence cannot conceal an unobserved endpoint'
+    $run = @{ targetFps=48; voFps=7.13; mediaSpeedRatio=$slow.speed; drop=603; decoderDrop=0
+        traceP95Ms=143.5; traceMaxMs=145.2; hasAudio=$true; avSyncMaxMs=2708.1 }
+    $verdict = Get-ClockedPlaybackQuality $run
+    Check ($verdict.status -eq 'below-target' -and $verdict.reason.Contains('пропуски') -and $verdict.reason.Contains('звука')) 'A completed 48 FPS target with 7 actual FPS fails clocked quality'
+    $run = @{ targetFps=24; voFps=23.9986; mediaSpeedRatio=1.00066; drop=0; decoderDrop=0
+        traceP95Ms=42.81; traceMaxMs=43.38; hasAudio=$true; avSyncMaxMs=0.1 }
+    Check ((Get-ClockedPlaybackQuality $run).status -eq 'meets-target') 'Healthy Original meets the existing realtime tolerances'
+    $run.avSyncMaxMs = 51
+    Check ((Get-ClockedPlaybackQuality $run).status -eq 'below-target') 'Audio desynchronization alone fails the clocked default 50 ms limit'
+
     $tokens = $null
     $parseErrors = $null
     $ast = [Management.Automation.Language.Parser]::ParseFile((Join-Path $project 'Benchmark.ps1'), [ref]$tokens, [ref]$parseErrors)

@@ -24,6 +24,8 @@ Source quality selects a format offered by the site. Auto prefers the highest av
 
 AI target resolution is independent of source quality and playback mode. Maximum quality uses the full chain. Auto follows the physical display containing the playback window. For eligible cinema interpolation, Full HD and QHD can reduce the raster between SPAN 2× and RIFE Heavy. SPAN still produces a 4K frame from 1080p video. The experimental path preserves the aspect ratio. Enable «Измерять фактические FPS» before playback to sample completed video output flips. Hardware performance and visual quality require local measurements. [Hardware comparison](benchmarks/README.md)
 
+For Cinema playback, you can select **Performance adaptive**. The player watches for sustained frame drops and sync drift, reduces the frame size before RIFE, and shows what changed. If the available AI stages still struggle, playback continues in Original. [RTX 5070 Ti diagnostic findings](REPORT.md#диагностика-rtx-5070-ti)
+
 ## If a video fails to open
 
 After a temporary network failure, the player attempts to reconnect and resume at the saved position. If the server denies access, removes the video or asks you to wait, the player explains what happened. For a long rate limit, try again after the displayed time.

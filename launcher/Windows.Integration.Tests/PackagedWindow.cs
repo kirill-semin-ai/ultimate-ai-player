@@ -378,7 +378,8 @@ internal static class PackagedWindow
     private static void VerifyTargets(Window window, string name) =>
         VerifyChoices(window, name, (AiTargetResolution.Auto, "Авто — по монитору"),
             (AiTargetResolution.FullHd, "Full HD — 1920×1080"), (AiTargetResolution.Qhd, "QHD — 2560×1440"),
-            (AiTargetResolution.Uhd, "4K — 3840×2160"), (AiTargetResolution.Maximum, "Максимальное качество"));
+            (AiTargetResolution.Uhd, "4K — 3840×2160"), (AiTargetResolution.Maximum, "Максимальное качество"),
+            (AiTargetResolution.Adaptive, "Адаптивно — по производительности"));
 
     private static void VerifyModes(Window window, string name) =>
         VerifyChoices(window, name, (PlaybackMode.Auto, "Автоматический"), (PlaybackMode.Cinema, "Кино AI"),

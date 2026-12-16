@@ -106,6 +106,12 @@ internal static class PlaybackConvenience
                 update.RenderingDetails?.Contains("FPS", StringComparison.Ordinal) == true, playing, deadline.Token);
             Program.Check(measured.PresentedFps is <= 500,
                 "No credible presentation interval was measured in the opted-in visible-output session.");
+            var observation = await MpvObservation.ReadAsync(ipc, deadline.Token, adaptive: true);
+            Program.Check(observation.CanMeasureLoad && observation.VideoOutput is "gpu" or "gpu-next" &&
+                observation.Speed == 1 && observation.DroppedByVo >= 0 && observation.DroppedByDecoder >= 0,
+                "Visible ordinary playback must expose the real VO, drop counters and false seeking/minimized flags via IPC.");
+            Console.WriteLine($"PASS actual visible mpv observation: VO {observation.VideoOutput}, speed {observation.Speed}, " +
+                $"VO/decoder drops {observation.DroppedByVo}/{observation.DroppedByDecoder}.");
             Console.WriteLine($"PASS opt-in video output statistics observed real D3D WARP flips at {measured.PresentedFps:F2} FPS.");
             player.Refresh();
             verifyDisplay?.Invoke(player);
