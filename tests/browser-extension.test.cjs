@@ -8,8 +8,28 @@ const vm = require("node:vm");
 
 const source = file => readFileSync(path.join(__dirname, "../browser", file), "utf8");
 function load(context, file) { return vm.runInContext(source(file), context); }
-function page(videos, frames = []) {
-    return { getElementsByTagName: tag => tag === "video" ? videos : frames };
+function page(videos, frames = [], properties = {}) {
+    return {
+        URL: "https://media.example/watch?v=1",
+        baseURI: "https://media.example/watch?v=1",
+        defaultView: { getComputedStyle: node => ({ display: "block", visibility: "visible", opacity: "1", ...node.style }) },
+        getElementsByTagName: tag => tag === "video" ? videos : frames,
+        ...properties
+    };
+}
+function frame(attributes = {}, properties = {}) {
+    return {
+        contentDocument: null,
+        hasAttribute: key => Object.hasOwn(attributes, key),
+        getAttribute: key => attributes[key] ?? null,
+        getBoundingClientRect: () => ({width: 640, height: 360}),
+        ...properties
+    };
+}
+function inspectPage(document) {
+    const world = vm.createContext({ URL, document });
+    load(world, "public-link.js");
+    return load(world, "inspect-videos.js");
 }
 function video(currentSrc, properties = {}) {
     return { currentSrc, paused: false, ended: false, videoHeight: 720, videoWidth: 1280, ...properties };
@@ -22,6 +42,8 @@ test("both MV3 packages use a user-activated popup with no standing tab or host 
         assert.equal(manifest.action.default_popup, "popup.html");
         assert.equal(manifest.host_permissions, undefined);
         assert.equal(manifest.content_scripts, undefined);
+        assert.equal(manifest.optional_host_permissions, undefined);
+        assert.equal(manifest.optional_permissions, undefined);
     }
 });
 
@@ -64,35 +86,143 @@ test("recognized CDN credentials in literal and escaped paths never leave the ta
 test("inspection returns selected public sources in accessible frames and explains blocked players", () => {
     const available = "https://cdn.example/clip.webm";
     const document = page([video(available), video("blob:movie"), video(available, {mediaKeys:{}}),
-        video(available, {srcObject:{}}), video(available + "?sig=private")],
-        [{contentDocument:null}, {contentDocument:page([video("https://media.example/list.m3u8")])}]);
-    const world = vm.createContext({ URL, document });
-    load(world, "public-link.js");
-    const result = load(world, "inspect-videos.js");
-    assert.deepEqual(Array.from(result.videos, item => item.url), [available, null, null, null, null,
+        video(available, {srcObject:{}}), video(available + "?sig=private"), video("")],
+        [frame(), frame({}, {contentDocument:page([video("https://media.example/list.m3u8")])})]);
+    const result = inspectPage(document);
+    assert.deepEqual(Array.from(result.videos, item => item.url), [available, null, null, null, null, null,
         "https://media.example/list.m3u8"]);
-    assert.deepEqual(Array.from(result.videos, item => item.reason), [null, "stream", "drm", "stream", "unavailable", null]);
+    assert.deepEqual(Array.from(result.videos, item => item.reason), [null, "stream", "drm", "stream", "unavailable", "notStarted", null]);
     assert.equal(result.hiddenFrames, true);
+    assert.equal(result.pageUrl, "https://media.example/watch?v=1");
     assert.equal(JSON.stringify(result).includes("private"), false);
     document.getElementsByTagName = tag => tag === "video" ? Array(99).fill(video(available)) : [];
-    assert.equal(load(world, "inspect-videos.js").videos.length, 32);
+    assert.equal(inspectPage(document).videos.length, 32);
 });
 
-test("only explicit chooser actions send a single URL, stale and protected selections are rejected", async () => {
-    const sent = [];
-    const elements = new Map();
+test("visible fullscreen cross-origin embed declarations are separate, bounded and deduplicated", () => {
+    const a = "https://embed.example/show?id=1";
+    const b = "https://embed.example/show?id=2";
+    const frames = [
+        frame({src:a, allowfullscreen:""}),
+        frame({"data-src":"//embed.example/show?id=2", allow:"autoplay; fullscreen"}),
+        frame({src:a, allow:"fullscreen"}),
+        frame({src:"   ", "data-src":b, allowfullscreen:""}, {contentDocument:page([])}),
+        frame({src:"https://embed.example/other", "data-src":b, allowfullscreen:""}),
+        frame({src:"https://embed.example/advert", allow:"not-fullscreen"}),
+        frame({src:"https://embed.example/disabled", allow:"fullscreen 'none'", allowfullscreen:""}),
+        frame({src:"https://embed.example/hidden", allowfullscreen:""}, {hidden:true}),
+        frame({src:"https://embed.example/transparent", allowfullscreen:""}, {parentElement:{style:{opacity:"0"}}}),
+        frame({src:"https://embed.example/tiny", allowfullscreen:""}, {getBoundingClientRect:()=>({width:0,height:300})}),
+        frame({src:"https://embed.example/invisible", allowfullscreen:""}, {style:{visibility:"hidden"}}),
+        frame({src:"https://embed.example/hidden2", allowfullscreen:""}, {style:{display:"none"}}),
+        frame({src:"https://embed.example/inline", srcdoc:"<video>", allowfullscreen:""}),
+        frame({src:"https://embed.example/sandboxed", sandbox:"", allowfullscreen:""}),
+        frame({src:"https://media.example/same-origin", allowfullscreen:""}),
+        frame({src:"https://embed.example/final", allowfullscreen:""})
+    ];
+    const result = inspectPage(page([], frames));
+    assert.deepEqual(Array.from(result.embeds, item => item.url), [a, b, "https://embed.example/other", "https://embed.example/final"]);
+    assert.ok(result.embeds.every(item => item.kind === "embed"));
+    assert.equal(result.videos.length, 0);
+    // Relative declarations use the actual document base URI, not a guessed host.
+    const relative = inspectPage(page([], [frame({"data-src":"/show?id=3", allowfullscreen:""})],
+        {baseURI:"https://embed.example/"}));
+    assert.equal(relative.embeds[0].url, "https://embed.example/show?id=3");
+
+    // No more than 16 embedded page candidates in a breadth-first traversal.
+    const nested = page([], Array.from({length:16}, (_, i) =>
+        frame({src:"https://other.example/embed?id=" + i, allowfullscreen:""})));
+    const many = [frame({}, {contentDocument:nested}), ...Array.from({length:20}, (_, i) =>
+        frame({src:"https://embed.example/embed?id=" + i, allowfullscreen:""}))];
+    assert.equal(inspectPage(page([], many)).embeds.length, 16);
+    const hiddenNested = frame({}, {hidden:true, contentDocument:nested});
+    assert.equal(inspectPage(page([], [hiddenNested])).embeds.length, 0);
+});
+
+test("sandbox and srcdoc ancestor chains cannot offer standalone embedded pages, but accessible video DOM stays usable", () => {
+    for (const blockedAncestor of [{sandbox:"allow-same-origin"}, {srcdoc:"<iframe>"}]) {
+        const child = page([video("https://cdn.example/accessible.mp4")], [
+            frame({src:"https://embed.example/show?id=1", allowfullscreen:""}),
+            frame({}, {contentDocument:page([], [
+                frame({src:"https://embed.example/show?id=2", allowfullscreen:""})
+            ])})
+        ]);
+        const result = inspectPage(page([], [frame(blockedAncestor, {contentDocument:child})]));
+        assert.equal(result.embeds.length, 0);
+        assert.equal(result.videos.length, 1);
+        assert.equal(result.videos[0].url, "https://cdn.example/accessible.mp4");
+    }
+});
+
+test("tiny iframe bounds and tiny ancestor bounds do not qualify as visible player page candidates", () => {
+    const url = "https://embed.example/show?id=1";
+    const attrs = {src:url, allowfullscreen:""};
+    const tooSmall = size => frame(attrs, {getBoundingClientRect:()=>size});
+    for (const size of [{width:1,height:1}, {width:159,height:90}, {width:160,height:89}])
+        assert.equal(inspectPage(page([], [tooSmall(size)])).embeds.length, 0);
+    const minimum = tooSmall({width:160,height:90});
+    assert.equal(inspectPage(page([], [minimum])).embeds[0].url, url);
+    const nested = page([], [frame(attrs)]);
+    const ancestor = frame({}, {getBoundingClientRect:()=>({width:1,height:1}), contentDocument:nested});
+    assert.equal(inspectPage(page([], [ancestor])).embeds.length, 0);
+});
+
+test("unsafe iframe declarations and opaque, private, numeric or credential-bearing URLs are never offered", () => {
+    const valid = "https://embed.example/show?id=1";
+    const bad = [
+        "about:blank", "blob:https://embed.example/opaque", "javascript:void(0)", "http://127.0.0.1/a",
+        "http://192.168.10.1/a", "https://8.8.8.8/embed", "https://[2606:4700:4700::1111]/embed",
+        "https://private.local/a", "https://user:pass@embed.example/a", "https://embed.example/a?token=private",
+        "https://embed.example/token/opaque/a", "https://embed.example/a?unknown=123",
+        "https://embed.example/a?next=https%3A%2F%2Fprivate.local",
+        "https://embed.example\\@private.local/a", "https://embed.example/a?sig=private"
+    ];
+    const frames = bad.map(src => frame({src, "data-src":valid, allowfullscreen:""}));
+    const result = inspectPage(page([], frames));
+    assert.equal(result.embeds.length, 0);
+    // A nonempty src never falls back to data-src, even if it is blocked.
+    assert.equal(JSON.stringify(result).includes("private"), false);
+    const world = vm.createContext({ URL });
+    load(world, "public-link.js");
+    assert.equal(world.uaiPublicEmbedUrl("https://0x08080808/embed"), null);
+    assert.equal(world.uaiPublicEmbedUrl("https://134744072/embed"), null);
+});
+
+function chooser() {
+    const sent = [], opened = [], elements = new Map();
     const element = id => {
-        if (!elements.has(id)) elements.set(id, { disabled: true, selectedIndex: -1, add() {}, addEventListener() {} });
+        if (!elements.has(id)) elements.set(id, {
+            disabled: true, selectedIndex: -1, options: [], textContent: "",
+            add(option) { this.options.push(option); },
+            replaceChildren() { this.options = []; this.selectedIndex = -1; },
+            addEventListener() {}
+        });
         return elements.get(id);
     };
-    const tab = { id: 8, url: "https://media.example/watch?v=1" };
-    const videos = [{url:"https://cdn.example/a.mp4"}, {url:"https://cdn.example/b.mp4", playing:true}];
+    const state = {
+        tab: { id: 8, url: "https://media.example/watch?v=1" },
+        documentId: "doc1",
+        pageUrl: "https://media.example/watch?v=1",
+        videos: [{kind:"video",url:"https://cdn.example/a.mp4"},
+            {kind:"video",url:"https://cdn.example/b.mp4", playing:true}],
+        embeds: [{kind:"embed",url:"https://embed.example/show?id=3"}],
+        beforeInspect: null
+    };
     const chrome = {
-        tabs: { query: async () => [tab] },
+        tabs: {
+            query: async () => [{...state.tab}],
+            create: async details => { opened.push({...details}); }
+        },
         scripting: { executeScript: async details => {
-            assert.equal(details.target.tabId, tab.id);
+            assert.equal(details.target.tabId, 8);
             assert.equal(details.target.allFrames, undefined);
-            return [{ result: {videos: videos.map(v => ({ ...v })), hiddenFrames: false} }];
+            if (state.beforeInspect) await state.beforeInspect();
+            return [{documentId:state.documentId, result: {
+                pageUrl:state.pageUrl,
+                videos:state.videos.map(v => ({...v})),
+                embeds:state.embeds.map(v => ({...v})),
+                hiddenFrames:false
+            }}];
         }},
         runtime: { sendNativeMessage: async (host, message) => {
             assert.equal(host, "org.kirill_semin_ai.ultimate_ai_player");
@@ -100,19 +230,101 @@ test("only explicit chooser actions send a single URL, stale and protected selec
         }},
         action: { setBadgeText:async () => {}, setTitle:async () => {} }
     };
-    const world = vm.createContext({ URL, chrome, document: { getElementById:element }, Option: class {} });
+    const world = vm.createContext({ URL, chrome, document: { getElementById:element }, Option: class {
+        constructor(text, value) { this.text = text; this.value = value; }
+    } });
     for (const file of ["public-link.js", "handoff.js", "popup.js"]) load(world, file);
-    await new Promise(resolve => setImmediate(resolve));
+    return { state, sent, opened, element, world, ready: new Promise(resolve => setImmediate(resolve)) };
+}
+
+test("only explicit chooser actions send a single URL, stale and protected selections are rejected", async () => {
+    const { state, sent, opened, element, world, ready } = chooser();
+    await ready;
     assert.deepEqual(sent, []);
+    assert.deepEqual(opened, []);
     assert.equal(element("videos").selectedIndex, 1);
-    await world.openSelection(true);
+    assert.equal(element("open-video").disabled, false);
+    assert.equal(element("open-embed").disabled, true);
+    await world.openSelection("video");
     assert.deepEqual(sent, [{url:"https://cdn.example/b.mp4"}]);
-    videos[1] = {url:null, reason:"drm"};
-    await world.openSelection(true);
+    assert.match(element("status").textContent, /Адрес передан.*Смотреть/u);
+    state.videos[1] = {kind:"video",url:null, reason:"drm"};
+    await world.openSelection("video");
     assert.equal(sent.length, 1);
-    await world.openSelection(false);
+    await world.openSelection("page");
     assert.deepEqual(sent[1], {url:"https://media.example/watch?v=1"});
-    tab.url = "https://media.example/another";
-    await world.openSelection(false);
+    state.tab.url += "#episode-2";
+    await world.openSelection("page");
     assert.equal(sent.length, 2);
+    assert.equal(element("open-page").disabled, true);
+});
+
+test("refresh preserves exact available selection and a declared page requires a deliberate browser-only action", async () => {
+    const { state, sent, opened, element, world, ready } = chooser();
+    await ready;
+    state.videos.reverse();
+    await world.refreshEntries();
+    assert.equal(element("videos").selectedIndex, 0);
+    assert.match(element("videos").options[0].text, /cdn.example/u);
+    // Embed is listed separately and never selected in place of playable direct media.
+    assert.match(element("videos").options[2].text, /Встроенная страница.*embed.example/u);
+    element("videos").selectedIndex = 2;
+    await world.openSelection("video");
+    assert.deepEqual(sent, []);
+    await world.openSelection("embed");
+    assert.deepEqual(opened, [{url:"https://embed.example/show?id=3", active:true}]);
+    assert.deepEqual(sent, []);
+    state.embeds[0].url = "https://embed.example/show?id=4";
+    await world.openSelection("embed");
+    assert.equal(opened.length, 1);
+    await world.refreshEntries();
+    assert.equal(element("videos").selectedIndex, 0);
+    assert.equal(sent.length, 0);
+});
+
+test("tab switch while inspecting, same-tab episode changes and document replacement prevent dispatch", async () => {
+    for (const mutation of [
+        state => {state.tab.id = 9;},
+        state => {state.tab.url += "#other-episode";},
+        state => {state.tab.url = "https://media.example/watch?v=2";},
+        state => {state.documentId = "doc2";}
+    ]) {
+        const { state, sent, opened, world, ready } = chooser();
+        await ready;
+        state.beforeInspect = async () => mutation(state);
+        await world.openSelection("video");
+        assert.deepEqual(sent, []);
+        assert.deepEqual(opened, []);
+    }
+    const { state, sent, element, world, ready } = chooser();
+    await ready;
+    state.beforeInspect = async () => {state.tab.url += "#other-episode";};
+    await world.refreshEntries();
+    assert.equal(element("videos").options.length, 0);
+    assert.equal(element("refresh").disabled, true);
+    assert.deepEqual(sent, []);
+});
+
+test("refresh and send are serialized, and selection kind/index is rechecked despite async refresh", async () => {
+    const { state, sent, opened, element, world, ready } = chooser();
+    await ready;
+    let resume;
+    state.beforeInspect = () => new Promise(resolve => {resume = resolve;});
+    const pending = world.refreshEntries();
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(element("videos").disabled, true);
+    await world.openSelection("video");
+    await world.refreshEntries();
+    assert.deepEqual(sent, []);
+    assert.deepEqual(opened, []);
+    state.beforeInspect = null;
+    resume();
+    await pending;
+    // A new row at the previously selected index is not the selected media.
+    state.videos.reverse();
+    await world.openSelection("video");
+    assert.deepEqual(sent, []);
+    await world.refreshEntries();
+    await world.openSelection("video");
+    assert.deepEqual(sent, [{url:"https://cdn.example/b.mp4"}]);
 });

@@ -46,3 +46,13 @@ function uaiPublicUrl(value, media = false) {
         return null;
     }
 }
+
+// A declared iframe page is a browser navigation, not a media stream.
+// No launcher DNS check precedes it: exclude IP literals altogether and use
+// the same conservative query/credential filter as for discovered media.
+function uaiPublicEmbedUrl(value) {
+    const url = uaiPublicUrl(value, true);
+    if (!url) return null;
+    const host = new URL(url).hostname;
+    return host.startsWith("[") || /^\d+(?:\.\d+){3}$/u.test(host) ? null : url;
+}
