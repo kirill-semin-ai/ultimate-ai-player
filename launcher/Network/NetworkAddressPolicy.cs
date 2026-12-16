@@ -1,10 +1,13 @@
 using System.Net;
 using System.Net.Sockets;
+using System.Net.NetworkInformation;
 using UltimateAiPlayer.Core;
 
 namespace UltimateAiPlayer.Network;
 
-internal sealed class NetworkAddressPolicy(Func<IPAddress, bool>? allowedAddress = null)
+internal sealed class NetworkAddressPolicy(Func<IPAddress, bool>? allowedAddress = null,
+    Func<string, CancellationToken, Task<IPAddress[]>>? lookup = null, Func<bool>? available = null,
+    TimeSpan? dnsTimeout = null)
 {
     public static Uri Parse(string source)
     {
@@ -27,21 +30,35 @@ internal sealed class NetworkAddressPolicy(Func<IPAddress, bool>? allowedAddress
             throw UnsafeAddress();
 
         IPAddress[] addresses;
+        using var budget = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        budget.CancelAfter(dnsTimeout ?? TimeSpan.FromSeconds(5));
         try
         {
-            addresses = IPAddress.TryParse(host, out var ip) ? [ip] : await Dns.GetHostAddressesAsync(host, ct);
+            addresses = IPAddress.TryParse(host, out var ip) ? [ip] :
+                await (lookup ?? Dns.GetHostAddressesAsync)(host, budget.Token).WaitAsync(budget.Token);
         }
-        catch (SocketException)
+        catch (OperationCanceledException) when (!ct.IsCancellationRequested)
         {
-            throw new ResolveException(ResolveError.Network, "Не удалось определить адрес видеосервера.");
+            throw NetworkFault.Error(IsOnline() ? ResolveError.DnsTimeout : ResolveError.Offline);
+        }
+        catch (SocketException ex)
+        {
+            throw NetworkFault.Error(!IsOnline() ? ResolveError.Offline : ex.SocketErrorCode switch
+            {
+                SocketError.HostNotFound or SocketError.NoData => ResolveError.DnsNotFound,
+                SocketError.TimedOut => ResolveError.DnsTimeout,
+                _ => ResolveError.DnsTemporary
+            });
         }
 
         if (addresses.Length == 0)
-            throw new ResolveException(ResolveError.Network, "Не удалось определить адрес видеосервера.");
+            throw NetworkFault.Error(ResolveError.DnsNotFound);
         if (addresses.Any(address => !(allowedAddress ?? IsPublic)(address)))
             throw UnsafeAddress();
         return addresses;
     }
+
+    internal bool IsOnline() => (available ?? NetworkInterface.GetIsNetworkAvailable)();
 
     internal static bool IsPublic(IPAddress address)
     {

@@ -13,12 +13,14 @@
     <Version>0.4.1</Version>
   </PropertyGroup>
   <ItemGroup>
+    <ProjectReference Include="../Maintenance/UltimateAiPlayer.Maintenance.csproj" />
     <ProjectReference Include="../Core/UltimateAiPlayer.Core.csproj"/>
     <EmbeddedResource Include="../../Install-Launcher.ps1" LogicalName="Install-Launcher.ps1" />
     <EmbeddedResource Include="../../Rollback-Launcher.ps1" LogicalName="Rollback-Launcher.ps1" />
     <EmbeddedResource Include="Uninstall-Launcher.ps1" LogicalName="Uninstall-Launcher.ps1" />
     <EmbeddedResource Include="../Installer/Launcher.Install.psm1" LogicalName="Launcher.Install.psm1" />
     <EmbeddedResource Include="$(SetupPayloadPath)" LogicalName="SetupPayload.zip" Condition="'$(SetupPayloadPath)' != ''" />
+    <Compile Remove="Downloads.cs;SetupCatalog.cs;SetupFiles.cs" />
     <AssemblyMetadata Include="SetupPayloadSHA256" Value="$(SetupPayloadSHA256)" />
   </ItemGroup>
 </Project>

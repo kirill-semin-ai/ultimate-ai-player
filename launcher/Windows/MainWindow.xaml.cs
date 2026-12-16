@@ -88,16 +88,24 @@ public partial class MainWindow : Window
 
     private async void WindowLoaded(object sender, RoutedEventArgs e)
     {
-        await ApplyStateAsync(_store.Load);
+        var restored = await ApplyStateAsync(_store.LoadForStartup);
         if (_closing)
             return;
         LoadSettingsFields();
         LoadQueue();
+        if (restored is null)
+        {
+            Navigation.SelectedItem = DiagnosticsTab;
+            DiagnosticsStatus.Text = "Не удалось прочитать сохранённые данные. Нажмите «Диагностика и восстановление».";
+        }
         _browserInbox = new BrowserInbox(ReceiveBrowserLinkAsync);
         DisplayLastUpdateResult();
         _updateWork = CheckUpdatesAsync();
-        SourceInput.Focus();
-        ShowWelcomeIfPending();
+        if (restored is not null)
+        {
+            SourceInput.Focus();
+            ShowWelcomeIfPending();
+        }
     }
 
     private void NavigationChanged(object sender, SelectionChangedEventArgs e)
@@ -311,11 +319,15 @@ public partial class MainWindow : Window
 
         using var cancellation = new CancellationTokenSource();
         _playbackCancellation = cancellation;
+        _componentRepairAttempted = false;
+        _retrySource = null;
+        PlaybackVisit? activeVisit = null;
         SetBusyButtons();
         PreparePlaybackDisplay();
         try
         {
-            if (episode is null && resumeSeconds == 0 && await OpenPlaylistAsync(source, cancellation.Token))
+            if (episode is null && resumeSeconds == 0 && await WithComponentRepairAsync(
+                () => OpenPlaylistAsync(source, cancellation.Token), _state.Settings, cancellation))
                 return;
 
             do
@@ -331,7 +343,8 @@ public partial class MainWindow : Window
                 if (episode is not null)
                     ActivateQueueEpisode(episode);
                 var visit = new PlaybackVisit(source, resumeSeconds, episode is null && _explicitMode, settings.Mode, episode);
-                var ended = await PlayOneAsync(settings, visit, cancellation);
+                activeVisit = visit;
+                var ended = await WithComponentRepairAsync(() => PlayOneAsync(settings, visit, cancellation), settings, cancellation);
                 episode = episode is not null && !cancellation.IsCancellationRequested
                     ? _queue.AfterCompletion(episode.Id, ended == PlaybackEndKind.NaturalEnd)
                     : null;
@@ -363,6 +376,12 @@ public partial class MainWindow : Window
         }
         finally
         {
+            if (_playbackIssueTerminal)
+            {
+                _retrySource = source;
+                _retryPosition = activeVisit?.Position ?? resumeSeconds;
+                _retryEpisode = episode;
+            }
             _playbackCancellation = null;
             _activeQueueId = null;
             _explicitMode = false;
@@ -423,6 +442,8 @@ public partial class MainWindow : Window
             return;
 
         PlaybackStatus.Text = DiagnosticPrivacy.SafeText(update.Status, "Воспроизведение");
+        if (visit.Started)
+            WorkProgress.Visibility = update.Started || update.Notice is not null ? Visibility.Collapsed : Visibility.Visible;
         if (update.Notice is { } notice)
             ShowPlaybackIssue(notice, terminal: false);
         if (update.SelectedQuality is { } selected)
@@ -524,26 +545,13 @@ public partial class MainWindow : Window
         IssueDetail.Visibility = terminal ? Visibility.Collapsed : Visibility.Visible;
         IssueRecommendation.Text = issue.Recommendation;
         PlaybackIssue.Visibility = Visibility.Visible;
+        PlaybackProxyButton.Visibility = IsProxyFailure(issue) ? Visibility.Visible : Visibility.Collapsed;
         UpdateOriginalRetry();
         RefreshDiagnostics();
     }
 
-    private static PlaybackFailure ResolveFailure(ResolveException error, string stage = "Проверка источника")
-    {
-        var recommendation = error.Reason switch
-        {
-            ResolveError.InvalidInput => "Введите ссылку HTTP/HTTPS или выберите существующий локальный файл.",
-            ResolveError.UnsafeAddress => "Укажите публичный адрес HTTP/HTTPS или выберите локальный файл.",
-            ResolveError.AccessDenied => "Проверьте доступ к исходной странице в браузере.",
-            ResolveError.RateLimited => "Подождите и повторите запуск.",
-            ResolveError.MissingDependency => "Проверьте компоненты в разделе «Диагностика».",
-            ResolveError.Network or ResolveError.Timeout => "Проверьте подключение и настройки прокси, затем повторите запуск.",
-            ResolveError.NoFormats or ResolveError.Unsupported => "Откройте исходную страницу в браузере или выберите другой источник.",
-            _ => "Запустите проверку компонентов и скопируйте сведения об ошибке."
-        };
-        return new PlaybackFailure($"RESOLVE_{error.Reason.ToString().ToUpperInvariant()}", stage,
-            error.GetType().Name, error.Message, recommendation);
-    }
+    private static PlaybackFailure ResolveFailure(ResolveException error, string stage = "source.resolution") =>
+        RecoveryEngine.ToFailure(error, stage);
 
     private static PlaybackFailure UnexpectedFailure(Exception error, string stage) =>
         new("UNEXPECTED_ERROR", stage, error.GetType().Name,
@@ -557,6 +565,11 @@ public partial class MainWindow : Window
         WatchButton.IsEnabled = !busy && !_closing && !string.IsNullOrWhiteSpace(SourceInput.Text);
         CancelButton.IsEnabled = _playbackCancellation is { IsCancellationRequested: false };
         OpenBrowserButton.IsEnabled = PlayerApplication.BrowserUri(SourceInput.Text.Trim()) is not null;
+        CancelDiagnosticsButton.IsEnabled = _diagnosticCancellation is { IsCancellationRequested: false };
+        RecoverPlaybackButton.IsEnabled = OpenMaintenanceButton.IsEnabled = !busy && !_closing;
+        RetryAfterDiagnosticsButton.Visibility = _retrySource is not null && _retrySource == SourceInput.Text.Trim() ?
+            Visibility.Visible : Visibility.Collapsed;
+        RetryAfterDiagnosticsButton.IsEnabled = !busy && !_closing;
         DiagnoseButton.IsEnabled = UpdateButton.IsEnabled = RestoreYtDlpButton.IsEnabled = !busy && !_closing;
         UpdateOriginalRetry();
         UpdateHistoryButtons();
@@ -747,9 +760,9 @@ public partial class MainWindow : Window
             });
             return state;
         }
-        catch (Exception error) when (error is IOException or UnauthorizedAccessException or System.Text.Json.JsonException)
+        catch (Exception error) when (error is IOException or InvalidDataException or UnauthorizedAccessException or System.Text.Json.JsonException)
         {
-            await Dispatcher.InvokeAsync(() => WindowStatus.Text = "Не удалось прочитать или сохранить локальные данные.");
+            await Dispatcher.InvokeAsync(() => WindowStatus.Text = "Не удалось прочитать или сохранить локальные данные. Откройте «Диагностика и восстановление».");
             return null;
         }
     }
@@ -780,6 +793,8 @@ public partial class MainWindow : Window
         _diagnosticCancellation = cancellation;
         SetBusyButtons();
         var settings = _state.Settings;
+        _diagnosticItems = [];
+        RefreshDiagnostics();
         DiagnosticsStatus.Text = action switch
         {
             DependencyAction.Update => "Проверка и обновление yt-dlp…",
@@ -788,6 +803,11 @@ public partial class MainWindow : Window
         };
         try
         {
+            if (action == DependencyAction.Check)
+            {
+                await DiagnoseAndRepairAsync(cancellation);
+                return;
+            }
             if (action == DependencyAction.Update)
                 await _app.UpdateYtDlpAsync(settings, cancellation.Token);
             if (action == DependencyAction.Restore)
@@ -832,6 +852,7 @@ public partial class MainWindow : Window
         DiagnosticList.ItemsSource = DiagnosticPrivacy.Items(_diagnosticItems, _lastError);
         ExportButton.IsEnabled = DiagnosticList.Items.Count > 0;
         CopyLastIssueButton.IsEnabled = _lastError is not null;
+        DiagnosticProxyButton.Visibility = IsProxyFailure(_lastError) ? Visibility.Visible : Visibility.Collapsed;
     }
 
     private async void ExportClicked(object sender, RoutedEventArgs e)

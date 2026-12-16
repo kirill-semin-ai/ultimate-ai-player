@@ -1,6 +1,6 @@
 using System.Diagnostics;
 using System.IO;
-using System.IO.Compression;
+using UltimateAiPlayer.Maintenance;
 using System.Net;
 using System.Net.Http;
 using System.Reflection;
@@ -91,7 +91,13 @@ internal sealed class Deployment : IDisposable
         var isFirstInstallation = !existingPreferences && !File.Exists(executable) &&
             !Directory.Exists(Path.Combine(target, "transactions")) &&
             !File.Exists(Path.Combine(target, "welcome.seen"));
+        await new ComponentTransaction(ManagedSetup.Tools).RecoverAsync();
         var plan = Plan(includeAi);
+        var expected = plan.Missing.Concat(ComponentInventory.Assets.Where(asset =>
+            asset == SetupCatalog.Player ? plan.ManagedPlayer :
+            asset == SetupCatalog.Span || asset == SetupCatalog.Rife ? plan.ManagedPlayer && includeAi :
+            Directory.Exists(Path.Combine(ManagedSetup.Tools, asset.Id))));
+        plan = plan with { Missing = await ComponentMaintenance.NeededAsync(expected, ct) };
         long downloadBytes = Remaining(plan);
         CheckSpace(target, downloadBytes, plan.Missing.Count > 0);
 
@@ -124,9 +130,10 @@ internal sealed class Deployment : IDisposable
                 if (asset == SetupCatalog.Extractor)
                     extractor = file;
                 else
-                    await InstallAssetAsync(asset, file, extractor, stage, ct);
+                    await ComponentMaintenance.InstallAssetAsync(asset, file, extractor, stage, ct);
             }
 
+            if (plan.ManagedPlayer && includeAi) ComponentMaintenance.RecordAiSelection();
             var player = plan.Player ?? ManagedPlayer;
             if (!SetupFiles.ValidPlayer(player))
                 throw new SetupFailure("The installed mpv-AnimeJaNai 3.13.0 files could not be verified.", "Не удалось проверить установленный mpv-AnimeJaNai 3.13.0.");
@@ -284,86 +291,6 @@ internal sealed class Deployment : IDisposable
             !sameDrive && Free(target) < AppReserve)
             throw new SetupFailure("There is not enough disk space for setup and temporary files.",
                 "Недостаточно места для установки и временных файлов.");
-    }
-
-    private static async Task InstallAssetAsync(Asset asset, string file, string? extractor, string stage, CancellationToken ct)
-    {
-        if (asset == SetupCatalog.Span)
-        {
-            AddModel(file, SetupCatalog.SpanFile);
-            return;
-        }
-        var expanded = Path.Combine(stage, asset.Id);
-        Directory.CreateDirectory(expanded);
-        if (asset == SetupCatalog.YtDlp)
-            File.Copy(file, Path.Combine(expanded, asset.FileName));
-        else if (file.EndsWith(".zip", StringComparison.OrdinalIgnoreCase))
-            ZipFile.ExtractToDirectory(file, expanded);
-        else
-        {
-            var extraction = await SetupFiles.RunAsync(extractor!, expanded, ["x", file, "-y", "-bso0", "-bsp0"], ct);
-            if (extraction.ExitCode != 0)
-                throw new SetupFailure("The verified archive could not be extracted.", "Не удалось распаковать проверенный архив.");
-        }
-        _ = SetupFiles.Tree(expanded).Count();
-
-        if (asset == SetupCatalog.Rife)
-        {
-            var model = Path.Combine(expanded, SetupCatalog.RifeFile);
-            if (!await Downloads.MatchesAsync(model, SetupCatalog.RifeHash, ct))
-                throw new SetupFailure("The RIFE model failed its SHA-256 check.", "Контрольная сумма SHA-256 модели RIFE не совпала.");
-            AddModel(model, SetupCatalog.RifeFile);
-            return;
-        }
-
-        var source = asset == SetupCatalog.Player ? Path.Combine(expanded, "mpv-upscale-2x_animejanai-v3.13.0") :
-            asset == SetupCatalog.FFmpeg ? Path.Combine(expanded, "ffmpeg-8.1-essentials_build") : expanded;
-        var required = asset == SetupCatalog.Player ? "mpv.exe" : asset == SetupCatalog.FFmpeg ? "bin/ffmpeg.exe" :
-            asset == SetupCatalog.PowerShell ? "pwsh.exe" : asset == SetupCatalog.Deno ? "deno.exe" : "yt-dlp.exe";
-        if (!File.Exists(Path.Combine(source, required)) || asset == SetupCatalog.Player && !SetupFiles.ValidPlayer(source) ||
-            asset == SetupCatalog.FFmpeg && !File.Exists(Path.Combine(source, "bin", "ffprobe.exe")))
-            throw new SetupFailure("The archive does not contain the expected component.", "В архиве отсутствует ожидаемый компонент.");
-
-        ct.ThrowIfCancellationRequested();
-        var destination = SetupFiles.EnsureLocal(Path.Combine(ManagedSetup.Tools, asset.Id));
-        if (Directory.Exists(destination) && asset == SetupCatalog.Player)
-        {
-            // Restore missing files in our portable directory without replacing configuration, models or user changes.
-            foreach (var item in SetupFiles.Tree(source))
-            {
-                ct.ThrowIfCancellationRequested();
-                var saved = SetupFiles.EnsureLocal(Path.Combine(destination, Path.GetRelativePath(source, item.FullName)));
-                if (item is DirectoryInfo) Directory.CreateDirectory(saved);
-                else if (!File.Exists(saved)) File.Copy(item.FullName, saved);
-            }
-            return;
-        }
-        if (!Directory.Exists(destination))
-        {
-            Directory.Move(source, destination);
-            return;
-        }
-        // Only managed tools can reach this path. Move an incomplete copy aside before replacing it.
-        var backup = destination + ".previous-" + Guid.NewGuid().ToString("N");
-        Directory.Move(destination, backup);
-        try { Directory.Move(source, destination); }
-        catch { Directory.Move(backup, destination); throw; }
-    }
-
-    private static void AddModel(string file, string relative)
-    {
-        var target = SetupFiles.EnsureLocal(Path.Combine(ManagedPlayer, relative));
-        Directory.CreateDirectory(Path.GetDirectoryName(target)!);
-        if (!File.Exists(target))
-        {
-            var pending = target + "." + Guid.NewGuid().ToString("N") + ".tmp";
-            try
-            {
-                File.Copy(file, pending);
-                File.Move(pending, target, overwrite: false);
-            }
-            finally { File.Delete(pending); }
-        }
     }
 
     private static void MountInstallScripts(string stage)

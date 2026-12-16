@@ -48,7 +48,9 @@ var native = PlaybackPolicy.Select(PlaybackMode.Auto, new(3840, 2160, 24, VideoC
 CheckPlan(native, AiTargetResolution.FullHd, null, 3840, 2160, false);
 var anime = PlaybackPolicy.Select(PlaybackMode.Anime, fullHd, true, true);
 CheckPlan(anime, AiTargetResolution.FullHd, null, null, null, false);
+HardwareChecks.Run();
 Console.WriteLine($"{checks} playback policy checks passed.");
+await RecoveryCases.RunAsync();
 
 void Check(VideoSource video, PlaybackMode mode, ActiveProfile profile, int? width, int? height, double? fps,
     bool cinemaReady = true, bool animeReady = true)

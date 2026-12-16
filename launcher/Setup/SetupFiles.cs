@@ -49,34 +49,9 @@ internal static class SetupFiles
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException) { return false; }
     }
 
-    public static async Task<(int ExitCode, string Output, string Error)> RunAsync(string program, string directory,
-        IEnumerable<string> arguments, CancellationToken ct)
-    {
-        var info = new ProcessStartInfo(program)
-        {
-            WorkingDirectory = directory, UseShellExecute = false, CreateNoWindow = true,
-            RedirectStandardOutput = true, RedirectStandardError = true,
-            StandardOutputEncoding = Encoding.UTF8, StandardErrorEncoding = Encoding.UTF8
-        };
-        foreach (var arg in arguments)
-            info.ArgumentList.Add(arg);
-        using var process = Process.Start(info) ?? throw new IOException("Process did not start.");
-        try
-        {
-            var output = process.StandardOutput.ReadToEndAsync(ct);
-            var error = process.StandardError.ReadToEndAsync(ct);
-            await Task.WhenAll(output, error, process.WaitForExitAsync(ct));
-            return (process.ExitCode, await output, await error);
-        }
-        finally
-        {
-            if (!process.HasExited)
-            {
-                process.Kill(entireProcessTree: true);
-                await process.WaitForExitAsync();
-            }
-        }
-    }
+    public static Task<(int ExitCode, string Output, string Error)> RunAsync(string program, string directory,
+        IEnumerable<string> arguments, CancellationToken ct) =>
+        UltimateAiPlayer.Core.LocalToolProcess.RunAsync(program, directory, arguments, ct);
 
     public static void DeleteTemporary(string directory)
     {

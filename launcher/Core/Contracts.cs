@@ -5,12 +5,15 @@ public enum PlaybackMode { Auto, Cinema, Anime, Original }
 public enum ResolveError
 {
     InvalidInput, Unsupported, AccessDenied, RateLimited, Network, MissingDependency,
-    Timeout, NoFormats, UnsafeAddress, Unknown
+    Timeout, NoFormats, UnsafeAddress, Unknown,
+    DnsNotFound, DnsTemporary, DnsTimeout, Offline, ServerUnreachable, Ipv4Unavailable, Ipv6Unavailable,
+    SystemProxy, ManualProxy, Tls, NetworkChanged, HttpNotFound, HttpServer, ApplicationFault, StreamInterrupted
 }
 
 public sealed class ResolveException(ResolveError reason, string message) : Exception(message)
 {
     public ResolveError Reason { get; } = reason;
+    public DateTimeOffset? RetryAtUtc { get; init; }
 }
 
 public sealed record ResolverOptions(string PlayerRoot, string? Proxy = null);

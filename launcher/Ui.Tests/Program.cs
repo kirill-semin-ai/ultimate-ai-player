@@ -135,6 +135,53 @@ finally
         Directory.Delete(directory, recursive: true);
 }
 
+var repairProfile = Directory.CreateTempSubdirectory("ultimate-ai-configuration-");
+try
+{
+    var store = new LocalStateStore(repairProfile.FullName);
+    var flags = LauncherState.Default.Settings with { AiTarget = AiTargetResolution.Qhd, Quality = VideoQuality.P720 };
+    store.SaveSettings(flags, rememberModes: true);
+    store.AddHistory(watch, 53, DateTimeOffset.UtcNow);
+    var path = Path.Combine(repairProfile.FullName, "state.json");
+    var original = File.ReadAllBytes(path);
+    File.WriteAllText(path, "{incomplete");
+    var loaded = new LocalStateStore(repairProfile.FullName).LoadForStartup();
+    Verify(loaded.Settings == flags && loaded.History.Single().PositionSeconds == 53 &&
+        File.ReadAllBytes(path).SequenceEqual(original), "Restart restores the last saved configuration byte for byte.");
+    store.ClearHistory();
+    Verify(!File.ReadAllText(path + ".recovery").Contains("dQw4w9WgXcQ"), "Removing private history also replaces the recovery copy.");
+    var rendering = Path.Combine(repairProfile.FullName, "rendering.json");
+    File.Delete(rendering);
+    _ = store.RepairConfiguration(default);
+    Verify(store.Load().Settings.AiTarget == AiTargetResolution.Qhd, "Explicit repair recovers a missing preference file.");
+    File.WriteAllText(path, "broken-state");
+    var invalidSnapshot = File.ReadAllBytes(path + ".recovery");
+    invalidSnapshot[0] ^= 1;
+    File.WriteAllBytes(path + ".recovery", invalidSnapshot);
+    try { store.LoadForStartup(); throw new InvalidOperationException("Startup accepted a corrupt snapshot."); }
+    catch (InvalidDataException) { }
+    Verify(File.ReadAllText(path) == "broken-state", "A checksum mismatch blocks automatic configuration replacement.");
+    try { store.RepairConfiguration(new CancellationToken(true)); throw new InvalidOperationException("Repair ignored cancellation."); }
+    catch (OperationCanceledException) { }
+    Verify(File.ReadAllText(path) == "broken-state", "Cancelled repair leaves user configuration intact.");
+    var outcome = store.RepairConfiguration(default);
+    Verify(outcome.Contains("Повреждённые файлы") && store.Load().Settings.AiTarget == AiTargetResolution.Qhd &&
+        repairProfile.EnumerateFiles("damaged-*.json").Any(file => File.ReadAllText(file.FullName) == "broken-state"),
+        "Repair preserves unreadable bytes, initializes only the damaged part and reports incomplete recovery.");
+    Verify(store.RepairConfiguration(default) == "Файлы конфигурации в порядке.", "Repeated configuration repair is idempotent.");
+    if (!OperatingSystem.IsWindows())
+    {
+        var victim = Path.Combine(repairProfile.FullName, "untouched.txt");
+        File.WriteAllText(victim, "untouched");
+        File.Delete(rendering);
+        File.CreateSymbolicLink(rendering, victim);
+        try { store.RepairConfiguration(default); throw new InvalidOperationException("Repair followed a symbolic link."); }
+        catch (IOException) { }
+        Verify(File.ReadAllText(victim) == "untouched", "Repair refuses redirected configuration without touching its target.");
+    }
+}
+finally { repairProfile.Delete(recursive: true); }
+
 var error = new PlaybackFailure("IPC_COMMAND_REJECTED", "Управление плеером", "MpvCommandException",
     "Плеер отклонил команду.", "Проверьте установленную версию плеера.", 17, "load-script",
     [.. Enumerable.Range(1, 20).Select(index => $"Событие {index:00}"),

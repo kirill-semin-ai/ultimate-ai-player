@@ -193,11 +193,24 @@ internal static class PlaybackConvenience
         using var stop = CancellationTokenSource.CreateLinkedTokenSource(deadline.Token);
         using var server = new InterruptedStream(await File.ReadAllBytesAsync(fixture, deadline.Token));
         var policy = new NetworkAddressPolicy(IPAddress.IsLoopback);
-        var app = TestApp(data, policy);
+        var routeCount = 0;
+        GuardedMediaProxy? firstRoute = null;
+        var options = new PlaybackTestOptions(DataDirectory: data, Headless: true, AllowNativeUnix: !OperatingSystem.IsWindows());
+        var app = new PlayerApplication(new UniversalLinkResolver(policy), _ =>
+        {
+            routeCount++;
+            var route = new GuardedMediaProxy(policy);
+            firstRoute ??= route;
+            return route;
+        }, options);
         var updates = new ProgressLog();
         var playing = app.PlayAsync(new PlaybackRequest(server.Source, settings), updates, stop.Token);
         var first = await updates.WaitForAsync(update => update.Started && update.PositionSeconds is >= 0.5,
             playing, deadline.Token);
+        // Trigger the same invalidation that follows Windows NetworkAddressChanged, then
+        // interrupt the actual TCP stream without touching host adapters or DNS settings.
+        firstRoute!.RefreshConnections();
+        Program.Check(firstRoute.NetworkChangedSinceAttempt, "The original playback route was not invalidated.");
         server.DropConnection();
         var recovery = await updates.WaitForAsync(update => update.Status.Contains("Восстановление соединения", StringComparison.Ordinal),
             playing, deadline.Token);
@@ -208,7 +221,8 @@ internal static class PlaybackConvenience
             try { _ = await playing; }
             catch (OperationCanceledException) when (stop.IsCancellationRequested && !deadline.IsCancellationRequested)
             {
-                Program.Check(server.HeadRequests == 1, "Cancellation still retried resolution.");
+                Program.Check(server.HeadRequests == 1 && routeCount == 1,
+                    "Cancellation still retried resolution or opened another proxy route.");
                 Console.WriteLine("PASS cancellation stops recovery before requesting another source.");
                 return;
             }
@@ -216,13 +230,13 @@ internal static class PlaybackConvenience
         }
 
         var completion = await playing;
-        Program.Check(server.HeadRequests == 2 && completion.Kind == PlaybackEndKind.NaturalEnd &&
+        Program.Check(server.HeadRequests == 2 && routeCount == 2 && completion.Kind == PlaybackEndKind.NaturalEnd &&
             completion.DurationSeconds is >= 5.5, "The initial interruption did not resolve a fresh stream and reach true EOF.");
         var snapshots = updates.Snapshots();
         var afterRecovery = snapshots.SkipWhile(item => item != recovery).Skip(1).FirstOrDefault(item => item.Started);
         Program.Check(afterRecovery?.PositionSeconds >= recovery.PositionSeconds - 0.5,
             "The new mpv process started at the beginning of the interrupted video.");
-        Console.WriteLine("PASS truncated HTTP stream re-resolves once, resumes from observed position, and finishes naturally.");
+        Console.WriteLine("PASS truncated HTTP stream opens a new guarded connection, re-resolves once, resumes from observed position, and finishes naturally.");
     }
 
     internal static async Task VerifyTransferLimitAsync(string data, PlayerSettings settings, string fixture)

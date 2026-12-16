@@ -4,6 +4,7 @@ using System.Security.Cryptography;
 using System.Text.RegularExpressions;
 using System.Text.Json;
 using UltimateAiPlayer.Core;
+using UltimateAiPlayer.Maintenance;
 
 namespace UltimateAiPlayer.Network;
 
@@ -27,6 +28,12 @@ public sealed partial class DependencyManager
         var fileName = OperatingSystem.IsWindows() ? name + ".exe" : name;
         if (name == "yt-dlp" && TryFile(ManagedDirectory, fileName) is { } managed)
             return managed;
+        // A dedicated pinned yt-dlp includes EJS. The older copy bundled within our
+        // managed mpv directory must not take priority over a repaired dedicated copy.
+        if (name == "yt-dlp" && OperatingSystem.IsWindows() &&
+            string.Equals(Path.TrimEndingDirectorySeparator(playerRoot), ManagedSetup.Player, StringComparison.OrdinalIgnoreCase) &&
+            TryFile(Path.Combine(ManagedSetup.Tools, "yt-dlp"), fileName) is { } bundled)
+            return bundled;
         if (IsLocalAbsolutePath(playerRoot))
         {
             foreach (var folder in new[] { playerRoot, Path.Combine(playerRoot, "portable_config"), Path.Combine(playerRoot, "bin") })
@@ -53,7 +60,7 @@ public sealed partial class DependencyManager
     private static string? TryFile(string folder, string name)
     {
         var file = Path.Combine(folder, name);
-        if (!File.Exists(file))
+        if (!File.Exists(file) || !ManagedExecutable.Available(file))
             return null;
         if (name == "pwsh.exe")
         {
@@ -97,7 +104,14 @@ public sealed partial class DependencyManager
                 tasks.Add(ProbeModelAsync(root, model.GetProperty("directory").GetString()!, name,
                     model.GetProperty("sha256").GetString()!, cancellationToken));
         }
-        return await Task.WhenAll(tasks);
+        var rows = await Task.WhenAll(tasks);
+        var deno = Array.FindIndex(rows, row => row.Name == "Deno");
+        var node = Array.FindIndex(rows, row => row.Name == "Node.js");
+        if (rows[deno].Ready && !rows[node].Ready)
+            rows[node] = rows[node] with { Ready = true, Detail = "Не требуется: используется совместимый Deno." };
+        else if (rows[node].Ready && !rows[deno].Ready)
+            rows[deno] = rows[deno] with { Ready = true, Detail = "Не требуется: используется совместимый Node.js." };
+        return rows;
     }
 
     private static DependencyStatus ProbeMpv(string root)
@@ -282,6 +296,7 @@ public sealed partial class DependencyManager
             if (verified.Code != 0 || !ReleaseVersion().IsMatch(version))
                 throw new ResolveException(ResolveError.Unsupported, "Проверенный файл yt-dlp не запустился.");
             ct.ThrowIfCancellationRequested();
+            ManagedExecutable.RecordVerifiedYtDlp(expected);
             if (File.Exists(path))
                 File.Replace(candidate, path, Path.Combine(ManagedDirectory, BackupName));
             else

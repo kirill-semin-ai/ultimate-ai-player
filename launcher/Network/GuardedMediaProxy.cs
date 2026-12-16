@@ -1,5 +1,6 @@
 using System.Net;
 using System.Net.Sockets;
+using System.Net.NetworkInformation;
 using System.Text;
 using UltimateAiPlayer.Core;
 
@@ -14,12 +15,41 @@ public sealed class GuardedMediaProxy : IDisposable
     private readonly CancellationTokenSource lifetime = new();
     private readonly SemaphoreSlim connections = new(32);
     private readonly NetworkAddressPolicy policy;
-    private readonly IWebProxy? systemProxy;
+    private readonly bool useSystemProxy;
+    private readonly PinnedAddresses pins;
+    private long attempt;
+    private readonly object failureLock = new();
+    private ResolveException? lastNetworkFailure;
+    private int attemptGeneration;
+
+    public bool NetworkChangedSinceAttempt => pins.Generation != Volatile.Read(ref attemptGeneration);
+    public ResolveException? LastNetworkFailure { get { lock (failureLock) return lastNetworkFailure; } }
+
+    public void BeginNetworkAttempt()
+    {
+        lock (failureLock)
+        {
+            attempt++;
+            lastNetworkFailure = null;
+            Volatile.Write(ref attemptGeneration, pins.Generation);
+        }
+    }
+
+    private void SetFailure(long requestAttempt, ResolveException? error)
+    {
+        lock (failureLock)
+            if (attempt == requestAttempt) lastNetworkFailure = error;
+    }
+
+    public void RefreshConnections() => pins.Refresh();
+    private void OnNetworkChanged(object? sender, EventArgs args) => RefreshConnections();
+    internal Task<IPAddress[]> CheckAddressAsync(Uri uri, CancellationToken ct) => pins.GetAsync(uri, ct);
     private readonly Uri? manualProxy;
     private readonly Task acceptLoop;
     private int disposed;
 
     private static readonly OriginRateLimits RateLimits = new();
+    private static readonly OriginRateLimits ServicePauses = new();
 
     private readonly object rateLock = new();
     private DateTimeOffset observedUntil;
@@ -31,6 +61,26 @@ public sealed class GuardedMediaProxy : IDisposable
         if (!Uri.TryCreate(source, UriKind.Absolute, out var uri) || uri.Scheme is not ("http" or "https"))
             return null;
         return RetryAt(uri);
+    }
+
+    public ResolveException? GetPendingFailure(string source)
+    {
+        if (!Uri.TryCreate(source, UriKind.Absolute, out var uri) || uri.Scheme is not ("http" or "https")) return null;
+        if (RetryAt(uri) is { } retry) return RateLimitError(retry);
+        return ServicePauses.Get(uri) is { } until ? ServicePause(until) : null;
+    }
+
+    private static ResolveException ServicePause(DateTimeOffset until) => new(ResolveError.HttpServer,
+        $"Видеосервер временно недоступен (HTTP 503). Следующая попытка с {until.UtcDateTime:yyyy-MM-dd HH:mm:ss 'UTC'}.")
+        { RetryAtUtc = until };
+
+    internal ResolveException ResponseError(Uri target, HttpStatusCode code, string? retry)
+    {
+        if ((int)code == 429)
+            return RateLimitError(RecordRateLimit(target, retry, TimeSpan.FromSeconds(1)));
+        if ((int)code == 503 && !string.IsNullOrWhiteSpace(retry))
+            return ServicePause(ServicePauses.Record(target, retry, TimeSpan.FromSeconds(1)));
+        return UniversalLinkResolver.HttpError(code);
     }
 
     private DateTimeOffset? RetryAt(Uri target)
@@ -73,13 +123,12 @@ public sealed class GuardedMediaProxy : IDisposable
     public static ResolveException RateLimitError(DateTimeOffset until)
     {
         var error = new ResolveException(ResolveError.RateLimited,
-            $"Сервер ограничил число запросов (HTTP 429). Следующая попытка с {until.UtcDateTime:yyyy-MM-dd HH:mm:ss 'UTC'} ({OriginRateLimits.SecondsRemaining(until)} с).");
-        error.Data["RetryAtUtc"] = until;
+            $"Сервер ограничил число запросов (HTTP 429). Следующая попытка с {until.UtcDateTime:yyyy-MM-dd HH:mm:ss 'UTC'} ({OriginRateLimits.SecondsRemaining(until)} с).") { RetryAtUtc = until };
         return error;
     }
 
     public static DateTimeOffset? RetryTime(ResolveException error) =>
-        error.Data["RetryAtUtc"] as DateTimeOffset?;
+        error.RetryAtUtc;
 
     public string ProxyUrl { get; }
 
@@ -89,12 +138,13 @@ public sealed class GuardedMediaProxy : IDisposable
     internal GuardedMediaProxy(NetworkAddressPolicy policy, string? upstream = null, bool useSystemProxy = false)
     {
         this.policy = policy;
-        if (string.IsNullOrWhiteSpace(upstream))
-            systemProxy = useSystemProxy ? HttpClient.DefaultProxy : null;
-        else
+        this.useSystemProxy = useSystemProxy;
+        pins = new PinnedAddresses(policy, lifetime.Token);
+        if (!string.IsNullOrWhiteSpace(upstream))
             manualProxy = ParseUpstream(upstream);
 
         listener.Start();
+        NetworkChange.NetworkAddressChanged += OnNetworkChanged;
         ProxyUrl = $"http://127.0.0.1:{((IPEndPoint)listener.LocalEndpoint).Port}";
         acceptLoop = RunAsync(lifetime.Token);
     }
@@ -126,6 +176,33 @@ public sealed class GuardedMediaProxy : IDisposable
         return new HttpClient(handler) { Timeout = Timeout.InfiniteTimeSpan };
     }
 
+    private static readonly HttpRequestOptionsKey<bool> ConnectionAttempted = new("UaiMediaConnectionAttempted");
+
+    internal HttpClient CreateResolverHttpClient()
+    {
+        // HttpClient still performs hostname validation and TLS. ConnectCallback selects the same
+        // public IP and upstream route as the guarded native proxy, without losing faults in a 502.
+        var handler = new SocketsHttpHandler
+        {
+            UseProxy = false, AllowAutoRedirect = false, UseCookies = false,
+            // Each discovery request owns its socket. Native playback keeps its long-lived stream.
+            PooledConnectionLifetime = TimeSpan.Zero,
+            ConnectCallback = async (context, ct) =>
+            {
+                var request = context.InitialRequestMessage;
+                lock (request.Options)
+                {
+                    if (request.Options.TryGetValue(ConnectionAttempted, out _))
+                        throw NetworkFault.Error(ResolveError.ServerUnreachable);
+                    request.Options.Set(ConnectionAttempted, true);
+                }
+                var socket = await OpenAsync(request.RequestUri!, ct);
+                return socket.GetStream();
+            }
+        };
+        return new HttpClient(handler) { Timeout = Timeout.InfiniteTimeSpan };
+    }
+
     private async Task RunAsync(CancellationToken ct)
     {
         try
@@ -151,6 +228,7 @@ public sealed class GuardedMediaProxy : IDisposable
         using (client)
         {
             var replied = false;
+            var id = Interlocked.Read(ref attempt);
             try
             {
                 var clientStream = client.GetStream();
@@ -167,9 +245,8 @@ public sealed class GuardedMediaProxy : IDisposable
                     await clientStream.WriteAsync(Encoding.ASCII.GetBytes(rejection), setup);
                     return;
                 }
-                var publicAddresses = await policy.GetPublicAddressesAsync(request.Target, setup);
-                var upstream = SelectUpstream(request.Target);
-                using var server = await ConnectAsync(publicAddresses, request.Target.Port, upstream, setup);
+                using var server = await OpenAsync(request.Target, setup);
+                SetFailure(id, null);
                 var serverStream = server.GetStream();
 
                 if (request.Tunnel)
@@ -190,21 +267,28 @@ public sealed class GuardedMediaProxy : IDisposable
                     // origin that disconnects without ever sending a response.
                     await serverStream.WriteAsync(Encoding.Latin1.GetBytes(request.Header!), setup);
                     await CopyBodyAsync(clientStream, serverStream, request.BodyBytes, setup);
-                    await RelayResponseHeadersAsync(serverStream, clientStream, request.Target, setup);
+                    await RelayResponseHeadersAsync(serverStream, clientStream, request.Target, id, setup);
                     replied = true;
                     await serverStream.CopyToAsync(clientStream, ct);
                 }
             }
             catch (Exception ex) when (ex is ResolveException or IOException or SocketException or OperationCanceledException)
             {
+                if (!ct.IsCancellationRequested)
+                    SetFailure(id, ex as ResolveException ?? NetworkFault.Error(NetworkChangedSinceAttempt ?
+                        ResolveError.NetworkChanged : ex is OperationCanceledException ? ResolveError.Timeout : ResolveError.ServerUnreachable));
                 if (!replied && !ct.IsCancellationRequested)
                 {
-                    var code = ex is ResolveException { Reason: ResolveError.UnsafeAddress } ? "403 Forbidden" :
+                    var quota = ex is ResolveException { RetryAtUtc: { } until } ? OriginRateLimits.SecondsRemaining(until) : null;
+                    var code = ex is ResolveException { Reason: ResolveError.HttpServer } ? "503 Service Unavailable" :
+                        quota is not null ? "429 Too Many Requests" :
+                        ex is ResolveException { Reason: ResolveError.UnsafeAddress } ? "403 Forbidden" :
                         ex is ResolveException { Reason: ResolveError.InvalidInput } ? "400 Bad Request" :
                         ex is OperationCanceledException ? "504 Gateway Timeout" : "502 Bad Gateway";
                     try
                     {
-                        var response = Encoding.ASCII.GetBytes($"HTTP/1.1 {code}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+                        var retry = quota is null ? "" : $"Retry-After: {quota}\r\n";
+                        var response = Encoding.ASCII.GetBytes($"HTTP/1.1 {code}\r\n{retry}Content-Length: 0\r\nConnection: close\r\n\r\n");
                         await client.GetStream().WriteAsync(response, ct);
                     }
                     catch (IOException) { }
@@ -219,6 +303,7 @@ public sealed class GuardedMediaProxy : IDisposable
     {
         if (manualProxy is not null)
             return manualProxy;
+        var systemProxy = useSystemProxy ? HttpClient.DefaultProxy : null;
         if (systemProxy is null || systemProxy.IsBypassed(target))
             return null;
         var upstream = systemProxy.GetProxy(target);
@@ -227,36 +312,81 @@ public sealed class GuardedMediaProxy : IDisposable
         return ParseUpstream(upstream.AbsoluteUri);
     }
 
-    private static async Task<TcpClient> ConnectAsync(IPAddress[] addresses, int port, Uri? upstream, CancellationToken ct)
+    private async Task<TcpClient> OpenAsync(Uri target, CancellationToken ct)
     {
-        foreach (var address in addresses)
+        var generation = pins.Generation;
+        if (GetPendingFailure(target.AbsoluteUri) is { } held) throw held;
+        var addresses = await pins.GetAsync(target, ct);
+        Uri? upstream;
+        try { upstream = SelectUpstream(target); }
+        catch (Exception ex) when (ex is ResolveException or HttpRequestException or InvalidOperationException or System.Net.Sockets.SocketException)
+        { throw NetworkFault.Error(ResolveError.SystemProxy); }
+
+        if (upstream is not null && GetPendingFailure(upstream.AbsoluteUri) is { } proxyPause)
         {
-            var server = new TcpClient();
-            try
-            {
-                if (upstream is null)
-                    await server.ConnectAsync(address, port, ct);
-                else
-                {
-                    await server.ConnectAsync(upstream.IdnHost, upstream.Port, ct);
-                    var authority = address.AddressFamily == AddressFamily.InterNetworkV6
-                        ? $"[{address}]:{port}" : $"{address}:{port}";
-                    var stream = server.GetStream();
-                    var request = Encoding.ASCII.GetBytes($"CONNECT {authority} HTTP/1.1\r\nHost: {authority}\r\n\r\n");
-                    await stream.WriteAsync(request, ct);
-                    var response = await ReadHeaderAsync(stream, ct);
-                    var firstLine = response.Split("\r\n", 2)[0].Split(' ', 3);
-                    if (firstLine.Length < 2 || firstLine[1] != "200")
-                        throw new IOException("Upstream proxy rejected the connection.");
-                }
-
-                return server;
-            }
-            catch (Exception ex) when (ex is SocketException or IOException) { server.Dispose(); }
-            catch { server.Dispose(); throw; }
+            if (proxyPause.Reason == ResolveError.RateLimited && proxyPause.RetryAtUtc is { } pause) Remember(pause);
+            throw proxyPause;
         }
-
-        throw new IOException("Unable to reach the origin.");
+        var proxyError = manualProxy is null ? ResolveError.SystemProxy : ResolveError.ManualProxy;
+        ResolveError? last = null;
+        var attempted = 0;
+        using var total = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        total.CancelAfter(TimeSpan.FromSeconds(12));
+        // Alternate families early so an unreachable first IPv6 route cannot consume the whole operation.
+        var firstFamily = addresses[0].AddressFamily;
+        var primary = addresses.Where(a => a.AddressFamily == firstFamily).ToArray();
+        var secondary = addresses.Where(a => a.AddressFamily != firstFamily).ToArray();
+        for (var index = 0; index < Math.Max(primary.Length, secondary.Length); index++)
+        {
+            foreach (var address in new[] { primary.ElementAtOrDefault(index), secondary.ElementAtOrDefault(index) }.OfType<IPAddress>())
+            {
+                ct.ThrowIfCancellationRequested();
+                if (total.IsCancellationRequested || attempted++ >= 6) break;
+                using var trial = CancellationTokenSource.CreateLinkedTokenSource(total.Token);
+                trial.CancelAfter(TimeSpan.FromSeconds(addresses.Length == 1 ? 12 : 3));
+                TcpClient? server = null;
+                try
+                {
+                    server = upstream is null ? new TcpClient(address.AddressFamily) : new TcpClient();
+                    if (upstream is null)
+                        await server.ConnectAsync(address, target.Port, trial.Token);
+                    else
+                    {
+                        try { await server.ConnectAsync(upstream.IdnHost, upstream.Port, trial.Token); }
+                        catch (SocketException) { throw NetworkFault.Error(proxyError); }
+                        var authority = address.AddressFamily == AddressFamily.InterNetworkV6
+                            ? $"[{address}]:{target.Port}" : $"{address}:{target.Port}";
+                        var stream = server.GetStream();
+                        await stream.WriteAsync(Encoding.ASCII.GetBytes($"CONNECT {authority} HTTP/1.1\r\nHost: {authority}\r\n\r\n"), trial.Token);
+                        var response = await ReadHeaderAsync(stream, trial.Token);
+                        var headers = response.Split("\r\n", StringSplitOptions.RemoveEmptyEntries);
+                        var status = headers[0].Split(' ', 3, StringSplitOptions.RemoveEmptyEntries);
+                        if (status.Length >= 2 && status[1] is "429" or "503")
+                        {
+                            var retry = headers.Skip(1).FirstOrDefault(line => line.StartsWith("Retry-After:", StringComparison.OrdinalIgnoreCase));
+                            throw ResponseError(upstream, status[1] == "429" ? HttpStatusCode.TooManyRequests : HttpStatusCode.ServiceUnavailable,
+                                retry?["Retry-After:".Length..].Trim());
+                        }
+                        if (status.Length < 2 || status[1] != "200")
+                            throw NetworkFault.Error(proxyError);
+                    }
+                    if (generation != pins.Generation) throw NetworkFault.Error(ResolveError.NetworkChanged);
+                    return server;
+                }
+                catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+                { last = upstream is null ? ResolveError.Timeout : proxyError; }
+                catch (SocketException ex)
+                { last = upstream is null ? NetworkFault.Connect(ex, address.AddressFamily) : proxyError; }
+                catch (IOException) when (upstream is not null)
+                { last = proxyError; }
+                catch { server?.Dispose(); throw; }
+                server?.Dispose();
+            }
+            if (total.IsCancellationRequested || attempted >= 6) break;
+        }
+        ct.ThrowIfCancellationRequested();
+        throw NetworkFault.Error(generation != pins.Generation ? ResolveError.NetworkChanged :
+            !policy.IsOnline() ? ResolveError.Offline : last ?? ResolveError.ServerUnreachable);
     }
 
     private sealed record ProxyRequest(Uri Target, bool Tunnel, string? Header, long BodyBytes);
@@ -307,7 +437,7 @@ public sealed class GuardedMediaProxy : IDisposable
 
     private static ResolveException InvalidRequest() => new(ResolveError.InvalidInput, "Некорректный запрос прокси.");
 
-    private async Task RelayResponseHeadersAsync(Stream server, Stream client, Uri origin, CancellationToken ct)
+    private async Task RelayResponseHeadersAsync(Stream server, Stream client, Uri origin, long attemptId, CancellationToken ct)
     {
         var bytes = new byte[MaxHeaders];
         var count = 0;
@@ -327,10 +457,10 @@ public sealed class GuardedMediaProxy : IDisposable
             var headers = Encoding.Latin1.GetString(bytes, 0, end < 0 ? count : end).Split("\r\n");
             var status = headers[0].Split(' ', 3, StringSplitOptions.RemoveEmptyEntries);
             var code = status.Length > 1 && int.TryParse(status[1], out var parsed) ? parsed : 0;
-            if (code == 429)
+            if (code >= 400 && code < 600)
             {
                 var retry = headers.Skip(1).FirstOrDefault(line => line.StartsWith("Retry-After:", StringComparison.OrdinalIgnoreCase));
-                RecordRateLimit(origin, retry?["Retry-After:".Length..].Trim(), TimeSpan.FromSeconds(1));
+                SetFailure(attemptId, ResponseError(origin, (HttpStatusCode)code, retry?["Retry-After:".Length..].Trim()));
             }
             if (end < 0 || code is < 100 or >= 200 or 101)
             {
@@ -385,6 +515,7 @@ public sealed class GuardedMediaProxy : IDisposable
     {
         if (Interlocked.Exchange(ref disposed, 1) != 0)
             return;
+        NetworkChange.NetworkAddressChanged -= OnNetworkChanged;
         lifetime.Cancel();
         listener.Stop();
         _ = acceptLoop.ContinueWith(_ => lifetime.Dispose(), CancellationToken.None,

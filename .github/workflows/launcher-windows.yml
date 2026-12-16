@@ -44,7 +44,7 @@ jobs:
         shell: pwsh
         run: |
           foreach ($test in Get-ChildItem tests/Test-*.ps1 | Where-Object Name -notin 'Test-LauncherUpgrade.ps1','Test-UpdateWorker.ps1') { & $test.FullName }
-      - name: Test playback policy, network fixtures and UI state
+      - name: Test playback policy, network faults, recovery budgets and saved state
         shell: pwsh
         run: |
           dotnet run --project launcher/Core.Tests -c Release
@@ -177,7 +177,7 @@ jobs:
         run: |
           ./Build-Launcher.ps1 -Version $env:UAI_CI_VERSION
           ./Build-GuiSetup.ps1 -Version $env:UAI_CI_VERSION
-      - name: Verify single-EXE setup, offline help, first run, and real playback
+      - name: Verify standard-user setup, component recovery, offline help and real playback
         shell: pwsh
         run: |
           $name = "Ultimate-AI-Player-$env:UAI_CI_VERSION"

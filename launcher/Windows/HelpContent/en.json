@@ -21,7 +21,7 @@
     "automatic": "Uses CinemaBalanced for suitable SDR sources. Select Anime AI manually.",
     "interpolation": "CinemaBalanced adds frames at 23.976–24 FPS. Other eligible sources retain their frame rate.",
     "hdr": "The player keeps its original playback path for HDR and native 4K.",
-    "diagnostics": "Check the player, models and download tools. Restore missing components here.",
+    "diagnostics": "Check components, the network and GPU. Repair managed files and restore available configuration backups here.",
     "aiTarget": "Size limit for cinema interpolation. Auto follows the video window. Maximum quality keeps the full processing chain."
   },
   "categories": [
@@ -185,11 +185,13 @@
           "title": "Video cannot open",
           "paragraphs": [
             "Check that the local file exists, or that the link is available through a public HTTP or HTTPS address. If Open page (Открыть страницу) is available, check the source page.",
-            "Open Diagnostics (Диагностика) and select Check (Проверить). It shows the status of mpv-AnimeJaNai, download tools, models and connectivity. Use Repair components (Восстановить компоненты) for missing items."
+            "Select Diagnose and repair (Диагностика и восстановление) beside the error or on the Diagnostics tab. The app checks local configuration, components, connectivity and the GPU. If a web link is entered, it also checks that source. You can cancel the check."
           ],
           "details": [
             "Check yt-dlp for website links. If YouTube fails, also check Deno or Node.js and EJS. If a download fails, check the connection and available disk space, then retry.",
-            "For a recurring error, copy the error details or save a local diagnostic report. The diagnostics tab also lets you update yt-dlp or restore its previous version."
+            "For a recurring error, copy the error details or save a local diagnostic report. The diagnostics tab also lets you update yt-dlp or restore its previous version.",
+            "For a temporary network failure, the player makes a limited number of attempts to reconnect and resume from the available position. For a missing component it makes one check of managed components and retries playback after a replacement.",
+            "For an unknown address, check the link. A proxy error offers a shortcut to proxy settings. For an access restriction, open the original page. After correcting the cause you can retry playback. Diagnostic reports are saved locally when you choose to export them."
           ]
         },
         {

@@ -14,7 +14,7 @@ internal sealed partial class PlayerSession
 
     public async Task<PlaybackResult> RunAsync(ResolvedMedia media, MediaCandidate candidate,
         string? proxy, PlayerSettings settings, double resume, IProgress<PlaybackUpdate> progress,
-        CancellationToken cancellationToken, PlaybackController? controller = null, Action? onHttpRateLimit = null)
+        CancellationToken cancellationToken, PlaybackController? controller = null, Action<int>? onHttpFailure = null)
     {
         if (!media.IsLocal && proxy is null)
             throw FailureException("MEDIA_PROXY_REQUIRED", "network.guard", nameof(InvalidOperationException),
@@ -64,8 +64,8 @@ internal sealed partial class PlayerSession
             stage = "media.load";
             if (!media.IsLocal)
             {
-                ipc.OnHttpRateLimit = onHttpRateLimit;
-                if (onHttpRateLimit is not null)
+                ipc.OnHttpFailure = onHttpFailure;
+                if (onHttpFailure is not null)
                     await ipc.SendAsync(cancellationToken, "request_log_messages", "warn");
                 await ipc.SendAsync(cancellationToken, "set_property", "http-header-fields", SafeHeaders(candidate));
             }

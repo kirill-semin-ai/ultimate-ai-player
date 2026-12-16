@@ -5,6 +5,7 @@ using System.IO;
 using System.Net;
 using System.Net.Sockets;
 using System.Runtime.InteropServices;
+using System.Security.Cryptography;
 using System.Security.Principal;
 using System.Text;
 using System.Text.Json;
@@ -173,6 +174,9 @@ try
     }
     finally { Close(offlinePlayer); }
 
+    VerifyApplicationMaintenance();
+    VerifyAutomaticPlayerRepair(clip);
+
     var settings = File.ReadAllBytes(state);
     using var repeat = OpenSetup(setup, appRoot, allowed);
     Click(repeat, "Install");
@@ -219,6 +223,111 @@ finally
     foreach (var id in setupProcesses)
         try { using var process = Process.GetProcessById(id); Close(process); }
         catch (ArgumentException) { }
+}
+
+void VerifyApplicationMaintenance()
+{
+    var denoFile = Path.Combine(tools, "deno", "deno.exe");
+    var probeFile = Path.Combine(tools, "ffmpeg", "bin", "ffprobe.exe");
+    var untouched = new FileInfo(Path.Combine(tools, "yt-dlp", "yt-dlp.exe"));
+    var originalTime = untouched.LastWriteTimeUtc;
+    var expectedDeno = Hash(denoFile);
+    var expectedProbe = Hash(probeFile);
+    var settingsBefore = File.ReadAllBytes(state);
+    File.Move(denoFile, Path.Combine(workspace, "removed-deno.exe"));
+    CorruptLastByte(probeFile);
+
+    // Hold the official Deno fetch at our own proxy, then cancel in the app and
+    // start a fresh process. The verified original archive is returned for the actual repair.
+    var cached = Directory.GetDirectories(downloads, "deno.*").Single();
+    var relocated = Path.Combine(workspace, "deno-cache-held");
+    Directory.Move(cached, relocated);
+    try
+    {
+        var connectionCount = proxy.Connections;
+        proxy.Hold();
+        using var interrupted = Process.Start(WithNetwork(executable, bypass: ""))!;
+        try
+        {
+            AssertNoWelcome(interrupted);
+            SelectItem(interrupted, "DiagnosticsTab");
+            Click(interrupted, "DiagnoseButton");
+            Wait(() => proxy.Connections > connectionCount &&
+                Find(interrupted, "CancelDiagnosticsButton")?.Current.IsEnabled == true, 120,
+                () => Status(interrupted, "DiagnosticsStatus"));
+            Click(interrupted, "CancelDiagnosticsButton");
+            Wait(() => Find(interrupted, "DiagnoseButton")?.Current.IsEnabled == true, 45,
+                () => Status(interrupted, "DiagnosticsStatus"));
+            Check(!File.Exists(denoFile), "Cancelling a blocked maintenance download left the missing tool untouched");
+        }
+        finally { proxy.Release(); Close(interrupted); }
+    }
+    finally { Directory.Move(relocated, cached); }
+
+    using var repairing = Process.Start(WithNetwork(executable, allowed))!;
+    try
+    {
+        AssertNoWelcome(repairing);
+        SelectItem(repairing, "DiagnosticsTab");
+        Click(repairing, "DiagnoseButton");
+        Wait(() => File.Exists(denoFile) && Find(repairing, "DiagnoseButton")?.Current.IsEnabled == true,
+            160, () => Status(repairing, "DiagnosticsStatus"));
+        Check(Hash(denoFile) == expectedDeno && Hash(probeFile) == expectedProbe,
+            "After restarting the launcher, one-click maintenance repaired missing Deno and same-size damaged FFprobe");
+        untouched.Refresh();
+        Check(untouched.LastWriteTimeUtc == originalTime && File.ReadAllBytes(state).SequenceEqual(settingsBefore),
+            "Maintenance preserved a healthy managed tool and existing player settings and history");
+        Capture(repairing, Path.Combine(evidence, "component-recovery.png"));
+
+        SelectItem(repairing, "HomeTab");
+        SetValue(repairing, "SourceInput", "http://127.0.0.1/private-fixture");
+        Click(repairing, "WatchButton");
+        Wait(() => Status(repairing, "IssueIdentity").Contains("RESOLVE_UNSAFEADDRESS", StringComparison.Ordinal),
+            25, () => Status(repairing, "PlaybackStatus"));
+        Click(repairing, "RecoverPlaybackButton");
+        Wait(() => Find(repairing, "DiagnoseButton")?.Current.IsEnabled == true &&
+            Status(repairing, "DiagnosticsStatus").Contains("запрещены", StringComparison.OrdinalIgnoreCase),
+            120, () => Status(repairing, "DiagnosticsStatus"));
+        Check(!Status(repairing, "DiagnosticsStatus").Contains("private-fixture", StringComparison.Ordinal),
+            "One-click diagnosis retains the blocked-source cause without exposing its URL or claiming successful repair");
+    }
+    finally { Close(repairing); }
+}
+
+void VerifyAutomaticPlayerRepair(string source)
+{
+    var mpv = Path.Combine(tools, "player", "mpv.exe");
+    var digest = Hash(mpv);
+    CorruptLastByte(mpv);
+    var video = Path.Combine(workspace, "Видео после восстановления.mp4");
+    File.Copy(source, video);
+    using var launcher = Process.Start(WithNetwork(executable, allowed))!;
+    try
+    {
+        AssertNoWelcome(launcher);
+        SetValue(launcher, "SourceInput", video);
+        Click(launcher, "WatchButton");
+        Wait(() => File.Exists(mpv) && HistoryHasClip(state, video), 220,
+            () => $"{Status(launcher, "PlaybackStatus")} {Status(launcher, "IssueIdentity")}");
+        Check(Hash(mpv) == digest, "Watch restored the exact managed mpv after same-size damage and played the requested video");
+    }
+    finally { Close(launcher); }
+}
+
+// A damaged executable may still start. Existence and size cannot establish integrity.
+static void CorruptLastByte(string path)
+{
+    using var edit = new FileStream(path, FileMode.Open, FileAccess.ReadWrite, FileShare.None);
+    edit.Seek(-1, SeekOrigin.End);
+    var last = edit.ReadByte();
+    edit.Seek(-1, SeekOrigin.End);
+    edit.WriteByte((byte)(last ^ 1));
+}
+
+static string Hash(string path)
+{
+    using var stream = File.OpenRead(path);
+    return Convert.ToHexString(SHA256.HashData(stream));
 }
 
 ProcessStartInfo WithNetwork(string name, string bypass)
@@ -428,6 +537,9 @@ sealed class RefusingProxy : IDisposable
     private int connections;
     public int Connections => Volatile.Read(ref connections);
     public string Url { get; }
+    private TaskCompletionSource? hold;
+    public void Hold() => Interlocked.Exchange(ref hold, new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously));
+    public void Release() => Interlocked.Exchange(ref hold, null)?.TrySetResult();
 
     public RefusingProxy()
     {
@@ -444,17 +556,22 @@ sealed class RefusingProxy : IDisposable
             {
                 using var connection = await listener.AcceptTcpClientAsync();
                 Interlocked.Increment(ref connections);
-                var stream = connection.GetStream();
-                var buffer = new byte[4096];
-                if (await stream.ReadAsync(buffer) == 0)
-                    continue;
-                await stream.WriteAsync(Encoding.ASCII.GetBytes("HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"));
+                try
+                {
+                    var stream = connection.GetStream();
+                    var buffer = new byte[4096];
+                    if (await stream.ReadAsync(buffer) == 0) continue;
+                    if (Volatile.Read(ref hold) is { } paused)
+                        await paused.Task;
+                    await stream.WriteAsync("HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"u8.ToArray());
+                }
+                catch (IOException) { } // A cancelled client can close the held request.
             }
         }
         catch (Exception error) when (error is SocketException or ObjectDisposedException or IOException) { }
     }
 
-    public void Dispose() => listener.Stop();
+    public void Dispose() { Release(); listener.Stop(); }
 }
 
 static class Desktop

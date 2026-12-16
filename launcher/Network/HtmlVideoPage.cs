@@ -15,41 +15,41 @@ internal sealed class HtmlVideoPage
     private readonly List<MediaSubtitle> subtitles = [];
     private readonly List<Uri> frames = [];
 
-    public static async Task<ResolvedMedia?> FindAsync(Uri source, VideoQuality quality, NetworkAddressPolicy policy, GuardedMediaProxy proxy, CancellationToken ct)
+    public static async Task<ResolvedMedia?> FindAsync(Uri source, VideoQuality quality, GuardedMediaProxy proxy, CancellationToken ct)
     {
-        using var client = proxy.CreateHttpClient();
-        var page = await ReadAsync(source, client, policy, proxy, ct);
+        using var client = proxy.CreateResolverHttpClient();
+        var page = await ReadAsync(source, client, proxy, ct);
         if (page is null)
             return null;
-        var media = await page.MediaAsync(source, quality, policy, ct);
+        var media = await page.MediaAsync(source, quality, proxy, ct);
         if (media is not null)
             return media;
         foreach (var frame in page.frames)
         {
-            var embedded = await ReadAsync(frame, client, policy, proxy, ct);
-            if (embedded is not null && await embedded.MediaAsync(source, quality, policy, ct) is { } found)
+            var embedded = await ReadAsync(frame, client, proxy, ct);
+            if (embedded is not null && await embedded.MediaAsync(source, quality, proxy, ct) is { } found)
                 return found;
         }
         return null;
     }
 
-    private async Task<ResolvedMedia?> MediaAsync(Uri source, VideoQuality quality, NetworkAddressPolicy policy, CancellationToken ct)
+    private async Task<ResolvedMedia?> MediaAsync(Uri source, VideoQuality quality, GuardedMediaProxy proxy, CancellationToken ct)
     {
         if (sources.Count == 0)
             return null;
         foreach (var endpoint in sources.Select(item => item.Uri).Concat(subtitles.Select(track => new Uri(track.Url))).DistinctBy(uri => uri.IdnHost))
-            await policy.GetPublicAddressesAsync(endpoint, ct);
+            await proxy.CheckAddressAsync(endpoint, ct);
         var ranked = MediaFormats.ByQuality(sources, quality, item => MediaFormats.ResolutionTier(item.Width, item.Height));
         return new(source.AbsoluteUri, source.IdnHost, ranked.Select(item => new MediaCandidate(item.Uri.AbsoluteUri,
             null, item.Width, item.Height, null, NoHeaders, MediaFormats.Expiry(item.Uri.AbsoluteUri), subtitles)).ToArray(), false);
     }
 
-    private static async Task<HtmlVideoPage?> ReadAsync(Uri uri, HttpClient client, NetworkAddressPolicy policy,
+    private static async Task<HtmlVideoPage?> ReadAsync(Uri uri, HttpClient client,
         GuardedMediaProxy proxy, CancellationToken ct)
     {
         for (var redirects = 0; redirects <= 3; redirects++)
         {
-            await policy.GetPublicAddressesAsync(uri, ct);
+            await proxy.CheckAddressAsync(uri, ct);
             if (proxy.GetRetryAt(uri.AbsoluteUri) is { } deadline)
                 throw GuardedMediaProxy.RateLimitError(deadline);
             using var request = new HttpRequestMessage(HttpMethod.Get, uri);
@@ -60,11 +60,9 @@ internal sealed class HtmlVideoPage
                 uri = NetworkAddressPolicy.Parse(new Uri(uri, location).AbsoluteUri);
                 continue;
             }
-            if ((int)response.StatusCode == 429)
-                throw UniversalLinkResolver.LimitedResponse(uri, response, proxy);
-            if ((int)response.StatusCode is 401 or 403 or 451)
-                throw new ResolveException(ResolveError.AccessDenied, $"Сервер отказал в доступе к странице (HTTP {(int)response.StatusCode}).");
-            if (!response.IsSuccessStatusCode || response.Content.Headers.ContentType?.MediaType?.ToLowerInvariant()
+            if (!response.IsSuccessStatusCode)
+                throw UniversalLinkResolver.ResponseError(uri, response, proxy);
+            if (response.Content.Headers.ContentType?.MediaType?.ToLowerInvariant()
                 is not ("text/html" or "application/xhtml+xml"))
                 return null;
             var buffer = new byte[PageBytes];

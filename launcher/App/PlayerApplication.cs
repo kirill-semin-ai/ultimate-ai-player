@@ -32,9 +32,7 @@ public sealed class PlayerApplication
         try { return await PlayCoreAsync(request, progress, cancellationToken, controller); }
         catch (ResolveException ex)
         {
-            throw new PlaybackFailureException(new PlaybackFailure($"RESOLVE_{ex.Reason.ToString().ToUpperInvariant()}",
-                "source.resolution", nameof(ResolveException), ex.Message,
-                "Проверьте источник, настройки сети и наличие компонентов на вкладке «Диагностика»."));
+            throw new PlaybackFailureException(RecoveryEngine.ToFailure(ex));
         }
     }
 
@@ -43,29 +41,44 @@ public sealed class PlayerApplication
     {
         var requestOptions = Options(request.Settings);
         var source = request.Source.Trim();
-        using var proxy = IsHttpSource(source) ? startProxy(requestOptions.Proxy) : null;
-        Task<ResolvedMedia> ResolveCurrent() =>
-            ResolveAsync(source, request.Settings.Quality, requestOptions, proxy, cancellationToken);
-
-        progress.Report(new PlaybackUpdate("Анализ источника"));
-        var resolved = await ResolveCurrent();
-        resolved = resolved with { Title = DisplayTitle(resolved.Title) };
-        using var session = new PlayerSession(request.Settings, playbackTest);
-        progress.Report(new PlaybackUpdate("Подготовка сеанса", resolved.Title));
-        await session.PrepareAsync(dependencies.FindExecutable("pwsh", requestOptions.PlayerRoot), cancellationToken);
         var position = request.ResumeSeconds;
+        string? title = null;
+        string? recoveryNote = null;
+        using var route = new PlaybackNetworkRoute(source, request.Settings.Quality, requestOptions, resolver, startProxy);
+        var recovery = new RecoveryEngine(attempt =>
+        {
+            var detail = attempt.Failure.RetryAtUtc.HasValue ? $" · {attempt.Failure.Message}" : recoveryNote;
+            progress.Report(new PlaybackUpdate($"Восстановление соединения · попытка {attempt.Number} из {RecoveryEngine.MaximumRetries}{detail}",
+                title, PositionSeconds: position));
+        }, route.ResetTransport);
+        async Task<ResolvedMedia> ResolveCurrent()
+        {
+            var result = await recovery.ExecuteAsync(token =>
+            {
+                progress.Report(new PlaybackUpdate(IsHttpSource(source) ? "Проверяем видеосервер" : "Проверяем видеофайл",
+                    title, PositionSeconds: position));
+                return route.ResolveAsync(token);
+            }, cancellationToken);
+            title = DisplayTitle(result.Title);
+            return result with { Title = title };
+        }
+
+        progress.Report(new PlaybackUpdate(IsHttpSource(source) ? "Проверяем подключение" : "Анализ источника"));
+        var resolved = await ResolveCurrent();
+        progress.Report(new PlaybackUpdate("Проверяем компоненты", resolved.Title));
+        using var session = new PlayerSession(request.Settings, playbackTest);
+        await session.PrepareAsync(dependencies.FindExecutable("pwsh", requestOptions.PlayerRoot), cancellationToken);
         var remaining = 4;
         var refreshed = false;
         var triedOriginal = false;
-        var recoveries = 0;
         PlaybackFailure? lastFailure = null;
 
         while (remaining > 0)
         {
             var needsRefresh = false;
-            var interrupted = false;
-            DateTimeOffset? serverDeadline = null;
-            string? recoveryNote = null;
+            ResolveException? interruption = null;
+            recoveryNote = null;
+            var proxy = route.Proxy;
             foreach (var candidate in resolved.Candidates.Where(PlayerSession.CompatibleAudioHeaders))
             {
                 cancellationToken.ThrowIfCancellationRequested();
@@ -77,26 +90,30 @@ public sealed class PlayerApplication
                     continue;
                 }
 
+                proxy?.BeginNetworkAttempt();
                 if (proxy is not null)
-                    serverDeadline = new[] { proxy.LastRetryAt, proxy.GetRetryAt(source), proxy.GetRetryAt(candidate.Video),
-                        candidate.Audio is null ? null : proxy.GetRetryAt(candidate.Audio) }.Max();
-                if (serverDeadline.HasValue)
                 {
-                    interrupted = true;
-                    break;
+                    interruption = new[] {
+                        proxy.LastRetryAt is { } until ? GuardedMediaProxy.RateLimitError(until) : null,
+                        proxy.GetPendingFailure(source), proxy.GetPendingFailure(candidate.Video),
+                        candidate.Audio is null ? null : proxy.GetPendingFailure(candidate.Audio)
+                    }.OfType<ResolveException>().MaxBy(failure => failure.RetryAtUtc);
+                    if (interruption is not null)
+                        break;
                 }
                 remaining--;
                 progress.Report(new PlaybackUpdate("Подключение к видеопотоку", resolved.Title,
                     candidate.Height is > 0 ? $"{candidate.Height}p" : "определяется плеером", Tracks: []));
-                var reportedLimit = 0;
-                void OnHttpRateLimit()
+                var nativeStatus = 0;
+                void OnHttpFailure(int status)
                 {
-                    Interlocked.Exchange(ref reportedLimit, 1);
-                    proxy!.NoteNativeRateLimit();
+                    Interlocked.Exchange(ref nativeStatus, status);
+                    if (status == 429)
+                        proxy!.NoteNativeRateLimit();
                 }
                 var result = await session.RunAsync(resolved, candidate, proxy?.ProxyUrl,
                     request.Settings, position, progress, cancellationToken, controller,
-                    proxy is null ? null : OnHttpRateLimit);
+                    proxy is null ? null : OnHttpFailure);
                 cancellationToken.ThrowIfCancellationRequested();
                 position = result.Position;
                 if (!result.Failed)
@@ -106,17 +123,27 @@ public sealed class PlayerApplication
                 if (lastFailure?.Code is "MPV_EXIT_ABNORMAL" ||
                     lastFailure?.Code == "IPC_INTERRUPTED" && !result.TryOriginal)
                     throw new PlaybackFailureException(lastFailure);
-                serverDeadline = proxy?.LastRetryAt;
-                var limited = serverDeadline.HasValue || Volatile.Read(ref reportedLimit) != 0;
-                if ((result.CanRecover || limited) && !resolved.IsLocal)
+                if (proxy is not null && !result.TryOriginal)
                 {
-                    interrupted = true;
-                    if (!result.Seekable && result.CanRecover)
+                    interruption = TransportFailure(proxy, result, Volatile.Read(ref nativeStatus));
+                    // An expired CDN credential may produce 403/404. A fresh signed link
+                    // from the same public page is the only appropriate repair.
+                    if (candidate.ExpiresAt.HasValue && !refreshed &&
+                        interruption?.Reason is ResolveError.AccessDenied or ResolveError.HttpNotFound)
                     {
-                        position = 0;
-                        recoveryNote = result.Duration.HasValue ? " · с начала доступного потока" : " · с текущего момента эфира";
+                        interruption = null;
+                        needsRefresh = true;
+                        break;
                     }
-                    break;
+                    if (interruption is not null)
+                    {
+                        if (result.CanRecover && !result.Seekable)
+                        {
+                            position = 0;
+                            recoveryNote = result.Duration.HasValue ? " · с начала доступного потока" : " · с текущего момента эфира";
+                        }
+                        break;
+                    }
                 }
                 if (result.TryOriginal)
                 {
@@ -137,37 +164,12 @@ public sealed class PlayerApplication
                     needsRefresh = true;
             }
 
-            if (interrupted)
+            if (interruption is not null)
             {
-                ResolvedMedia? updated = null;
-                while (recoveries < 2 && updated is null)
-                {
-                    recoveries++;
-                    var delay = RecoveryDelay(recoveries);
-                    var status = $"Восстановление соединения · попытка {recoveries} из 2{recoveryNote}";
-                    if (serverDeadline is { } until && until > DateTimeOffset.UtcNow)
-                    {
-                        var wait = until - DateTimeOffset.UtcNow;
-                        var error = GuardedMediaProxy.RateLimitError(until);
-                        if (wait > TimeSpan.FromSeconds(5))
-                            throw error;
-                        if (wait > delay)
-                            delay = wait;
-                        status = error.Message;
-                    }
-                    progress.Report(new PlaybackUpdate(status, resolved.Title, PositionSeconds: position));
-                    await Task.Delay(delay, cancellationToken);
-                    try { updated = await ResolveCurrent(); }
-                    catch (ResolveException ex) when (ex.Reason is ResolveError.Network or ResolveError.Timeout) { }
-                }
-                if (updated is null && proxy?.LastRetryAt is { } retryAt)
-                    throw GuardedMediaProxy.RateLimitError(retryAt);
-                if (updated is null)
-                    throw new PlaybackFailureException(new PlaybackFailure("NETWORK_RECOVERY_EXHAUSTED", "media.recovery",
-                        "MediaRecoveryLimit", "Продолжить интернет-воспроизведение после обрыва не удалось.",
-                        "Проверьте подключение или откройте исходную страницу.",
-                        Events: lastFailure?.Events));
-                resolved = updated with { Title = DisplayTitle(updated.Title) };
+                if (!await recovery.TryRecoverAsync(interruption, cancellationToken))
+                    throw new PlaybackFailureException(RecoveryEngine.ToFailure(interruption, "media.recovery"));
+                resolved = await ResolveCurrent();
+                progress.Report(new PlaybackUpdate("Повторяем воспроизведение", resolved.Title, PositionSeconds: position));
                 // A recovered page gets its own bounded format budget. Prior
                 // startup failures must not consume recovery for a played video.
                 remaining = 2;
@@ -179,23 +181,43 @@ public sealed class PlayerApplication
                 break;
             refreshed = true;
             progress.Report(new PlaybackUpdate("Обновление ссылки на видеопоток", resolved.Title, PositionSeconds: position));
-            var refreshedMedia = await ResolveCurrent();
-            resolved = refreshedMedia with { Title = DisplayTitle(refreshedMedia.Title) };
+            resolved = await ResolveCurrent();
         }
 
         throw new PlaybackFailureException(lastFailure ?? new PlaybackFailure("MPV_NO_FORMATS", "media.selection", "NoPlayableFormat",
             "После анализа не осталось доступных совместимых вариантов.", "Проверьте доступность видео на исходной странице."));
     }
 
-    internal static TimeSpan RecoveryDelay(int attempt) => TimeSpan.FromSeconds(attempt <= 1 ? 1 : 3);
+    private static ResolveException? TransportFailure(GuardedMediaProxy proxy, PlaybackResult result, int nativeStatus)
+    {
+        if (proxy.LastRetryAt is { } deadline)
+            return GuardedMediaProxy.RateLimitError(deadline);
+        // A failure of the local guard (e.g. an unsafe destination or broken proxy)
+        // can itself generate a native HTTP status and is more specific than that status.
+        var cause = proxy.LastNetworkFailure ??
+            (nativeStatus != 0 ? UniversalLinkResolver.HttpError((HttpStatusCode)nativeStatus) : null);
+        if (proxy.NetworkChangedSinceAttempt && (cause is null || RecoveryEngine.IsTransient(cause.Reason)))
+            return new(ResolveError.NetworkChanged, "Во время просмотра изменилось сетевое подключение.");
+        if (cause is not null)
+            return cause;
+        return result.CanRecover
+            ? new(ResolveError.StreamInterrupted, result.Failure?.Detail ?? "Передача видеопотока прервалась.")
+            : null;
+    }
 
     private static bool IsHttpSource(string source) =>
         Uri.TryCreate(source, UriKind.Absolute, out var uri) && uri.Scheme is "http" or "https";
 
-    private Task<ResolvedMedia> ResolveAsync(string source, VideoQuality quality, ResolverOptions options,
-        GuardedMediaProxy? proxy, CancellationToken cancellationToken) =>
-        proxy is null ? resolver.ResolveAsync(source, quality, options, cancellationToken)
-            : resolver.ResolveAsync(source, quality, options, proxy, cancellationToken);
+    public async Task<DiagnosticItem> CheckSourceAsync(string source, PlayerSettings settings, CancellationToken cancellationToken)
+    {
+        var options = Options(settings);
+        using var route = new PlaybackNetworkRoute(source.Trim(), settings.Quality, options, resolver, startProxy);
+        var recovery = new RecoveryEngine(renewConnection: route.ResetTransport);
+        var resolved = await recovery.ExecuteAsync(route.ResolveAsync, cancellationToken);
+        if (!resolved.Candidates.Any(PlayerSession.CompatibleAudioHeaders))
+            throw new ResolveException(ResolveError.NoFormats, "Источник не предоставил совместимого видеопотока.");
+        return new("Источник", "Адрес проверен. Получены совместимые варианты видеопотока.");
+    }
 
     public async Task<IReadOnlyList<DiagnosticItem>> DiagnoseAsync(PlayerSettings settings,
         CancellationToken cancellationToken)

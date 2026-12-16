@@ -1,3 +1,4 @@
+using UltimateAiPlayer.Core;
 using System.ComponentModel;
 using System.Diagnostics;
 using System.Globalization;
@@ -175,7 +176,7 @@ internal sealed class SetupWindow : Window
         language.SelectedIndex = CultureInfo.CurrentUICulture.TwoLetterISOLanguageName == "ru" ? 0 : 1;
         Loaded += async (_, _) =>
         {
-            hardwareInfo = await Hardware.DetectAsync(CancellationToken.None);
+            hardwareInfo = await Hardware.DetectAsync(CancellationToken.None, new System.Windows.Interop.WindowInteropHelper(this).Handle);
             if (!attempted && ai.IsChecked == false && hardwareInfo.Nvidia)
                 ai.IsChecked = true;
             UpdatePlan();

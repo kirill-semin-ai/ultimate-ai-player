@@ -177,6 +177,10 @@
                                     <TextBlock x:Name="IssueDetail" TextWrapping="Wrap" Margin="0,4,0,0" Visibility="Collapsed"/>
                                     <TextBlock x:Name="IssueRecommendation" TextWrapping="Wrap" Margin="0,4,0,9"/>
                                     <WrapPanel>
+                                        <Button x:Name="PlaybackProxyButton" Content="Открыть настройки прокси"
+                                                Visibility="Collapsed" Click="OpenProxySettingsClicked" Margin="0,0,8,4"/>
+                                        <Button x:Name="RecoverPlaybackButton" Content="Диагностика и восстановление"
+                                                Click="RecoverPlaybackClicked" Margin="0,0,8,4"/>
                                         <Button x:Name="CopyPlaybackIssueButton" Content="Скопировать сведения об ошибке"
                                                 Click="CopyIssueClicked" Margin="0,0,8,4"/>
                                         <Button x:Name="RetryOriginalButton" Content="Повторить в режиме «Оригинал»"
@@ -411,9 +415,12 @@
                             </ListBox.ItemTemplate>
                         </ListBox>
                         <WrapPanel Grid.Row="3" Margin="0,10,0,0">
-                            <Button x:Name="DiagnoseButton" Content="Проверить" Click="DiagnoseClicked" Margin="0,0,8,5"
+                            <Button x:Name="DiagnoseButton" Content="Диагностика и восстановление" Click="DiagnoseClicked" Margin="0,0,8,5"
                                     Style="{StaticResource PrimaryButton}"/>
-                            <Button Content="Восстановить компоненты…" Click="RepairSetupClicked" Margin="0,0,8,5"/>
+                            <Button x:Name="CancelDiagnosticsButton" Content="Отменить" Click="CancelDiagnosticsClicked" Margin="0,0,8,5" IsEnabled="False"/>
+                            <Button x:Name="RetryAfterDiagnosticsButton" Content="Повторить просмотр" Click="RetryAfterDiagnosticsClicked" Margin="0,0,8,5" Visibility="Collapsed"/>
+                            <Button x:Name="DiagnosticProxyButton" Content="Открыть настройки прокси" Click="OpenProxySettingsClicked" Margin="0,0,8,5" Visibility="Collapsed"/>
+                            <Button x:Name="OpenMaintenanceButton" Content="Открыть установщик…" Click="RepairSetupClicked" Margin="0,0,8,5"/>
                             <Button x:Name="UpdateButton" Content="Обновить yt-dlp…" Click="UpdateClicked" Margin="0,0,8,5"/>
                             <Button x:Name="RestoreYtDlpButton" Content="Откатить yt-dlp…" Click="RestoreYtDlpClicked" Margin="0,0,8,5"/>
                             <Button x:Name="CopyLastIssueButton" Content="Скопировать сведения об ошибке"

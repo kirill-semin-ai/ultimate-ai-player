@@ -12,10 +12,15 @@ using UltimateAiPlayer.Network;
 
 if (args.Contains("--flat-playlist", StringComparer.Ordinal))
     return await PlaylistChecks.RunExtractorAsync(args);
+if (args is ["--resolve-restart-fixture", var restartUrl])
+    return await RestartRecoveryChecks.ResolveInChildAsync(restartUrl);
 
 var tests = new List<(string Name, Func<Task> Run)>();
 void Add(string name, Action action) => tests.Add((name, () => { action(); return Task.CompletedTask; }));
 void AddAsync(string name, Func<Task> test) => tests.Add((name, test));
+
+AddAsync("Interrupted component activation rolls back atomically and preserves newer user changes", ComponentMaintenanceChecks.RunAsync);
+AddAsync("User retry in a new process recovers after previous playback exhausted its network budget", RestartRecoveryChecks.RunAsync);
 
 using var fixture = new LocalFixture();
 var policy = new NetworkAddressPolicy(address => address.Equals(IPAddress.Loopback));
@@ -50,8 +55,8 @@ foreach (var path in new[] { "/file.mp4", "/stream.m3u8", "/stream.mpd", "/witho
 
 foreach (var (code, reason, count) in new[]
 {
-    (403, ResolveError.AccessDenied, 2), (404, ResolveError.Unsupported, 1),
-    (500, ResolveError.Network, 2), (502, ResolveError.Network, 2)
+    (403, ResolveError.AccessDenied, 2), (404, ResolveError.HttpNotFound, 1),
+    (500, ResolveError.HttpServer, 3), (502, ResolveError.HttpServer, 3)
 })
     AddAsync($"HTTP {code}, bounded handling", async () =>
     {
@@ -191,8 +196,8 @@ AddAsync("Manual and system HTTP proxies use the checked destination", async () 
 AddAsync("Connection reset gets a bounded retry", async () =>
 {
     const string path = "/reset.mp4";
-    await ExpectReason(ResolveError.Network, () => Resolve(path));
-    Check(fixture.Requests[path] == 2, $"Expected two connections, got {fixture.Requests[path]}.");
+    await ExpectReason(ResolveError.ServerUnreachable, () => Resolve(path));
+    Check(fixture.Requests[path] == 3, $"Expected three bounded requests, got {fixture.Requests[path]}.");
 });
 AddAsync("Cancellation stops network analysis", async () =>
 {
@@ -347,7 +352,7 @@ Add("Extractor diagnostic strips paths, URLs and secrets", () =>
     Check(UniversalLinkResolver.ExtractorError("CAPTCHA challenge").Reason == ResolveError.AccessDenied,
         "A challenge must not enter a fallback resolver.");
     Check(UniversalLinkResolver.ExtractorError("Requested format is not available").Reason == ResolveError.NoFormats, "Unavailable format classification.");
-    Check(UniversalLinkResolver.ExtractorError("Remote end closed connection").Reason == ResolveError.Network, "Interrupted connection classification.");
+    Check(UniversalLinkResolver.ExtractorError("Remote end closed connection").Reason == ResolveError.ServerUnreachable, "Interrupted connection classification.");
 });
 Add("Update checksum parser accepts only a single official asset hash", () =>
 {
@@ -358,6 +363,7 @@ Add("Update checksum parser accepts only a single official asset hash", () =>
 });
 
 tests.AddRange(PlaylistChecks.Tests());
+tests.AddRange(TransportChecks.Tests());
 var failures = 0;
 foreach (var test in tests)
 {
@@ -518,9 +524,11 @@ sealed class LocalFixture : IDisposable
                     code = 405;
                 if (path.StartsWith("/status-", StringComparison.Ordinal))
                     code = int.Parse(path[8..^4]);
-                if (path.StartsWith("/limited.mp4", StringComparison.Ordinal))
+                if (path == "/restart.mp4" && Requests[path] <= 4)
+                    code = 503;
+                if (path.StartsWith("/limited.mp4", StringComparison.Ordinal) || path == "/maintenance.mp4")
                 {
-                    code = 429;
+                    code = path == "/maintenance.mp4" ? 503 : 429;
                     headers = "Retry-After: 60\r\n";
                 }
                 var body = path switch

@@ -26,7 +26,7 @@ internal sealed partial class MpvIpc : IAsyncDisposable
     private long lastId;
     private volatile bool closing;
     public bool Closing => closing;
-    public Action? OnHttpRateLimit { private get; set; }
+    public Action<int>? OnHttpFailure { private get; set; }
 
     private MpvIpc(Stream pipe)
     {
@@ -207,10 +207,8 @@ internal sealed partial class MpvIpc : IAsyncDisposable
             // FFmpeg sees the TLS response. Retain no log text, media URL or headers.
             if (MpvObservation.String(message, "prefix") is "ffmpeg" or "ffmpeg/demuxer" &&
                 MpvObservation.String(message, "text") is { } lineText &&
-                (lineText.StartsWith("https: HTTP error 429 ", StringComparison.OrdinalIgnoreCase) ||
-                 lineText.StartsWith("http: HTTP error 429 ", StringComparison.OrdinalIgnoreCase) ||
-                 lineText.StartsWith("HTTP error 429 ", StringComparison.OrdinalIgnoreCase)))
-                OnHttpRateLimit?.Invoke();
+                HttpFailureStatus(lineText) is { } status)
+                OnHttpFailure?.Invoke(status);
             return;
         }
         var id = MpvObservation.Get(message, "request_id");
@@ -224,6 +222,24 @@ internal sealed partial class MpvIpc : IAsyncDisposable
                 closing = true;
             events.Writer.TryWrite(message.Clone());
         }
+    }
+
+    internal static int? HttpFailureStatus(string text)
+    {
+        ReadOnlySpan<char> message = text;
+        if (message.StartsWith("https: ", StringComparison.OrdinalIgnoreCase))
+            message = message[7..];
+        else if (message.StartsWith("http: ", StringComparison.OrdinalIgnoreCase))
+            message = message[6..];
+        const string prefix = "HTTP error ";
+        if (!message.StartsWith(prefix, StringComparison.OrdinalIgnoreCase))
+            return null;
+        var status = message[prefix.Length..].TrimEnd();
+        if (status.Length < 3 || (status.Length > 3 && status[3] != ' ') ||
+            !int.TryParse(status[..3], System.Globalization.NumberStyles.None,
+                System.Globalization.CultureInfo.InvariantCulture, out var code))
+            return null;
+        return code is 401 or 403 or 404 or 408 or 410 or 429 or 451 or >= 500 and <= 599 ? code : null;
     }
 
     public async ValueTask DisposeAsync()
