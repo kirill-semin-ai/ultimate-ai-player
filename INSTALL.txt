@@ -1,7 +1,7 @@
 Ultimate AI Player 0.4.1 · Windows 11 x64
 
-1. Download Ultimate-AI-Player-0.4.1-Setup-win-x64.exe from the release
-   assets. Run the EXE.
+1. Download Ultimate-AI-Player-0.4.1-Setup-win-x64.exe from the 0.4.1
+   pre-release assets. Compare its SHA-256 with SHA256SUMS.txt; run the EXE.
 2. Choose the language and destination, then select Install. Setup lists
    missing components, download size and free space.
 3. Select Open player. On Home (Главная), choose a file or paste a supported
@@ -20,7 +20,10 @@ menu and choose Repair components. Retry resumes eligible downloads.
 To uninstall, close the player and choose Uninstall from the same Setup menu.
 Settings, viewing history, the queue and playback progress remain on this PC.
 
-For updates and rollback, use Updates (Обновления) in the app. The ECDSA
-signature protects signed updates. Windows checks the EXE publisher separately.
-Keep Windows protections enabled and download from the official repository
-at https://github.com/kirill-semin-ai/ultimate-ai-player/releases/latest.
+Version 0.4.1 is a high-end NVIDIA GPU preview for manual installation.
+The stable update channel remains on 0.4.0. Close the player before setup
+and select the existing installation folder when upgrading manually.
+For supported signed updates and rollback, use Updates (Обновления).
+The ECDSA signature protects signed updates; Windows checks the EXE publisher
+separately. Keep Windows protections enabled. Official preview:
+https://github.com/kirill-semin-ai/ultimate-ai-player/releases/tag/v0.4.1
