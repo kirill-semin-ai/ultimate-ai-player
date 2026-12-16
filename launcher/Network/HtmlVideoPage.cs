@@ -9,6 +9,10 @@ internal sealed class HtmlVideoPage
 {
     private const int PageBytes = 256 * 1024;
     private const int MaxSources = 12;
+    private const int MaxFramesPerDocument = 2;
+    private const int MaxFrameDepth = 3;
+    // Bound actual HTML requests, including redirects, across the entire traversal.
+    private const int MaxDocuments = 6;
     private static readonly IReadOnlyDictionary<string, string> NoHeaders = new Dictionary<string, string>();
     private sealed record Source(Uri Uri, int? Width, int? Height);
     private readonly List<Source> sources = [];
@@ -18,17 +22,22 @@ internal sealed class HtmlVideoPage
     public static async Task<ResolvedMedia?> FindAsync(Uri source, VideoQuality quality, GuardedMediaProxy proxy, CancellationToken ct)
     {
         using var client = proxy.CreateResolverHttpClient();
-        var page = await ReadAsync(source, client, proxy, ct);
-        if (page is null)
-            return null;
-        var media = await page.MediaAsync(source, quality, proxy, ct);
-        if (media is not null)
-            return media;
-        foreach (var frame in page.frames)
+        var visited = new HashSet<string>(StringComparer.Ordinal);
+        var pending = new Queue<(Uri Uri, int Depth)>();
+        pending.Enqueue((source, 0));
+        // Breadth-first: retain the priority of the source and its immediate frames.
+        while (pending.Count != 0 && visited.Count < MaxDocuments)
         {
-            var embedded = await ReadAsync(frame, client, proxy, ct);
-            if (embedded is not null && await embedded.MediaAsync(source, quality, proxy, ct) is { } found)
+            ct.ThrowIfCancellationRequested();
+            var (uri, depth) = pending.Dequeue();
+            var page = await ReadAsync(uri, client, proxy, visited, ct);
+            if (page is null)
+                continue;
+            if (await page.MediaAsync(source, quality, proxy, ct) is { } found)
                 return found;
+            if (depth < MaxFrameDepth)
+                foreach (var frame in page.frames)
+                    pending.Enqueue((frame, depth + 1));
         }
         return null;
     }
@@ -45,10 +54,16 @@ internal sealed class HtmlVideoPage
     }
 
     private static async Task<HtmlVideoPage?> ReadAsync(Uri uri, HttpClient client,
-        GuardedMediaProxy proxy, CancellationToken ct)
+        GuardedMediaProxy proxy, HashSet<string> visited, CancellationToken ct)
     {
         for (var redirects = 0; redirects <= 3; redirects++)
         {
+            ct.ThrowIfCancellationRequested();
+            // The HTTP request URL excludes fragments; redirect and iframe aliases
+            // that differ only by a fragment must not consume further requests.
+            if (visited.Count >= MaxDocuments ||
+                !visited.Add(uri.GetComponents(UriComponents.HttpRequestUrl, UriFormat.UriEscaped)))
+                return null;
             await proxy.CheckAddressAsync(uri, ct);
             if (proxy.GetRetryAt(uri.AbsoluteUri) is { } deadline)
                 throw GuardedMediaProxy.RateLimitError(deadline);
@@ -101,7 +116,12 @@ internal sealed class HtmlVideoPage
                     break;
                 insideVideo = true;
             }
-            if (Resolve(baseUri, attrs.GetValueOrDefault("src")) is not { } target)
+            var mediaSource = attrs.GetValueOrDefault("src");
+            // Accept explicitly declared lazy-loading URLs, not arbitrary data
+            // attributes or script-generated URLs. An actual src always wins.
+            if ((name is "video" or "source" or "iframe") && string.IsNullOrWhiteSpace(mediaSource))
+                mediaSource = attrs.GetValueOrDefault("data-src");
+            if (Resolve(baseUri, mediaSource) is not { } target)
                 continue;
             if (insideVideo && name is "video" or "source" && page.sources.Count < MaxSources &&
                 !page.sources.Any(item => item.Uri == target) && SupportsType(attrs.GetValueOrDefault("type")))
@@ -119,7 +139,7 @@ internal sealed class HtmlVideoPage
                 page.subtitles.Add(new(target.AbsoluteUri, language is { Length: > 0 and <= 35 } &&
                     language.All(c => char.IsAsciiLetterOrDigit(c) || c == '-') ? language : "und"));
             }
-            if (name == "iframe" && page.frames.Count < 2 && !page.frames.Contains(target) &&
+            if (name == "iframe" && page.frames.Count < MaxFramesPerDocument && !page.frames.Contains(target) &&
                 (target.GetLeftPart(UriPartial.Authority) == document.GetLeftPart(UriPartial.Authority) ||
                  attrs.ContainsKey("allowfullscreen") || target.AbsolutePath.Contains("/embed/", StringComparison.OrdinalIgnoreCase)))
                 page.frames.Add(target);
