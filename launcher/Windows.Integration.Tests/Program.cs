@@ -116,6 +116,11 @@ internal static class Program
         await RunCase("Wrong-PID named pipe", VerifyWrongProcessPipeAsync);
         await RunCase("Live process disconnects an active IPC command", VerifyDisconnectedPipeAsync);
         await RunCase("Live video-output statistics file", PlaybackConvenience.VerifyPresentationTraceAsync);
+        await RunCase("Source identity on re-resolution", () =>
+        {
+            PlaybackConvenience.VerifySourceIdentity();
+            return Task.CompletedTask;
+        });
         var settings = new PlayerSettings(playerRoot, PlaybackMode.Original, HistoryEnabled: false);
         var local = new MediaCandidate(fixture, null, null, null, null, new Dictionary<string, string>());
         var media = new ResolvedMedia(fixture, "SDR fixture", [local], true);
@@ -133,6 +138,10 @@ internal static class Program
         var policy = new NetworkAddressPolicy(IPAddress.IsLoopback);
         using var proxy = new GuardedMediaProxy(policy);
         var resolver = new UniversalLinkResolver(policy);
+        await RunCase("Cancel while choosing an HTML5 source", () =>
+            PlaybackConvenience.VerifySourceChoiceCancellationAsync(sessions, settings, server));
+        await RunCase("Play the second HTML5 source", () =>
+            PlaybackConvenience.VerifySourceChoiceAsync(sessions, settings, server));
         await RunCase("Nested public HTML5", async () =>
         {
             var htmlOnly = new UniversalLinkResolver(policy, executableLookup: (_, _) => null);

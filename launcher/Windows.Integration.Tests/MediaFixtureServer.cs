@@ -9,9 +9,15 @@ namespace UltimateAiPlayer.Playback.Tests;
 
 internal sealed class MediaFixtureServer : IDisposable
 {
+    // The playback fixture also verifies that an HTML response wins over a media-like URL.
+    public const string SourceChoicePage = "source-choice.mp4";
+    public const string FirstChoiceMedia = "synthetic-sdr.mp4";
+    public const string SecondChoiceMedia = "recovery-fixture.mp4";
+
     private readonly TcpListener _listener = new(IPAddress.Loopback, 0);
     private readonly CancellationTokenSource _lifetime = new();
     private readonly Dictionary<string, byte[]> _files;
+    private readonly ConcurrentDictionary<string, byte> _attempted = new();
     private readonly ConcurrentDictionary<string, byte> _requested = new();
     private readonly ConcurrentQueue<(string Path, bool Range)> _downloads = new();
     private readonly Task _accepting;
@@ -27,6 +33,8 @@ internal sealed class MediaFixtureServer : IDisposable
 
     public IEnumerable<string> RequestedFiles => _requested.Keys;
 
+    public bool WasRequested(string file) => _attempted.ContainsKey("/" + file);
+
     public int Downloads(string file, bool rangesOnly = false) =>
         _downloads.Count(item => item.Path == "/" + file && (!rangesOnly || item.Range));
 
@@ -37,6 +45,11 @@ internal sealed class MediaFixtureServer : IDisposable
             .ToDictionary(file => "/" + Path.GetRelativePath(assets, file).Replace('\\', '/'), File.ReadAllBytes);
         _files["/watch.html"] = "<!doctype html><iframe src='/embed/player.html'></iframe>"u8.ToArray();
         _files["/embed/player.html"] = "<!doctype html><video controls><source type='video/mp4' src='../synthetic-sdr.mp4'></video>"u8.ToArray();
+        _files["/" + SourceChoicePage] = Encoding.UTF8.GetBytes($"""
+            <!doctype html>
+            <video controls><source type="video/mp4" data-height="720" src="{FirstChoiceMedia}"></video>
+            <video controls><source type="video/mp4" data-height="360" src="{SecondChoiceMedia}"></video>
+            """);
         _listener.Start();
         _accepting = AcceptAsync(_lifetime.Token);
     }
@@ -70,6 +83,7 @@ internal sealed class MediaFixtureServer : IDisposable
                 var request = await reader.ReadLineAsync(cancellationToken);
                 if (request?.Split(' ', 3) is not [var method, var path, _] || method is not ("GET" or "HEAD"))
                     return;
+                _attempted.TryAdd(path, 0);
 
                 string? range = null;
                 while (await reader.ReadLineAsync(cancellationToken) is { Length: > 0 } header)
@@ -94,7 +108,7 @@ internal sealed class MediaFixtureServer : IDisposable
                     return;
                 }
 
-                var contentType = Path.GetExtension(path) switch
+                var contentType = path == "/" + SourceChoicePage ? "text/html; charset=utf-8" : Path.GetExtension(path) switch
                 {
                     ".html" => "text/html; charset=utf-8",
                     ".mp4" => "video/mp4",

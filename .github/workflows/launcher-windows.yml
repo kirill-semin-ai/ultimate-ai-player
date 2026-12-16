@@ -2,7 +2,7 @@ name: Windows x64 launcher
 
 on:
   push:
-    branches: [main]
+    branches: [main, feature/universal-mode-0.5.0]
     paths:
       - 'launcher/**'
       - 'browser/**'
@@ -27,12 +27,13 @@ on:
 permissions:
   contents: read
 
+env:
+  UAI_CI_VERSION: ${{ github.ref_name == 'feature/universal-mode-0.5.0' && '0.5.0' || '0.4.1' }}
+
 jobs:
   build:
     runs-on: windows-2025
     timeout-minutes: 30
-    env:
-      UAI_CI_VERSION: 0.4.1
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
@@ -109,7 +110,8 @@ jobs:
               throw 'Chrome for Testing package checksum mismatch.'
             }
             Expand-Archive -LiteralPath $archive -DestinationPath $work
-            Expand-Archive -LiteralPath "launcher/artifacts/Ultimate-AI-Player-$env:UAI_CI_VERSION-chromium-extension.zip" -DestinationPath $extension
+            $extensionVersion = (Get-Content -Raw -LiteralPath 'browser/chromium/manifest.json' | ConvertFrom-Json).version
+            Expand-Archive -LiteralPath "launcher/artifacts/Ultimate-AI-Player-$extensionVersion-chromium-extension.zip" -DestinationPath $extension
             node ./tests/ChromiumAcceptance.cjs (Join-Path $work 'chrome-win64/chrome.exe') $extension
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           } finally { Remove-Item -LiteralPath $work -Recurse -Force }
@@ -194,10 +196,12 @@ jobs:
           } finally {
             git worktree remove $previousSource
           }
-      - name: Verify signed upgrades to 0.4.1, fallback downloads, and rollback
+      - name: Verify signed upgrades, fallback downloads, and rollback
         if: ${{ !cancelled() && steps.package.outcome == 'success' }}
         shell: pwsh
-        run: ./tests/Test-UpdateWorker.ps1 -TargetVersion $env:UAI_CI_VERSION
+        run: |
+          $universal = $env:UAI_CI_VERSION -eq '0.5.0'
+          ./tests/Test-UpdateWorker.ps1 -TargetVersion $env:UAI_CI_VERSION -IncludePR6Baseline:$universal
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: Ultimate-AI-Player-${{ env.UAI_CI_VERSION }}-win-x64
@@ -207,8 +211,6 @@ jobs:
   graphical-setup:
     runs-on: windows-2025
     timeout-minutes: 25
-    env:
-      UAI_CI_VERSION: 0.4.1
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:

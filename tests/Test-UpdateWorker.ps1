@@ -2,7 +2,8 @@
 [CmdletBinding()]
 param(
     [string]$DotnetPath = 'dotnet',
-    [string]$TargetVersion = '0.4.1'
+    [string]$TargetVersion = '0.4.1',
+    [switch]$IncludePR6Baseline
 )
 $ErrorActionPreference = 'Stop'
 if (!$IsWindows) { throw 'Updater acceptance requires Windows.' }
@@ -21,11 +22,15 @@ $wrongKey = [Security.Cryptography.ECDsa]::Create([Security.Cryptography.ECCurve
 $publicKey = [Convert]::ToBase64String($testKey.ExportSubjectPublicKeyInfo())
 $staged = [Collections.Generic.List[string]]::new()
 $revision = (git -C $repo rev-parse HEAD).Trim()
-$published = [ordered]@{
+$baselines = [ordered]@{
     '0.3.1' = '82a4722d6ce7535b318f448622c281d9884ce949'
     '0.3.2' = '692b58a7fbd9fcd8f778894fb5e61e222e7ce6c1'
     '0.3.2-test.1' = 'dc402f325d6091c17dd133a108ae6bf1d6471acf'
     '0.4.0' = '1d839e5fbda6394602cc58e7a8d2c5d1dcef4a4b'
+}
+if ($IncludePR6Baseline) {
+    if ([version]$TargetVersion -le [version]'0.4.1') { throw 'The PR #6 upgrade requires a newer target.' }
+    $baselines['0.4.1'] = '153c052fa04769a7ed4c6c49e44d12116c337de8'
 }
 $name = "Ultimate-AI-Player-$TargetVersion-win-x64.zip"
 $acceptance = Join-Path $root 'client/UpdateClientAcceptance.dll'
@@ -133,12 +138,12 @@ try {
     if ($LASTEXITCODE -ne 0) { throw 'Update client acceptance build failed.' }
 
     $good = Join-Path $output $name
-    foreach ($installedVersion in $published.Keys) {
+    foreach ($installedVersion in $baselines.Keys) {
         $baselineSource = Join-Path $root 'baseline-source'
         $baselineOutput = Join-Path $root "packages-$installedVersion"
-        # Rebuild the published sources with the disposable test pin.
-        git -C $repo worktree add --detach $baselineSource $published[$installedVersion]
-        if ($LASTEXITCODE -ne 0) { throw "Could not check out the published $installedVersion source." }
+        # Rebuild the baseline sources with the disposable test pin.
+        git -C $repo worktree add --detach $baselineSource $baselines[$installedVersion]
+        if ($LASTEXITCODE -ne 0) { throw "Could not check out the $installedVersion baseline source." }
         try {
             & (Join-Path $baselineSource 'Build-Launcher.ps1') -OutputDir $baselineOutput -Version $installedVersion `
                 -ReleasePublicKey $publicKey -DotnetPath $DotnetPath

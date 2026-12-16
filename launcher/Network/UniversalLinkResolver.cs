@@ -55,7 +55,8 @@ public sealed class UniversalLinkResolver
         {
             if (proxy.GetPendingFailure(uri.AbsoluteUri) is { } held) throw held;
             await proxy.CheckAddressAsync(uri, ct);
-            if (!PageDomains.Any(domain => AtDomain(uri.IdnHost, domain)))
+            var knownPage = PageDomains.Any(domain => AtDomain(uri.IdnHost, domain));
+            if (!knownPage)
             {
                 var direct = await ProbeDirectAsync(uri, proxy, ct);
                 if (direct is not null)
@@ -76,12 +77,17 @@ public sealed class UniversalLinkResolver
                 {
                     try
                     {
-                        return await ExtractAsync(executable, args, uri, quality, proxy, ct);
+                        var extracted = await ExtractAsync(executable, args, uri, quality, proxy, ct);
+                        return extracted.Generic && !knownPage
+                            ? await AddSourceChoicesAsync(extracted.Media, uri, quality, proxy, ct, cancellationToken)
+                            : extracted.Media;
                     }
                     catch (ResolveException ex) when (ex.Reason == ResolveError.Unsupported && !WasGeneric(ex))
                     {
                         args.Add("--force-generic-extractor");
-                        return await ExtractAsync(executable, args, uri, quality, proxy, ct);
+                        var extracted = await ExtractAsync(executable, args, uri, quality, proxy, ct);
+                        return knownPage ? extracted.Media :
+                            await AddSourceChoicesAsync(extracted.Media, uri, quality, proxy, ct, cancellationToken);
                     }
                 }
                 catch (ResolveException ex) when (ex.Reason is ResolveError.Unsupported or ResolveError.NoFormats)
@@ -90,7 +96,7 @@ public sealed class UniversalLinkResolver
                 }
             }
 
-            var html = await HtmlVideoPage.FindAsync(uri, quality, proxy, ct);
+            var html = await HtmlVideoPage.FindAsync(uri, quality, proxy, ct, cancellationToken);
             if (html is not null)
                 return html;
             if (fallbackReason.Reason != ResolveError.Unsupported)
@@ -114,6 +120,27 @@ public sealed class UniversalLinkResolver
         {
             throw new ResolveException(ResolveError.Timeout, "Время анализа источника истекло.");
         }
+    }
+
+    private static async Task<ResolvedMedia> AddSourceChoicesAsync(ResolvedMedia extracted, Uri source,
+        VideoQuality quality, GuardedMediaProxy proxy, CancellationToken operation, CancellationToken caller)
+    {
+        using var timer = CancellationTokenSource.CreateLinkedTokenSource(operation);
+        timer.CancelAfter(TimeSpan.FromSeconds(3));
+        try
+        {
+            var html = await HtmlVideoPage.FindAsync(source, quality, proxy, timer.Token, caller);
+            if (html is { SourceChoices.Count: > 1 } && html.SourceChoices.Any(choice => choice.Candidates
+                .Any(option => extracted.Candidates.Any(candidate => candidate.Video == option.Video))))
+                return extracted with { SourceChoices = html.SourceChoices };
+        }
+        catch (Exception error) when (!caller.IsCancellationRequested &&
+            error is ResolveException { Reason: not ResolveError.RateLimited } or HttpRequestException or IOException or OperationCanceledException)
+        {
+            // A successful extractor result remains available if the optional HTML check fails.
+        }
+        caller.ThrowIfCancellationRequested();
+        return extracted;
     }
 
     internal List<string> ExtractorArguments(string playerRoot, string proxy, int? playlistLimit = null)
@@ -299,7 +326,7 @@ public sealed class UniversalLinkResolver
         _ => new(ResolveError.Unsupported, $"Сервер не предоставил видеопоток (HTTP {(int)code}).")
     };
 
-    private static async Task<ResolvedMedia> ExtractAsync(string executable, List<string> args, Uri source,
+    private static async Task<(ResolvedMedia Media, bool Generic)> ExtractAsync(string executable, List<string> args, Uri source,
         VideoQuality quality, GuardedMediaProxy proxy, CancellationToken ct)
     {
         var response = await SafeProcess.RunAsync(executable, [.. args, "--", source.AbsoluteUri],
@@ -317,7 +344,11 @@ public sealed class UniversalLinkResolver
         try
         {
             using var metadata = JsonDocument.Parse(response.StandardOutput, new JsonDocumentOptions { MaxDepth = 64 });
-            return MediaFormats.Select(source.AbsoluteUri, metadata.RootElement, quality);
+            var root = metadata.RootElement;
+            var media = MediaFormats.Select(source.AbsoluteUri, root, quality);
+            var generic = root.TryGetProperty("extractor_key", out var key) && key.ValueKind == JsonValueKind.String &&
+                string.Equals(key.GetString(), "Generic", StringComparison.OrdinalIgnoreCase);
+            return (media, generic);
         }
         catch (JsonException)
         {

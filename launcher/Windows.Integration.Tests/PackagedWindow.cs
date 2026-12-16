@@ -240,6 +240,7 @@ internal static class PackagedWindow
             Capture(window, Path.Combine(evidence, "wpf-queue.png"), VisualTreeHelper.GetDpi(window).PixelsPerInchX);
 
             VerifyQueuePlayback(window, launcher, evidence, playerRoot, fixture, nativeHost);
+            VerifySourceChoice(window, launcher, fixture);
 
             navigation.SelectedItem = Find<TabItem>(window, "UpdatesTab");
             Refresh(window);
@@ -342,6 +343,63 @@ internal static class PackagedWindow
         finally
         {
             File.WriteAllBytes(config, originalConfig);
+        }
+    }
+
+    private static void VerifySourceChoice(Window window, Assembly launcher, string fixture)
+    {
+        using var server = new MediaFixtureServer(Path.GetDirectoryName(fixture)!);
+        var data = Path.Combine(Path.GetDirectoryName(launcher.Location)!, "Session");
+        // Inject the existing loopback-only test route while keeping the installed WPF controls and playback coordinator.
+        var appField = window.GetType().GetField("_app", BindingFlags.Instance | BindingFlags.NonPublic)!;
+        var originalApp = appField.GetValue(window);
+        appField.SetValue(window, PlaybackConvenience.SourceFixtureApp(data));
+        var stop = Find<Button>(window, "CancelButton");
+        try
+        {
+            Find<TabControl>(window, "Navigation").SelectedItem = Find<TabItem>(window, "HomeTab");
+            Find<ComboBox>(window, "ModeInput").SelectedValue = PlaybackMode.Original;
+            Find<TextBox>(window, "SourceInput").Text = server.Address(MediaFixtureServer.SourceChoicePage);
+            var panel = Find<StackPanel>(window, "SourceChoicePanel");
+            var list = Find<ComboBox>(window, "SourceChoiceInput");
+            var play = Find<Button>(window, "PlaySourceButton");
+            Click(window, Find<Button>(window, "WatchButton"));
+            WaitUntil(window, () => panel.IsVisible && list.Items.Count == 2,
+                "The installed WPF window did not show both resolved HTML5 videos.");
+            var labels = list.Items.Cast<object>().Select(item =>
+                item.GetType().GetProperty(list.DisplayMemberPath)?.GetValue(item) as string).ToArray();
+            Check(!play.IsEnabled && labels is [var first, var second] &&
+                first?.Contains("720p", StringComparison.Ordinal) == true && second?.Contains("360p", StringComparison.Ordinal) == true,
+                "The installed chooser must display both source qualities and wait for a selection.");
+            window.Dispatcher.InvokeAsync(() => list.SelectedIndex = 1, DispatcherPriority.Input);
+            WaitUntil(window, () => play.IsEnabled, "Selecting the second source did not enable the explicit play action.");
+            Check(!server.WasRequested(MediaFixtureServer.FirstChoiceMedia) && !server.WasRequested(MediaFixtureServer.SecondChoiceMedia),
+                "Opening or selecting a row in the installed chooser requested media before confirmation.");
+
+            Click(window, play);
+            var actual = Find<TextBlock>(window, "ActualText");
+            WaitUntil(window, () => !panel.IsVisible && actual.Text.Contains("640×360", StringComparison.Ordinal),
+                "Confirming the second source in the installed chooser did not start the selected video.", seconds: 25);
+            WaitUntil(window, () => WindowTask(window, "_playbackWork").IsCompleted,
+                "Playback from the installed chooser did not complete.");
+            Check(server.Downloads(MediaFixtureServer.SecondChoiceMedia) > 0 &&
+                !server.WasRequested(MediaFixtureServer.FirstChoiceMedia) &&
+                Find<TextBlock>(window, "PlaybackStatus").Text == "Воспроизведение завершено",
+                "Installed WPF did not play the selected source to completion without touching the first.");
+            Console.WriteLine("PASS installed WPF displayed both HTML5 sources and played only the explicitly confirmed second video.");
+        }
+        finally
+        {
+            try
+            {
+                var playback = WindowTask(window, "_playbackWork");
+                if (!playback.IsCompleted)
+                {
+                    Click(window, stop);
+                    WaitUntil(window, () => playback.IsCompleted, "The source chooser test did not stop cleanly.");
+                }
+            }
+            finally { appField.SetValue(window, originalApp); }
         }
     }
 

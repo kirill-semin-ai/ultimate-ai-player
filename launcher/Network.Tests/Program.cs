@@ -12,6 +12,20 @@ using UltimateAiPlayer.Network;
 
 if (args.Contains("--flat-playlist", StringComparer.Ordinal))
     return await PlaylistChecks.RunExtractorAsync(args);
+if (args.Contains("--no-playlist", StringComparer.Ordinal) && Uri.TryCreate(args[^1], UriKind.Absolute, out var extractorSource))
+{
+    Console.WriteLine(JsonSerializer.Serialize(new
+    {
+        extractor_key = "Generic",
+        title = "Extracted fixture",
+        has_drm = extractorSource.AbsolutePath.EndsWith("-drm", StringComparison.Ordinal),
+        url = new Uri(extractorSource, "/clips/small.mp4").AbsoluteUri,
+        vcodec = "avc1",
+        acodec = "aac",
+        ext = "mp4"
+    }));
+    return 0;
+}
 if (args is ["--resolve-restart-fixture", var restartUrl])
     return await RestartRecoveryChecks.ResolveInChildAsync(restartUrl);
 
@@ -146,6 +160,117 @@ AddAsync("HTML5 frame, first video variants, entity decoding and captions work w
     var limited = await simple.ResolveAsync(fixture.BaseUrl + "/html-inner", VideoQuality.P1080, options, guarded, default);
     Check(limited.Candidates[0].Height == 1080 && limited.Candidates[0].Video.EndsWith("/clips/alternative.mp4"),
         "Declared HTML variant heights ignored the explicit source-quality cap.");
+});
+
+AddAsync("HTML5 video choices retain individual variants, captions and document positions", async () =>
+{
+    using var origin = new LocalFixture();
+    using var localProxy = new GuardedMediaProxy(policy);
+    var simple = new UniversalLinkResolver(policy, executableLookup: (_, _) => null);
+    var root = origin.BaseUrl + "/episode-choice-root";
+    var result = await simple.ResolveAsync(root, VideoQuality.P1080, options, localProxy, default);
+    Check(result.SourceChoices.Select(choice => choice.Number).SequenceEqual([2, 3]) &&
+        result.SourceChoices.All(choice => choice.Document == root), "The video positions or document identity changed.");
+    var first = result.SourceChoices[0];
+    var second = result.SourceChoices[1];
+    Check(result.Candidates.SequenceEqual(first.Candidates) &&
+        first.Candidates.Select(candidate => candidate.Height).SequenceEqual([1080, 2160]) &&
+        first.Candidates.All(candidate => candidate.Subtitles?.Single().Language == "en") &&
+        second.Candidates.Single().Subtitles?.Single().Language == "ru",
+        "Variants or caption tracks leaked between HTML5 players.");
+    Check(!origin.Requests.ContainsKey("/episode-choice-deeper"), "A page with its own video opened an embedded page.");
+    var xhtml = await simple.ResolveAsync(origin.BaseUrl + "/episode-choice-xhtml", VideoQuality.Auto, options, localProxy, default);
+    Check(xhtml.SourceChoices.Select(choice => choice.Number).SequenceEqual([1, 3]) &&
+        xhtml.SourceChoices.All(choice => choice.Candidates.Single().Subtitles?.Count == 0),
+        "Self-closing XHTML video elements collected a neighboring fallback source or track.");
+});
+
+AddAsync("HTML5 traversal discovers players in peer frames without fetching deeper frames", async () =>
+{
+    using var origin = new LocalFixture();
+    using var localProxy = new GuardedMediaProxy(policy);
+    var simple = new UniversalLinkResolver(policy, executableLookup: (_, _) => null);
+    var root = origin.BaseUrl + "/episode-choice-siblings";
+    var result = await simple.ResolveAsync(root, VideoQuality.Auto, options, localProxy, default);
+    Check(result.SourceChoices.Select(choice => choice.Document).SequenceEqual(
+        [origin.BaseUrl + "/episode-choice-first", origin.BaseUrl + "/episode-choice-second"]),
+        "A peer source or the final redirected document identity was lost.");
+    Check(result.SourceChoices.All(choice => choice.Number == 1) &&
+        result.Candidates.Single().Video == origin.BaseUrl + "/clips/first-peer.mp4" &&
+        !origin.Requests.ContainsKey("/episode-choice-deeper"), "Breadth-first priority or depth changed.");
+});
+
+AddAsync("A successful generic extractor can expose checked HTML5 alternatives while access refusals stay terminal", async () =>
+{
+    using var origin = new LocalFixture();
+    using var localProxy = new GuardedMediaProxy(policy);
+    var executable = Path.Combine(AppContext.BaseDirectory,
+        OperatingSystem.IsWindows() ? "UltimateAiPlayer.Network.Tests.exe" : "UltimateAiPlayer.Network.Tests");
+    var resolverWithExtractor = new UniversalLinkResolver(policy, executableLookup: (name, _) => name == "yt-dlp" ? executable : null);
+    var root = origin.BaseUrl + "/episode-choice-root";
+    var result = await resolverWithExtractor.ResolveAsync(root, VideoQuality.Auto, options, localProxy, default);
+    Check(result.Title == "Extracted fixture" && result.Candidates.Single().Video.EndsWith("/clips/small.mp4") &&
+        result.SourceChoices.Count == 2, "The successful generic extractor masked available HTML5 choices or changed its default.");
+    await ExpectReason(ResolveError.AccessDenied, () => resolverWithExtractor.ResolveAsync(root + "-drm", VideoQuality.Auto, options, localProxy, default));
+    Check(origin.Requests["/episode-choice-root-drm"] == 1, "A DRM result triggered another HTML request beyond the initial direct HEAD check.");
+});
+
+AddAsync("HTML5 catalog stops on refusal or unsafe destination and respects missing and limited peers", async () =>
+{
+    foreach (var (path, expected) in new[] { ("401", 1), ("403", 1), ("451", 1), ("503", 1), ("unsafe", 1), ("404", 2), ("410", 2), ("429", 0) })
+    {
+        using var origin = new LocalFixture();
+        using var localProxy = new GuardedMediaProxy(policy);
+        var simple = new UniversalLinkResolver(policy, executableLookup: (_, _) => null);
+        var root = origin.BaseUrl + "/episode-choice-peer-root-" + path;
+        Task<ResolvedMedia> ResolveChoices() => simple.ResolveAsync(root, VideoQuality.Auto, options, localProxy, default);
+        if (expected == 0)
+        {
+            await ExpectReason(ResolveError.RateLimited, ResolveChoices);
+            Check(localProxy.GetRetryAt(origin.BaseUrl) > DateTimeOffset.UtcNow.AddSeconds(50), "Peer Retry-After was lost.");
+        }
+        else
+        {
+            var result = await ResolveChoices();
+            Check(result.SourceChoices.Count == expected && result.Candidates.Single().Video.EndsWith("/first-peer.mp4"),
+                "A peer failure removed a checked player or added an unavailable one.");
+        }
+        Check(origin.Requests.ContainsKey("/episode-choice-second") == (expected == 2),
+            $"Traversal did not stop or continue as required after peer {path}.");
+    }
+});
+
+AddAsync("HTML5 catalog limits the number of players and variants independently", async () =>
+{
+    var simple = new UniversalLinkResolver(policy, executableLookup: (_, _) => null);
+    var manyPlayers = await simple.ResolveAsync(fixture.BaseUrl + "/episode-choice-max-players", VideoQuality.Auto, options, guarded, default);
+    Check(manyPlayers.SourceChoices.Select(choice => choice.Number).SequenceEqual(Enumerable.Range(1, 12)) &&
+        manyPlayers.SourceChoices.All(choice => choice.Candidates.Count == 1), "The catalog contained too many HTML5 players.");
+    var manyVariants = await simple.ResolveAsync(fixture.BaseUrl + "/episode-choice-max-variants", VideoQuality.Auto, options, guarded, default);
+    Check(manyVariants.SourceChoices.Select(choice => choice.Candidates.Count).SequenceEqual([12, 12, 12]),
+        "The catalog contained too many playable variants.");
+});
+
+AddAsync("An optional HTML5 peer timeout preserves the first player while caller cancellation stops discovery", async () =>
+{
+    const string peer = "/episode-choice-slow";
+    var simple = new UniversalLinkResolver(policy, executableLookup: (_, _) => null);
+    using var origin = new LocalFixture();
+    using var localProxy = new GuardedMediaProxy(policy);
+    var source = origin.BaseUrl + "/episode-choice-slow-root";
+    var result = await simple.ResolveAsync(source, VideoQuality.Auto, options, localProxy, default);
+    Check(result.SourceChoices.Count == 1 && result.Candidates.Single().Video.EndsWith("/first-peer.mp4") &&
+        origin.Requests[peer] == 1, "A slow optional peer discarded the checked player or was retried.");
+
+    using var otherOrigin = new LocalFixture();
+    using var cancellation = new CancellationTokenSource();
+    var pending = simple.ResolveAsync(otherOrigin.BaseUrl + "/episode-choice-slow-root", VideoQuality.Auto,
+        options, localProxy, cancellation.Token);
+    await otherOrigin.WaitForRequestAsync(peer);
+    cancellation.Cancel();
+    try { await pending; }
+    catch (OperationCanceledException) when (cancellation.IsCancellationRequested) { return; }
+    throw new InvalidOperationException("A checked player replaced requested cancellation.");
 });
 
 AddAsync("HTML5 frame depth is bounded and private media destinations are refused", async () =>
@@ -633,7 +758,7 @@ sealed class LocalFixture : IDisposable
                 }
                 var path = parts[1];
                 Requests.AddOrUpdate(path, 1, (_, count) => count + 1);
-                if (path is "/cancel.mp4" or "/timeout.mp4")
+                if (path is "/cancel.mp4" or "/timeout.mp4" or "/episode-choice-slow")
                 {
                     await Task.Delay(TimeSpan.FromSeconds(10), ct);
                     return;
@@ -655,7 +780,7 @@ sealed class LocalFixture : IDisposable
                     "/hls-no-extension" => "text/plain",
                     "/dash-no-extension" => "application/xml",
                     "/video-page" or "/html-outer" or "/html-inner" or "/html-loop" or "/html-private" => "text/html",
-                    "/episode-context-xhtml" => "application/xhtml+xml",
+                    "/episode-context-xhtml" or "/episode-choice-xhtml" => "application/xhtml+xml",
                     var episode when episode.StartsWith("/episode-", StringComparison.Ordinal) => "text/html",
                     _ => "video/mp4"
                 };
@@ -668,6 +793,17 @@ sealed class LocalFixture : IDisposable
                 {
                     code = 302;
                     headers = "Location: http://127.0.0.2/file.mp4\r\n";
+                }
+                if (path == "/episode-choice-redirect")
+                {
+                    code = 302;
+                    headers = "Location: /episode-choice-first#current\r\n";
+                }
+                if (path.StartsWith("/episode-choice-status-", StringComparison.Ordinal))
+                {
+                    code = int.Parse(path[^3..]);
+                    if (code == 429)
+                        headers = "Retry-After: 60\r\n";
                 }
                 if (path is "/episode-redirect-a" or "/episode-redirect-b" or "/episode-budget-a" or
                     "/episode-missing-redirect" or "/episode-private-redirect")
@@ -710,6 +846,34 @@ sealed class LocalFixture : IDisposable
                     "/html-outer" => """<iframe src="/html-inner" allowfullscreen></iframe>""",
                     "/html-loop" => """<iframe src="/html-loop"></iframe>""",
                     "/html-private" => """<video src="http://127.0.0.2/private.mp4"></video>""",
+                    "/episode-choice-root" => """
+                        <video><track src="/clips/ignored.vtt" kind="captions" srclang="es"></video>
+                        <video><source src="/clips/large.mp4" data-res="2160p"><source src="/clips/small.mp4" data-res="1080p">
+                        <track src="/clips/english.vtt" kind="subtitles" srclang="en"></video>
+                        <video src="/clips/next.mp4"><track src="/clips/russian.vtt" kind="captions" srclang="ru"></video>
+                        <iframe src="/episode-choice-deeper"></iframe>
+                        """,
+                    "/episode-choice-xhtml" => """
+                        <video src="/clips/self-closed.mp4"/><track src="/clips/orphan.vtt" kind="captions" srclang="ru"/>
+                        <video/><source src="/clips/orphan.mp4"/><video src="/clips/third.mp4"/>
+                        """,
+                    "/episode-choice-siblings" => """<iframe src="/episode-choice-redirect"></iframe><iframe src="/episode-choice-second"></iframe>""",
+                    "/episode-choice-slow-root" => """<iframe src="/episode-choice-first"></iframe><iframe src="/episode-choice-slow"></iframe>""",
+                    "/episode-choice-first" => """<video src="/clips/first-peer.mp4"></video><iframe src="/episode-choice-deeper"></iframe>""",
+                    "/episode-choice-second" => """<video src="/clips/second-peer.mp4"></video>""",
+                    "/episode-choice-deeper" => """<video src="/clips/deeper.mp4"></video>""",
+                    "/episode-choice-peer-right" => """<iframe src="/episode-choice-second"></iframe>""",
+                    var peerRoot when peerRoot.StartsWith("/episode-choice-peer-root-", StringComparison.Ordinal) =>
+                        $"<iframe src='/episode-choice-peer-left-{peerRoot["/episode-choice-peer-root-".Length..]}'></iframe>" +
+                        "<iframe src='/episode-choice-peer-right'></iframe>",
+                    var peerLeft when peerLeft.StartsWith("/episode-choice-peer-left-", StringComparison.Ordinal) =>
+                        "<iframe src='/episode-choice-first'></iframe>" + (peerLeft.EndsWith("-unsafe", StringComparison.Ordinal)
+                            ? "<iframe allowfullscreen src='http://127.0.0.2/private'></iframe>"
+                            : $"<iframe src='/episode-choice-status-{peerLeft[^3..]}'></iframe>"),
+                    "/episode-choice-max-players" => string.Concat(Enumerable.Range(1, 15)
+                        .Select(player => $"<video src='/clips/player-{player}.mp4'></video>")),
+                    "/episode-choice-max-variants" => string.Concat(Enumerable.Range(1, 4).Select(player => "<video>" +
+                        string.Concat(Enumerable.Range(1, 14).Select(variant => $"<source src='/clips/player-{player}-{variant}.mp4'>")) + "</video>")),
                     "/episode-context-root" => """
                         <iframe src="/episode-context-blocked-srcdoc" SrCdOc=""><video src="/clips/iframe-fallback.mp4"></video></iframe>
                         <iframe SANDBOX data-src="/episode-context-blocked-sandbox"></iframe>

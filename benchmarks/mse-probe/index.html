@@ -1,0 +1,17 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Исследование MediaSource · Ultimate AI Player</title>
+<script defer src="/probe.js"></script>
+</head>
+<body>
+<h1>Измерение кадров MediaSource</h1>
+<p>Синтетический клип без звука, 640×360, 24000/1001 FPS. Оставьте вкладку открытой до конца измерения.</p>
+<video width="640" height="360" muted playsinline aria-label="Синтетическое видео для замера"></video>
+<p><button id="start">Запустить измерение</button> <button id="stop" disabled>Остановить</button></p>
+<p id="status" role="status">Ожидание запуска.</p>
+<pre id="report" aria-label="Результат измерения в JSON"></pre>
+</body>
+</html>

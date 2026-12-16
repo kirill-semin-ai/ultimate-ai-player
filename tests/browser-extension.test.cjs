@@ -270,9 +270,11 @@ function chooser(tabUrl = "https://media.example/watch?v=1") {
     const element = id => {
         if (!elements.has(id)) elements.set(id, {
             disabled: true, selectedIndex: -1, options: [], textContent: "",
+            listeners: {},
             add(option) { this.options.push(option); },
             replaceChildren() { this.options = []; this.selectedIndex = -1; },
-            addEventListener() {}
+            addEventListener(type, listener) { this.listeners[type] = listener; },
+            click() { if (!this.disabled) this.listeners.click?.(); }
         });
         return elements.get(id);
     };
@@ -283,6 +285,8 @@ function chooser(tabUrl = "https://media.example/watch?v=1") {
         videos: [{kind:"video",url:"https://cdn.example/a.mp4"},
             {kind:"video",url:"https://cdn.example/b.mp4", playing:true}],
         embeds: [{kind:"embed",url:"https://embed.example/show?id=3"}],
+        inspectCount: 0,
+        closeCount: 0,
         beforeInspect: null
     };
     const chrome = {
@@ -291,6 +295,7 @@ function chooser(tabUrl = "https://media.example/watch?v=1") {
             create: async details => { opened.push({...details}); }
         },
         scripting: { executeScript: async details => {
+            state.inspectCount++;
             assert.equal(details.target.tabId, 8);
             assert.equal(details.target.allFrames, undefined);
             if (state.beforeInspect) await state.beforeInspect();
@@ -307,7 +312,8 @@ function chooser(tabUrl = "https://media.example/watch?v=1") {
         }},
         action: { setBadgeText:async () => {}, setTitle:async () => {} }
     };
-    const world = vm.createContext({ URL, URLSearchParams, chrome, document: { getElementById:element }, Option: class {
+    const window = { close: () => { state.closeCount++; } };
+    const world = vm.createContext({ URL, URLSearchParams, chrome, window, document: { getElementById:element }, Option: class {
         constructor(text, value) { this.text = text; this.value = value; }
     } });
     for (const file of ["public-link.js", "handoff.js", "popup.js"]) load(world, file);
@@ -334,6 +340,80 @@ test("only explicit chooser actions send a single URL, stale and protected selec
     await world.openSelection("page");
     assert.equal(sent.length, 2);
     assert.equal(element("open-page").disabled, true);
+});
+
+test("the MediaSource fallback only closes the popup on the selected active tab", async () => {
+    const { state, sent, opened, element, ready } = chooser("https://media.example/watch?v=1#/episode/42");
+    state.videos = [{kind:"video", url:null, reason:"stream", playing:true}];
+    await ready;
+
+    assert.match(element("status").textContent, /MediaSource.*Продолжить в браузере/u);
+    assert.equal(element("open-video").disabled, true);
+    assert.equal(element("open-page").disabled, false);
+    assert.equal(element("continue-browser").disabled, false);
+    assert.equal(state.closeCount, 0);
+    assert.equal(state.inspectCount, 1);
+
+    element("continue-browser").click();
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(state.closeCount, 1);
+    assert.equal(state.inspectCount, 1);
+    assert.deepEqual(sent, []);
+    assert.deepEqual(opened, []);
+});
+
+test("the browser fallback invalidates a switched tab, changed fragment or pending navigation", async () => {
+    for (const changeTab of [
+        tab => { tab.id = 9; },
+        tab => { tab.url = "https://media.example/watch?v=1#/episode/43"; },
+        tab => { tab.pendingUrl = "https://media.example/watch?v=2"; }
+    ]) {
+        const { state, sent, opened, element, ready } = chooser("https://media.example/watch?v=1#/episode/42");
+        state.videos = [{kind:"video", url:null, reason:"stream"}];
+        await ready;
+        changeTab(state.tab);
+
+        element("continue-browser").click();
+        await new Promise(resolve => setImmediate(resolve));
+        assert.equal(state.closeCount, 0);
+        assert.equal(state.inspectCount, 1);
+        assert.equal(element("videos").options.length, 0);
+        assert.equal(element("continue-browser").disabled, true);
+        assert.equal(element("open-page").disabled, true);
+        assert.match(element("status").textContent, /страница изменилась/u);
+        assert.deepEqual(sent, []);
+        assert.deepEqual(opened, []);
+    }
+});
+
+test("a non-transferable page still offers a browser-only exit", async () => {
+    const { state, sent, opened, element, ready } = chooser("https://media.example/watch?token=example");
+    await ready;
+    assert.equal(element("continue-browser").disabled, false);
+    for (const id of ["refresh", "open-video", "open-embed", "open-page"]) assert.equal(element(id).disabled, true);
+
+    element("continue-browser").click();
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(state.closeCount, 1);
+    assert.equal(state.inspectCount, 0);
+    assert.deepEqual(sent, []);
+    assert.deepEqual(opened, []);
+});
+
+test("stream format hints use only path suffixes of eligible video URLs", async () => {
+    const { state, element, ready } = chooser();
+    state.videos = [
+        {kind:"video", url:"https://cdn.example/playlist.M3U8?id=1"},
+        {kind:"video", url:"https://cdn.example/stream.mpd"},
+        {kind:"video", url:"https://cdn.example/video?format=m3u8"},
+        {kind:"video", url:"https://cdn.example/private.mpd?token=example"}
+    ];
+    await ready;
+    const options = element("videos").options;
+    assert.match(options[0].text, /возможно, HLS/u);
+    assert.match(options[1].text, /возможно, DASH/u);
+    assert.doesNotMatch(options[2].text, /HLS|DASH/u);
+    assert.doesNotMatch(options[3].text, /HLS|DASH|token/u);
 });
 
 test("refresh preserves exact available selection and a declared page requires a deliberate browser-only action", async () => {

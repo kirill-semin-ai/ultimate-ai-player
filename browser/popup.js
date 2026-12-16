@@ -5,6 +5,7 @@ const refresh = document.getElementById("refresh");
 const openVideo = document.getElementById("open-video");
 const openEmbed = document.getElementById("open-embed");
 const openPage = document.getElementById("open-page");
+const continueBrowser = document.getElementById("continue-browser");
 const statusLine = document.getElementById("status");
 const reasons = {
     drm: "защищённое видео (DRM)",
@@ -30,6 +31,7 @@ function updateButtons() {
     openPage.disabled = busy || !pageUrl;
     openVideo.disabled = busy || !pageUrl || entry?.kind !== "video" || !entry?.url;
     openEmbed.disabled = busy || !pageUrl || entry?.kind !== "embed" || !entry?.url;
+    continueBrowser.disabled = busy || !rawPageUrl;
 }
 
 async function inspect() {
@@ -49,10 +51,11 @@ async function isCurrentPage() {
     const tab = await activeTab();
     // Fragments can select episodes in single-page applications. Compare the
     // raw browser URL in memory, but send only the sanitized public URL.
-    return tab?.id === tabId && tab.url === rawPageUrl && uaiPublicUrl(tab.url) === pageUrl;
+    return tab?.id === tabId && tab.url === rawPageUrl && (!tab.pendingUrl || tab.pendingUrl === rawPageUrl);
 }
 
 function invalidatePage() {
+    tabId = undefined;
     pageUrl = null;
     rawPageUrl = null;
     documentId = undefined;
@@ -81,10 +84,14 @@ function showEntries(result) {
             list.add(new Option(`Встроенная страница ${++embedNumber} · ${new URL(entry.url).hostname}`, String(i)));
             continue;
         }
-        const description = entry.reason || !entry.url ? reasons[entry.reason] ?? reasons.unavailable : new URL(entry.url).hostname;
+        const source = !entry.reason && entry.url ? new URL(entry.url) : null;
+        const description = source?.hostname ?? reasons[entry.reason] ?? reasons.unavailable;
+        let formatHint = "";
+        if (source && /\.m3u8$/iu.test(source.pathname)) formatHint = " · возможно, HLS";
+        else if (source && /\.mpd$/iu.test(source.pathname)) formatHint = " · возможно, DASH";
         const size = entry.width && entry.height ? ` · ${entry.width}×${entry.height}` : "";
         const playing = entry.playing ? " · воспроизводится" : "";
-        list.add(new Option(`Видео ${++videoNumber}${size}${playing} · ${description}`, String(i)));
+        list.add(new Option(`Видео ${++videoNumber}${size}${playing} · ${description}${formatHint}`, String(i)));
     }
     const playing = entries.findIndex(entry => entry.kind === "video" && entry.url && entry.playing);
     const usable = entries.findIndex(entry => entry.kind === "video" && entry.url);
@@ -103,12 +110,14 @@ function describeSelection(hiddenFrames = false) {
         statusLine.textContent = "Выберите видео и подтвердите передачу в Ultimate AI Player.";
     } else if (entry) {
         const reason = reasons[entry.reason] ?? reasons.unavailable;
-        statusLine.textContent = "Передача недоступна — " + reason + ". Начните просмотр, обновите список или передайте исходную страницу."
-            + (entries.some(item => item.kind === "embed") ? " Можно также выбрать встроенную страницу." : "");
+        const next = entry.reason === "notStarted"
+            ? "Продолжите в браузере, запустите видео и откройте расширение снова."
+            : "Чтобы вернуться к просмотру на этой вкладке, нажмите «Продолжить в браузере».";
+        statusLine.textContent = `Передача видео недоступна (${reason}). ${next}`;
     } else if (hiddenFrames) {
-        statusLine.textContent = "Встроенные плееры другого сайта недоступны расширению. Можно передать исходную страницу.";
+        statusLine.textContent = "Расширение не видит видео во встроенном плеере другого сайта. Продолжите просмотр в браузере.";
     } else {
-        statusLine.textContent = "Видео пока не найдено. Начните просмотр, затем обновите список или передайте исходную страницу.";
+        statusLine.textContent = "Видео пока не найдено. Продолжите в браузере, запустите видео и откройте расширение снова.";
     }
 }
 
@@ -119,17 +128,20 @@ async function refreshEntries(initial = false) {
     try {
         if (initial) {
             const tab = await activeTab();
-            pageUrl = uaiPublicUrl(tab?.url);
-            if (!pageUrl || !Number.isInteger(tab?.id)) {
-                pageUrl = null;
+            if (!Number.isInteger(tab?.id) || !tab.url) {
                 statusLine.textContent = "Выберите вкладку с публичным адресом HTTP или HTTPS без данных доступа.";
                 return;
             }
             tabId = tab.id;
             rawPageUrl = tab.url;
+            pageUrl = uaiPublicUrl(rawPageUrl);
         }
         if (!await isCurrentPage()) {
             invalidatePage();
+            return;
+        }
+        if (!pageUrl) {
+            statusLine.textContent = "Адрес этой страницы нельзя передать в плеер. Продолжите просмотр в браузере.";
             return;
         }
         statusLine.textContent = "Ищем видео в активной вкладке…";
@@ -147,7 +159,7 @@ async function refreshEntries(initial = false) {
         entries = [];
         documentId = undefined;
         list.replaceChildren();
-        statusLine.textContent = "Браузер ограничил доступ к плееру. Можно обновить список или передать публичную страницу.";
+        statusLine.textContent = "Расширение не получило доступ к видео. Можно обновить список или продолжить в браузере.";
     } finally {
         busy = false;
         updateButtons();
@@ -197,7 +209,20 @@ async function openSelection(kind) {
         }
     } catch {
         if (pageUrl && !await isCurrentPage().catch(() => false)) invalidatePage();
-        else statusLine.textContent = "Источник недоступен. Обновите список или передайте исходную страницу.";
+        else statusLine.textContent = "Источник недоступен. Обновите список или продолжите в браузере.";
+    } finally {
+        busy = false;
+        updateButtons();
+    }
+}
+
+async function continueInBrowser() {
+    if (busy || !rawPageUrl) return;
+    busy = true;
+    updateButtons();
+    try {
+        if (await isCurrentPage().catch(() => false)) window.close();
+        else invalidatePage();
     } finally {
         busy = false;
         updateButtons();
@@ -213,4 +238,5 @@ refresh.addEventListener("click", () => void refreshEntries());
 openVideo.addEventListener("click", () => void openSelection("video"));
 openEmbed.addEventListener("click", () => void openSelection("embed"));
 openPage.addEventListener("click", () => void openSelection("page"));
+continueBrowser.addEventListener("click", () => void continueInBrowser());
 void refreshEntries(true);

@@ -22,8 +22,12 @@ public sealed record MediaCandidate(
     string Video, string? Audio, int? Width, int? Height, double? Fps,
     IReadOnlyDictionary<string, string> Headers, DateTimeOffset? ExpiresAt = null,
     IReadOnlyList<MediaSubtitle>? Subtitles = null, IReadOnlyDictionary<string, string>? AudioHeaders = null);
+public sealed record MediaSourceChoice(string Document, int Number, IReadOnlyList<MediaCandidate> Candidates);
 public sealed record ResolvedMedia(string Source, string Title, IReadOnlyList<MediaCandidate> Candidates,
-    bool IsLocal);
+    bool IsLocal)
+{
+    public IReadOnlyList<MediaSourceChoice> SourceChoices { get; init; } = [];
+}
 
 public sealed record PlayerSettings(string PlayerRoot, PlaybackMode Mode = PlaybackMode.Auto,
     VideoQuality Quality = VideoQuality.Auto, bool HistoryEnabled = true, string? Proxy = null,

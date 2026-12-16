@@ -160,6 +160,9 @@ public partial class MainWindow : Window
     {
         if (!_ready)
             return;
+        _sourceInputVersion++;
+        if (_sourceChoice is not null)
+            CancelPlayback();
         if (!_explicitMode)
             ChooseModeForSource();
         SetBusyButtons();
@@ -252,9 +255,14 @@ public partial class MainWindow : Window
         SetBusyButtons();
     }
 
-    private void OpenBrowserClicked(object sender, RoutedEventArgs e)
+    private void OpenBrowserClicked(object sender, RoutedEventArgs e) =>
+        OpenBrowser(PlayerApplication.BrowserUri(SourceInput.Text));
+
+    private void OpenIssueBrowserClicked(object sender, RoutedEventArgs e) => OpenBrowser(_playbackBrowserUri);
+
+    private void OpenBrowser(Uri? uri)
     {
-        if (PlayerApplication.BrowserUri(SourceInput.Text.Trim()) is not { } uri)
+        if (uri is null)
             return;
         try
         {
@@ -311,6 +319,7 @@ public partial class MainWindow : Window
         var source = episode?.Source ?? SourceInput.Text.Trim();
         if (source.Length == 0 || _playbackCancellation is not null || _diagnosticCancellation is not null || _closing)
             return;
+        _playbackBrowserUri = PlayerApplication.BrowserUri(source);
         if (source.Any(char.IsControl))
         {
             ShowPlaybackIssue(ResolveFailure(new ResolveException(ResolveError.InvalidInput,
@@ -325,7 +334,7 @@ public partial class MainWindow : Window
         PlaybackVisit? activeVisit = null;
         var recoveryBudget = new RecoveryBudget();
         SetBusyButtons();
-        PreparePlaybackDisplay();
+        PreparePlaybackDisplay(source);
         try
         {
             if (episode is null && resumeSeconds == 0 && await WithComponentRepairAsync(
@@ -357,7 +366,7 @@ public partial class MainWindow : Window
                     source = episode.Source;
                     recoveryBudget = new RecoveryBudget();
                     resumeSeconds = episode.PositionSeconds;
-                    PreparePlaybackDisplay();
+                    PreparePlaybackDisplay(source);
                 }
             } while (episode is not null);
         }
@@ -393,8 +402,9 @@ public partial class MainWindow : Window
         }
     }
 
-    private void PreparePlaybackDisplay()
+    private void PreparePlaybackDisplay(string source)
     {
+        _playbackBrowserUri = PlayerApplication.BrowserUri(source);
         WindowStatus.Text = "";
         PlaybackStatus.Text = "Анализ источника…";
         _playbackIssue = null;
@@ -414,10 +424,14 @@ public partial class MainWindow : Window
     {
         var progress = new PlaybackProgress(Dispatcher, update => OnPlaybackUpdate(cancellation, visit, update));
         _trackController = new PlaybackController();
+        var inputVersion = _sourceInputVersion;
+        var hasSavedPosition = visit.Position > 0;
         try
         {
             var result = await _app.PlayAsync(new PlaybackRequest(visit.Source, settings, visit.Position), progress,
-                cancellation.Token, _trackController, recoveryBudget);
+                cancellation.Token, _trackController, recoveryBudget,
+                (choices, token) => Dispatcher.InvokeAsync(() => ChoosePlaybackSourceAsync(choices, inputVersion, hasSavedPosition, token),
+                    DispatcherPriority.Normal, token).Task.Unwrap());
             await Dispatcher.Yield(DispatcherPriority.Background);
             visit.Duration = PlaybackQueue.SafeDuration(result.DurationSeconds) ?? visit.Duration;
             visit.Completed = result.Kind == PlaybackEndKind.NaturalEnd && !cancellation.IsCancellationRequested;
@@ -549,6 +563,9 @@ public partial class MainWindow : Window
         IssueDetail.Visibility = terminal ? Visibility.Collapsed : Visibility.Visible;
         IssueRecommendation.Text = issue.Recommendation;
         PlaybackIssue.Visibility = Visibility.Visible;
+        IssueBrowserButton.Visibility = terminal && _playbackBrowserUri is not null &&
+            (issue.Code.StartsWith("RESOLVE_", StringComparison.Ordinal) || issue.Code is "MPV_NO_FORMATS")
+            ? Visibility.Visible : Visibility.Collapsed;
         PlaybackProxyButton.Visibility = IsProxyFailure(issue) ? Visibility.Visible : Visibility.Collapsed;
         UpdateOriginalRetry();
         RefreshDiagnostics();

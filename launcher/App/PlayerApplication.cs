@@ -29,11 +29,12 @@ public sealed class PlayerApplication
             : Task.FromResult<PlaylistInfo?>(null);
 
     public async Task<PlaybackCompletion> PlayAsync(PlaybackRequest request, IProgress<PlaybackUpdate> progress,
-        CancellationToken cancellationToken, PlaybackController? controller = null, RecoveryBudget? budget = null)
+        CancellationToken cancellationToken, PlaybackController? controller = null, RecoveryBudget? budget = null,
+        Func<IReadOnlyList<MediaSourceChoice>, CancellationToken, Task<MediaSourceChoice>>? chooseSource = null)
     {
         // Tool discovery and native player setup perform synchronous filesystem checks.
         // Keep them off the window dispatcher; IProgress marshals updates to its owner.
-        try { return await Task.Run(() => PlayCoreAsync(request, progress, cancellationToken, controller, budget),
+        try { return await Task.Run(() => PlayCoreAsync(request, progress, cancellationToken, controller, budget, chooseSource),
             cancellationToken).ConfigureAwait(false); }
         catch (ResolveException ex)
         {
@@ -42,13 +43,16 @@ public sealed class PlayerApplication
     }
 
     private async Task<PlaybackCompletion> PlayCoreAsync(PlaybackRequest request, IProgress<PlaybackUpdate> progress,
-        CancellationToken cancellationToken, PlaybackController? controller, RecoveryBudget? budget)
+        CancellationToken cancellationToken, PlaybackController? controller, RecoveryBudget? budget,
+        Func<IReadOnlyList<MediaSourceChoice>, CancellationToken, Task<MediaSourceChoice>>? chooseSource)
     {
         var requestOptions = Options(request.Settings);
         var source = request.Source.Trim();
         var position = request.ResumeSeconds;
         string? title = null;
         string? recoveryNote = null;
+        MediaSourceChoice? selectedSource = null;
+        var initialResolution = true;
         using var route = new PlaybackNetworkRoute(source, request.Settings.Quality, requestOptions, resolver, startProxy);
         var recovery = new RecoveryEngine(attempt =>
         {
@@ -65,7 +69,24 @@ public sealed class PlayerApplication
                 return route.ResolveAsync(token);
             }, cancellationToken);
             title = DisplayTitle(result.Title);
-            return result with { Title = title };
+            var offerChoices = initialResolution;
+            initialResolution = false;
+            if (offerChoices && chooseSource is not null && result.SourceChoices.Count > 1)
+            {
+                var choice = await chooseSource(result.SourceChoices, cancellationToken);
+                cancellationToken.ThrowIfCancellationRequested();
+                selectedSource = result.SourceChoices.FirstOrDefault(item => ReferenceEquals(item, choice));
+                if (selectedSource is null)
+                    throw MissingSelectedSource();
+                // Saved positions on a page do not identify its individual video elements.
+                position = 0;
+                return result with { Title = title, Candidates = selectedSource.Candidates };
+            }
+            if (selectedSource is null)
+                return result with { Title = title };
+
+            var matchingSource = MatchSource(selectedSource, result.SourceChoices) ?? throw MissingSelectedSource();
+            return result with { Title = title, Candidates = matchingSource.Candidates };
         }
 
         progress.Report(new PlaybackUpdate(IsHttpSource(source) ? "Проверяем подключение" : "Анализ источника"));
@@ -192,6 +213,16 @@ public sealed class PlayerApplication
         throw new PlaybackFailureException(lastFailure ?? new PlaybackFailure("MPV_NO_FORMATS", "media.selection", "NoPlayableFormat",
             "После анализа не осталось доступных совместимых вариантов.", "Проверьте доступность видео на исходной странице."));
     }
+
+    internal static MediaSourceChoice? MatchSource(MediaSourceChoice original, IReadOnlyList<MediaSourceChoice> choices)
+    {
+        var urls = original.Candidates.Select(candidate => candidate.Video).ToHashSet(StringComparer.Ordinal);
+        return choices.FirstOrDefault(choice => choice.Document == original.Document && choice.Number == original.Number &&
+            urls.SetEquals(choice.Candidates.Select(candidate => candidate.Video)));
+    }
+
+    private static ResolveException MissingSelectedSource() => new(ResolveError.NoFormats,
+        "Выбранный видеоплеер на странице изменился. Запустите поиск снова и выберите источник.");
 
     private static ResolveException? TransportFailure(GuardedMediaProxy proxy, PlaybackResult result, int nativeStatus)
     {

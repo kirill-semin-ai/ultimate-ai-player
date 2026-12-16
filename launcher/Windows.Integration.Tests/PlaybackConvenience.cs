@@ -206,6 +206,97 @@ internal static class PlaybackConvenience
         }
     }
 
+    internal static PlayerApplication SourceFixtureApp(string data)
+    {
+        var policy = new NetworkAddressPolicy(IPAddress.IsLoopback);
+        return TestApp(data, policy, resolver: new UniversalLinkResolver(policy, executableLookup: (_, _) => null));
+    }
+
+    internal static void VerifySourceIdentity()
+    {
+        MediaCandidate Candidate(string name) => new($"https://video.example/{name}.mp4", null, null, null, null,
+            new Dictionary<string, string>());
+        var first = Candidate("first");
+        var second = Candidate("second");
+        var source = new MediaSourceChoice("https://video.example/embedded.html", 2, [first, second]);
+        var reordered = source with { Candidates = [second, first] };
+        var differentDocument = source with { Document = "https://video.example/other.html" };
+        var differentPosition = source with { Number = 1 };
+        var differentUrl = source with { Candidates = [first, Candidate("third")] };
+
+        Program.Check(ReferenceEquals(PlayerApplication.MatchSource(source,
+                [differentDocument, differentPosition, differentUrl, reordered]), reordered),
+            "Re-resolution must match the same HTML5 source even when its candidates are reordered.");
+        Program.Check(PlayerApplication.MatchSource(source, [differentDocument, differentPosition, differentUrl]) is null,
+            "Re-resolution must reject the selected source when its document, position or URLs change.");
+        Console.WriteLine("PASS re-resolution retains HTML5 source identity across candidate order and rejects replacements.");
+    }
+
+    internal static async Task VerifySourceChoiceCancellationAsync(string data, PlayerSettings settings, MediaFixtureServer server)
+    {
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+        using var stop = CancellationTokenSource.CreateLinkedTokenSource(deadline.Token);
+        var offered = new TaskCompletionSource<int>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var selection = new TaskCompletionSource<MediaSourceChoice>(TaskCreationOptions.RunContinuationsAsynchronously);
+        // Source selection and cancellation must work before the player directory is accessed.
+        var withoutPlayer = settings with { PlayerRoot = Path.Combine(data, "source-choice-no-player") };
+        var updates = new ProgressLog();
+        var request = new PlaybackRequest(server.Address(MediaFixtureServer.SourceChoicePage), withoutPlayer);
+        var playing = SourceFixtureApp(data).PlayAsync(request, updates, stop.Token, chooseSource: (choices, token) =>
+        {
+            offered.TrySetResult(choices.Count);
+            return selection.Task.WaitAsync(token);
+        });
+        try
+        {
+            if (await Task.WhenAny(offered.Task, playing).WaitAsync(deadline.Token) == playing)
+            {
+                _ = await playing;
+                throw new InvalidOperationException("Playback ended before offering the HTML5 sources.");
+            }
+            Program.Check(await offered.Task.WaitAsync(deadline.Token) == 2 && !playing.IsCompleted,
+                "Playback did not wait for the user to choose between two HTML5 sources.");
+        }
+        finally
+        {
+            await stop.CancelAsync();
+            try { _ = await playing.WaitAsync(deadline.Token); }
+            catch (OperationCanceledException) when (playing.IsCanceled) { }
+        }
+        Program.Check(playing.IsCanceled && !updates.Snapshots().Any(update => update.Started) &&
+            !server.WasRequested(MediaFixtureServer.FirstChoiceMedia) && !server.WasRequested(MediaFixtureServer.SecondChoiceMedia),
+            "Source choice must observe cancellation without starting playback or requesting either video.");
+        Console.WriteLine("PASS cancelling HTML5 source choice stops before player preparation or media requests.");
+    }
+
+    internal static async Task VerifySourceChoiceAsync(string data, PlayerSettings settings, MediaFixtureServer server)
+    {
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        var updates = new ProgressLog();
+        var offered = 0;
+        var page = server.Address(MediaFixtureServer.SourceChoicePage);
+        var completion = await SourceFixtureApp(data).PlayAsync(new PlaybackRequest(page, settings, ResumeSeconds: 4.5),
+            updates, deadline.Token,
+            chooseSource: (choices, _) =>
+            {
+                offered++;
+                Program.Check(choices is [{ Number: 1 }, { Number: 2 }] && choices.All(choice => choice.Document == page) &&
+                    choices[0].Candidates.Single().Video == server.Address(MediaFixtureServer.FirstChoiceMedia) &&
+                    choices[1].Candidates.Single().Video == server.Address(MediaFixtureServer.SecondChoiceMedia),
+                    "The two declarative HTML5 videos were not offered in document order.");
+                return Task.FromResult(choices[1]);
+            });
+        var decoded = updates.Snapshots().Where(update => update.Started &&
+            update.Actual?.Contains("640×360", StringComparison.Ordinal) == true).ToArray();
+        Program.Check(offered == 1 && completion.Kind == PlaybackEndKind.NaturalEnd &&
+            decoded.Any(update => update.PositionSeconds < 2) && decoded.Any(update => update.PositionSeconds > 0.25),
+            "The selected second video must decode from the beginning rather than the page checkpoint and reach natural EOF.");
+        Program.Check(server.Downloads(MediaFixtureServer.SecondChoiceMedia) > 0 &&
+            !server.WasRequested(MediaFixtureServer.FirstChoiceMedia),
+            "Playback must GET the selected video without requesting the first video, including HEAD probes.");
+        Console.WriteLine("PASS real playback decoded the second HTML5 source and made no request to the first.");
+    }
+
     internal static async Task VerifyHttpSeeksAsync(string data, PlayerSettings settings, MediaFixtureServer server)
     {
         const string file = "seek-fixture.mp4";
