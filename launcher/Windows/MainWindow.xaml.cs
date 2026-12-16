@@ -286,7 +286,7 @@ public partial class MainWindow : Window
     private void RetryOriginalClicked(object sender, RoutedEventArgs e)
     {
         ModeInput.SelectedValue = PlaybackMode.Original;
-        _playbackWork = PlayAsync(0);
+        _playbackWork = PlayAsync(_retrySource == SourceInput.Text.Trim() ? _retryPosition : 0);
     }
 
     private void CopyIssueClicked(object sender, RoutedEventArgs e)
@@ -322,12 +322,13 @@ public partial class MainWindow : Window
         _componentRepairAttempted = false;
         _retrySource = null;
         PlaybackVisit? activeVisit = null;
+        var recoveryBudget = new RecoveryBudget();
         SetBusyButtons();
         PreparePlaybackDisplay();
         try
         {
             if (episode is null && resumeSeconds == 0 && await WithComponentRepairAsync(
-                () => OpenPlaylistAsync(source, cancellation.Token), _state.Settings, cancellation))
+                () => OpenPlaylistAsync(source, cancellation.Token, recoveryBudget), _state.Settings, cancellation))
                 return;
 
             do
@@ -344,7 +345,7 @@ public partial class MainWindow : Window
                     ActivateQueueEpisode(episode);
                 var visit = new PlaybackVisit(source, resumeSeconds, episode is null && _explicitMode, settings.Mode, episode);
                 activeVisit = visit;
-                var ended = await WithComponentRepairAsync(() => PlayOneAsync(settings, visit, cancellation), settings, cancellation);
+                var ended = await WithComponentRepairAsync(() => PlayOneAsync(settings, visit, cancellation, recoveryBudget), settings, cancellation);
                 episode = episode is not null && !cancellation.IsCancellationRequested
                     ? _queue.AfterCompletion(episode.Id, ended == PlaybackEndKind.NaturalEnd)
                     : null;
@@ -353,6 +354,7 @@ public partial class MainWindow : Window
                     if (SourceInput.Text.Trim() == source)
                         SetSource(episode.Source);
                     source = episode.Source;
+                    recoveryBudget = new RecoveryBudget();
                     resumeSeconds = episode.PositionSeconds;
                     PreparePlaybackDisplay();
                 }
@@ -406,14 +408,15 @@ public partial class MainWindow : Window
         WorkProgress.Visibility = Visibility.Visible;
     }
 
-    private async Task<PlaybackEndKind> PlayOneAsync(PlayerSettings settings, PlaybackVisit visit, CancellationTokenSource cancellation)
+    private async Task<PlaybackEndKind> PlayOneAsync(PlayerSettings settings, PlaybackVisit visit, CancellationTokenSource cancellation,
+        RecoveryBudget recoveryBudget)
     {
         var progress = new PlaybackProgress(Dispatcher, update => OnPlaybackUpdate(cancellation, visit, update));
         _trackController = new PlaybackController();
         try
         {
             var result = await _app.PlayAsync(new PlaybackRequest(visit.Source, settings, visit.Position), progress,
-                cancellation.Token, _trackController);
+                cancellation.Token, _trackController, recoveryBudget);
             await Dispatcher.Yield(DispatcherPriority.Background);
             visit.Duration = PlaybackQueue.SafeDuration(result.DurationSeconds) ?? visit.Duration;
             visit.Completed = result.Kind == PlaybackEndKind.NaturalEnd && !cancellation.IsCancellationRequested;

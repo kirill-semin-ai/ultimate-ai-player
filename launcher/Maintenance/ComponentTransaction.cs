@@ -91,13 +91,19 @@ internal sealed class ComponentTransaction(string toolsRoot)
             using var stream = File.OpenRead(metadata.FullName);
             var journal = JsonSerializer.Deserialize<Journal>(stream) ?? throw Conflict();
             stream.Close();
-            if (!ComponentInventory.Files.TryGetValue(journal.Component, out var files) || journal.Files is null ||
-                journal.Files.Count > files.Count) throw Conflict();
+            if (journal.Component is null || !ComponentInventory.Files.TryGetValue(journal.Component, out var files) ||
+                journal.Files is null || journal.Files.Count > files.Count) throw Conflict();
+            var permitted = files.ToDictionary(file => file.Relative, StringComparer.Ordinal);
+            var seen = new HashSet<string>(StringComparer.Ordinal);
+            foreach (var entry in journal.Files)
+                if (entry?.Relative is not { } relative || !permitted.ContainsKey(relative) || !seen.Add(relative) ||
+                    entry.PreviousSha256 is { } hash && (hash.Length != 64 || !hash.All(char.IsAsciiHexDigit)))
+                    throw Conflict();
             var root = Path.Combine(toolsRoot, ComponentInventory.DirectoryName(journal.Component));
             for (var i = journal.Files.Count - 1; i >= 0; i--)
             {
                 var item = journal.Files[i];
-                var known = files.FirstOrDefault(file => file.Relative == item.Relative) ?? throw Conflict();
+                var known = permitted[item.Relative];
                 var target = known.In(root);
                 // A still-staged copy means its atomic rename never happened.
                 if (File.Exists(Slot(i, "new"))) continue;
@@ -141,6 +147,6 @@ internal sealed class ComponentTransaction(string toolsRoot)
         await using var file = File.OpenRead(path);
         return Convert.ToHexStringLower(await SHA256.HashDataAsync(file, ct));
     }
-    private static IOException BadSource() => new SetupFailure("The extracted component failed SHA-256 verification.", "Не совпала контрольная сумма распакованного компонента.");
-    private static IOException Conflict() => new SetupFailure("A component changed during repair. Close other programs and retry.", "Компонент изменился во время восстановления. Закройте другие программы и повторите.");
+    private static IOException BadSource() => new SetupFailure("The extracted component failed SHA-256 verification.", "Не совпала контрольная сумма распакованного компонента.", ComponentRepairReason.Integrity);
+    private static IOException Conflict() => new SetupFailure("A component changed during repair. Close other programs and retry.", "Компонент изменился во время восстановления. Закройте другие программы и повторите.", ComponentRepairReason.Conflict);
 }

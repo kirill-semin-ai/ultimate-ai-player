@@ -16,7 +16,7 @@ public static class HardwareEvidence
         if (!Path.IsPathFullyQualified(path) || path.StartsWith(@"\\", StringComparison.Ordinal))
             return false;
         var root = Path.GetPathRoot(path)!;
-        if (OperatingSystem.IsWindows() && (new DriveInfo(root).DriveType != DriveType.Fixed ||
+        if (OperatingSystem.IsWindows() && (new DriveInfo(root).DriveType is DriveType.Network or DriveType.NoRootDirectory or DriveType.Unknown ||
             path.AsSpan(root.Length).Contains(':')))
             return false;
         for (var name = Path.GetFullPath(path); name is not null; name = Path.GetDirectoryName(name))
@@ -30,7 +30,8 @@ public static class HardwareEvidence
 
     public static string? Fingerprint(string player, HardwareInfo hardware)
     {
-        if (!hardware.Nvidia || hardware.Gpu.Contains(" / ", StringComparison.Ordinal))
+        if (!hardware.Nvidia || hardware.Gpu.Contains(" / ", StringComparison.Ordinal) ||
+            !Version.TryParse(hardware.Gpu.Split(',')[^1].Trim(), out _))
             return null;
         try
         {

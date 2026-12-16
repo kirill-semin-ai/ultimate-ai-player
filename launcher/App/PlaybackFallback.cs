@@ -47,7 +47,7 @@ internal sealed partial class PlayerSession
             info.Environment["ULTIMATE_AI_FALLBACK"] = payload;
             part = "fallback.start";
             cancellationToken.ThrowIfCancellationRequested();
-            process.Start();
+            await StartPlayerAsync(process, cancellationToken);
             readings = Task.WhenAll(ReadTelemetryAsync(process.StandardOutput, telemetry.Writer, telemetryLifetime.Token),
                 ReadTelemetryAsync(process.StandardError, telemetry.Writer, telemetryLifetime.Token));
             Trace("fallback.process.started");

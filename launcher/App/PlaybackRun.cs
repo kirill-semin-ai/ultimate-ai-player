@@ -36,7 +36,7 @@ internal sealed partial class PlayerSession
                 ExitedWith(process), command), infrastructure);
         try
         {
-            process.Start();
+            await StartPlayerAsync(process, cancellationToken);
             presentationRate?.Start(process.Id);
             Trace("process.started");
             stage = "ipc.connect";
@@ -445,6 +445,12 @@ internal sealed partial class PlayerSession
                 {
                     aiDisabled = true;
                     Trace("ai.disabled");
+                    if (mode is PlaybackMode.Auto or PlaybackMode.Cinema)
+                    {
+                        progress.Report(new PlaybackUpdate("Проверяем компоненты кино после ошибки AI…", media.Title,
+                            PositionSeconds: state.Position, Started: true));
+                        await CheckFailedManagedAiAsync(cancellationToken);
+                    }
                     var warning = Failure("AI_ACTIVATION_FAILED", "media.profile", "MpvFilterError",
                         "Плеер остановил AI-обработку и продолжил воспроизведение в Original.",
                         "Проверьте компоненты выбранного профиля на вкладке «Диагностика».");

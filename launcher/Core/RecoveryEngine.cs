@@ -2,12 +2,24 @@ namespace UltimateAiPlayer.Core;
 
 public sealed record RecoveryAttempt(int Number, TimeSpan Delay, ResolveException Failure);
 
-// One instance per user operation. Discovery, player restarts and stream refreshes draw
-// from the same budget. Retrying the inner HTTP handler would miss yt-dlp and mpv.
-public sealed class RecoveryEngine(Action<RecoveryAttempt>? notify = null, Action? renewConnection = null)
+public sealed class RecoveryBudget
+{
+    private readonly Lock gate = new();
+    private int attempts;
+    internal int ReserveAttempt()
+    {
+        lock (gate)
+            return attempts < RecoveryEngine.MaximumRetries ? ++attempts : 0;
+    }
+}
+
+// Playlist discovery, player restarts and stream refreshes draw from one budget per source.
+// Retrying the inner HTTP handler would miss yt-dlp and mpv.
+public sealed class RecoveryEngine(Action<RecoveryAttempt>? notify = null, Action? renewConnection = null,
+    RecoveryBudget? budget = null)
 {
     public const int MaximumRetries = 2;
-    private int retries;
+    private readonly RecoveryBudget operationBudget = budget ?? new();
 
     public async Task<T> ExecuteAsync<T>(Func<CancellationToken, Task<T>> operation, CancellationToken cancellationToken)
     {
@@ -26,18 +38,20 @@ public sealed class RecoveryEngine(Action<RecoveryAttempt>? notify = null, Actio
     public async Task<bool> TryRecoverAsync(ResolveException failure, CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
-        if (retries >= MaximumRetries || !IsTransient(failure.Reason))
+        if (!IsTransient(failure.Reason))
             return false;
 
         var remaining = failure.RetryAtUtc - DateTimeOffset.UtcNow;
         if (remaining > TimeSpan.FromSeconds(5))
             return false; // Keep the deadline visible, without leaving the UI waiting for a long quota reset.
+        var number = operationBudget.ReserveAttempt();
+        if (number == 0)
+            return false;
         var floorMs = failure.Reason == ResolveError.RateLimited ? 1350 : 400;
-        var delay = TimeSpan.FromMilliseconds(floorMs * (1 << retries) + Random.Shared.Next(50, 251));
+        var delay = TimeSpan.FromMilliseconds(floorMs * (1 << (number - 1)) + Random.Shared.Next(50, 251));
         if (remaining is { } wait && wait > delay)
             delay = TimeSpan.FromMilliseconds(Math.Ceiling(wait.TotalMilliseconds));
-        retries++;
-        notify?.Invoke(new(retries, delay, failure));
+        notify?.Invoke(new(number, delay, failure));
         await Task.Delay(delay, cancellationToken).ConfigureAwait(false);
         cancellationToken.ThrowIfCancellationRequested();
         renewConnection?.Invoke();

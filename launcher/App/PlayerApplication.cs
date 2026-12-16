@@ -22,14 +22,19 @@ public sealed class PlayerApplication
         this.playbackTest = playbackTest;
     }
 
-    public Task<PlaylistInfo?> InspectPlaylistAsync(string source, PlayerSettings settings, CancellationToken cancellationToken) =>
-        IsHttpSource(source.Trim()) ? playlists.InspectAsync(source, Options(settings), cancellationToken) :
-            Task.FromResult<PlaylistInfo?>(null);
+    public Task<PlaylistInfo?> InspectPlaylistAsync(string source, PlayerSettings settings, CancellationToken cancellationToken,
+        RecoveryBudget? budget = null) => IsHttpSource(source.Trim())
+            ? Task.Run(() => new RecoveryEngine(budget: budget).ExecuteAsync(
+                token => playlists.InspectAsync(source, Options(settings), token), cancellationToken), cancellationToken)
+            : Task.FromResult<PlaylistInfo?>(null);
 
     public async Task<PlaybackCompletion> PlayAsync(PlaybackRequest request, IProgress<PlaybackUpdate> progress,
-        CancellationToken cancellationToken, PlaybackController? controller = null)
+        CancellationToken cancellationToken, PlaybackController? controller = null, RecoveryBudget? budget = null)
     {
-        try { return await PlayCoreAsync(request, progress, cancellationToken, controller); }
+        // Tool discovery and native player setup perform synchronous filesystem checks.
+        // Keep them off the window dispatcher; IProgress marshals updates to its owner.
+        try { return await Task.Run(() => PlayCoreAsync(request, progress, cancellationToken, controller, budget),
+            cancellationToken).ConfigureAwait(false); }
         catch (ResolveException ex)
         {
             throw new PlaybackFailureException(RecoveryEngine.ToFailure(ex));
@@ -37,7 +42,7 @@ public sealed class PlayerApplication
     }
 
     private async Task<PlaybackCompletion> PlayCoreAsync(PlaybackRequest request, IProgress<PlaybackUpdate> progress,
-        CancellationToken cancellationToken, PlaybackController? controller)
+        CancellationToken cancellationToken, PlaybackController? controller, RecoveryBudget? budget)
     {
         var requestOptions = Options(request.Settings);
         var source = request.Source.Trim();
@@ -50,7 +55,7 @@ public sealed class PlayerApplication
             var detail = attempt.Failure.RetryAtUtc.HasValue ? $" · {attempt.Failure.Message}" : recoveryNote;
             progress.Report(new PlaybackUpdate($"Восстановление соединения · попытка {attempt.Number} из {RecoveryEngine.MaximumRetries}{detail}",
                 title, PositionSeconds: position));
-        }, route.ResetTransport);
+        }, route.ResetTransport, budget);
         async Task<ResolvedMedia> ResolveCurrent()
         {
             var result = await recovery.ExecuteAsync(token =>
@@ -213,7 +218,8 @@ public sealed class PlayerApplication
         var options = Options(settings);
         using var route = new PlaybackNetworkRoute(source.Trim(), settings.Quality, options, resolver, startProxy);
         var recovery = new RecoveryEngine(renewConnection: route.ResetTransport);
-        var resolved = await recovery.ExecuteAsync(route.ResolveAsync, cancellationToken);
+        var resolved = await Task.Run(() => recovery.ExecuteAsync(route.ResolveAsync, cancellationToken),
+            cancellationToken).ConfigureAwait(false);
         if (!resolved.Candidates.Any(PlayerSession.CompatibleAudioHeaders))
             throw new ResolveException(ResolveError.NoFormats, "Источник не предоставил совместимого видеопотока.");
         return new("Источник", "Адрес проверен. Получены совместимые варианты видеопотока.");
@@ -222,7 +228,8 @@ public sealed class PlayerApplication
     public async Task<IReadOnlyList<DiagnosticItem>> DiagnoseAsync(PlayerSettings settings,
         CancellationToken cancellationToken)
     {
-        var checks = await dependencies.ProbeAsync(Options(settings), cancellationToken);
+        var checks = await Task.Run(() => dependencies.ProbeAsync(Options(settings), cancellationToken),
+            cancellationToken).ConfigureAwait(false);
         return checks.Select(check => new DiagnosticItem(check.Name,
             string.Join(" · ", new[] { check.Version, check.Detail }.Where(value => !string.IsNullOrWhiteSpace(value)))))
             .ToArray();

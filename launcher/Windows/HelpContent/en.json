@@ -191,6 +191,7 @@
             "Check yt-dlp for website links. If YouTube fails, also check Deno or Node.js and EJS. If a download fails, check the connection and available disk space, then retry.",
             "For a recurring error, copy the error details or save a local diagnostic report. The diagnostics tab also lets you update yt-dlp or restore its previous version.",
             "For a temporary network failure, the player makes a limited number of attempts to reconnect and resume from the available position. For a missing component it makes one check of managed components and retries playback after a replacement.",
+            "If you selected AI models in the installer and video processing fails, the player checks the installed models and engine against their checksums and attempts to repair damaged files. For an older installation with a surviving model, select Diagnose and repair manually.",
             "For an unknown address, check the link. A proxy error offers a shortcut to proxy settings. For an access restriction, open the original page. After correcting the cause you can retry playback. Diagnostic reports are saved locally when you choose to export them."
           ]
         },

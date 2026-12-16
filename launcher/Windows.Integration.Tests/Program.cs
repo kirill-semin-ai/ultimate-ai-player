@@ -41,6 +41,13 @@ internal static class Program
                 "Use the verified installed mpv-AnimeJaNai 3.13.0 distribution.");
             Console.WriteLine("Player distribution: mpv-AnimeJaNai 3.13.0.");
             AdaptiveSessionCases.Verify();
+            Check(MpvIpc.HttpFailureStatus("https: HTTP error 403 Forbidden") == 403 &&
+                MpvIpc.HttpFailureStatus("HTTP error 404 Not Found") == 404 &&
+                MpvIpc.HttpFailureStatus("http: HTTP error 429 Too Many Requests") == 429 &&
+                MpvIpc.HttpFailureStatus("https: HTTP error 503 Service Unavailable") == 503 &&
+                MpvIpc.HttpFailureStatus("media title: HTTP error 403 Forbidden") is null &&
+                MpvIpc.HttpFailureStatus("https: HTTP error 4290") is null,
+                "Native HTTP recovery must distinguish FFmpeg status codes without retaining raw messages.");
             Check(PresentationRate.TryReadFlip("123 end video-flip\r"u8, out var stamp) && stamp == 123 &&
                 PresentationRate.TryReadFlip("123 end video-flip"u8, out _) &&
                 !PresentationRate.TryReadFlip("123 start video-flip"u8, out _) &&

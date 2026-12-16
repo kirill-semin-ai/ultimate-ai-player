@@ -1,3 +1,4 @@
+using UltimateAiPlayer.Maintenance;
 using System.IO;
 
 namespace UltimateAiPlayer.Setup;
@@ -40,7 +41,9 @@ internal static class SetupCatalog
     public const string RifeHash = "418351da11dbb2ea39309fca0f444356e2a403e3854928d119777f9ac772c72f";
 }
 
-internal sealed class SetupFailure(string english, string russian) : IOException(english)
+internal sealed class SetupFailure(string english, string russian, ComponentRepairReason reason = ComponentRepairReason.Archive) : IOException(english)
 {
     public string Russian => russian;
+    public ComponentRepairReason Reason => reason;
+    public DateTimeOffset? RetryAtUtc { get; init; }
 }

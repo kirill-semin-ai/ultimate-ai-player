@@ -3,6 +3,7 @@ using System.Globalization;
 using System.Text.Json;
 using System.Text.RegularExpressions;
 using UltimateAiPlayer.Core;
+using UltimateAiPlayer.Maintenance;
 using UltimateAiPlayer.Network;
 
 namespace UltimateAiPlayer.App;
@@ -20,9 +21,11 @@ internal sealed partial class PlayerSession : IDisposable
     private readonly string? alternateExecutable;
     private readonly string configDirectory;
     private readonly bool isMpvNet;
+    private readonly bool managedPlayer;
     private readonly PlaybackMode mode;
     private readonly int? animeSlot;
     private bool cinemaAvailable;
+    private bool checkedFailedAi;
     private AdaptiveCinemaSession? adaptiveCinema;
 
     public PlayerSession(PlayerSettings settings) : this(settings, null) { }
@@ -46,8 +49,8 @@ internal sealed partial class PlayerSession : IDisposable
             // native executable directly, without a second UI frontend on first launch.
             var frontend = Path.Combine(root, "mpvnet.exe");
             var native = Path.Combine(root, OperatingSystem.IsWindows() ? "mpv.exe" : "mpv");
-            var portable = string.Equals(Path.TrimEndingDirectorySeparator(root), ManagedSetup.Player, StringComparison.OrdinalIgnoreCase);
-            isMpvNet = OperatingSystem.IsWindows() && !portable && test?.PreferNative != true && File.Exists(frontend);
+            managedPlayer = string.Equals(Path.TrimEndingDirectorySeparator(root), ManagedSetup.Player, StringComparison.OrdinalIgnoreCase);
+            isMpvNet = OperatingSystem.IsWindows() && !managedPlayer && test?.PreferNative != true && File.Exists(frontend);
             executable = isMpvNet ? frontend : native;
             alternateExecutable = isMpvNet && File.Exists(native) ? native : null;
             if (!File.Exists(executable) || !File.Exists(cinema))
@@ -71,6 +74,33 @@ internal sealed partial class PlayerSession : IDisposable
         {
             throw FailureException("MPV_CONFIGURATION_ACCESS", "player.lookup", ex.GetType().Name,
                 "Не удалось прочитать конфигурацию или создать папку сеанса.", "Проверьте доступ к установке и папке локальных данных Windows.");
+        }
+    }
+
+    private async Task StartPlayerAsync(Process player, CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        if (!managedPlayer)
+        {
+            player.Start();
+            return;
+        }
+        FileStream? verified;
+        try { verified = await ComponentMaintenance.OpenVerifiedExecutableAsync(player.StartInfo.FileName, cancellationToken); }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            throw FailureException("MPV_COMPONENTS", "player.integrity", ex.GetType().Name,
+                "Не удалось проверить файл управляемого плеера.", "Запустите диагностику и восстановление компонентов.");
+        }
+        using (verified)
+        {
+            if (verified is null)
+                throw FailureException("MPV_COMPONENTS", "player.integrity", nameof(InvalidDataException),
+                    "Файл управляемого плеера отсутствует или отличается от проверенной версии.",
+                    "Запустите диагностику и восстановление компонентов.");
+            cancellationToken.ThrowIfCancellationRequested();
+            // FileShare.Read keeps these verified bytes in place until Windows has created the process image.
+            player.Start();
         }
     }
 
@@ -120,6 +150,8 @@ internal sealed partial class PlayerSession : IDisposable
         {
             var (slot, warning) = await PrepareCinemaAsync(pwsh, cancellationToken);
             preparationWarning = warning;
+            if (warning?.ExceptionType is nameof(FileNotFoundException) or "PowerShellProcessError")
+                await CheckFailedManagedAiAsync(cancellationToken);
             if (slot is >= 1 and <= 9)
             {
                 var aiRoot = Path.Combine(root, "animejanai");
@@ -199,6 +231,17 @@ internal sealed partial class PlayerSession : IDisposable
             cancellationToken.ThrowIfCancellationRequested();
             CopyAssets(child.FullName, Path.Combine(target, child.Name), cancellationToken);
         }
+    }
+
+    private async Task CheckFailedManagedAiAsync(CancellationToken token)
+    {
+        if (checkedFailedAi) return;
+        checkedFailedAi = true;
+        var damage = await UltimateAiPlayer.Maintenance.ManagedAiIntegrity.FindDamageAsync(root, token);
+        if (damage is not null)
+            throw FailureException("AI_MANAGED_COMPONENTS", "cinema.integrity", nameof(InvalidDataException),
+                $"Не прошёл проверку установленный компонент {damage}.",
+                "Восстановите управляемые компоненты или повторите просмотр в режиме «Оригинал».");
     }
 
     private async Task<(int? Slot, PlaybackFailure? Warning)> PrepareCinemaAsync(string? pwsh, CancellationToken cancellationToken)

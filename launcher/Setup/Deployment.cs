@@ -43,8 +43,8 @@ internal sealed class Deployment : IDisposable
             missing.Add(SetupCatalog.Player);
         if (shell is null)
             missing.Add(SetupCatalog.PowerShell);
-        if (!Present("yt-dlp", "yt-dlp.exe") && !File.Exists(Path.Combine(ManagedSetup.Data, "Dependencies", "yt-dlp.exe")) &&
-            FindOnPath("yt-dlp.exe", existing) is null)
+        if (!Present("yt-dlp", "yt-dlp.exe") && !VerifiedYtDlpOverride() &&
+            FindOnPath("yt-dlp.exe", ownPlayer ? null : existing) is null)
             missing.Add(SetupCatalog.YtDlp);
         if (!Present("ffmpeg", "bin/ffmpeg.exe") || !Present("ffmpeg", "bin/ffprobe.exe"))
         {
@@ -96,7 +96,9 @@ internal sealed class Deployment : IDisposable
         var expected = plan.Missing.Concat(ComponentInventory.Assets.Where(asset =>
             asset == SetupCatalog.Player ? plan.ManagedPlayer :
             asset == SetupCatalog.Span || asset == SetupCatalog.Rife ? plan.ManagedPlayer && includeAi :
-            Directory.Exists(Path.Combine(ManagedSetup.Tools, asset.Id))));
+            Directory.Exists(Path.Combine(ManagedSetup.Tools, asset.Id)))).ToList();
+        if (!await ExternalYtDlp.HasCompatibleCopyAsync(plan.Player ?? ManagedPlayer, plan.ManagedPlayer, ct))
+            expected.Add(SetupCatalog.YtDlp);
         plan = plan with { Missing = await ComponentMaintenance.NeededAsync(expected, ct) };
         long downloadBytes = Remaining(plan);
         CheckSpace(target, downloadBytes, plan.Missing.Count > 0);
@@ -212,6 +214,10 @@ internal sealed class Deployment : IDisposable
         Directory.CreateDirectory(ManagedSetup.Tools);
         using var mutex = new FileStream(SetupFiles.EnsureLocal(Path.Combine(ManagedSetup.Tools, "setup.lock")),
             FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
+        await new ComponentTransaction(ManagedSetup.Tools).RecoverAsync();
+        if (string.Equals(Path.GetDirectoryName(shell), Path.Combine(ManagedSetup.Tools, "powershell"), StringComparison.OrdinalIgnoreCase) &&
+            !await ComponentMaintenance.IsVerifiedToolsetAsync("powershell", Path.GetDirectoryName(shell)!, CancellationToken.None))
+            throw new SetupFailure("Restore PowerShell with Setup before uninstalling.", "Восстановите PowerShell в установщике перед удалением.");
         var stage = Path.Combine(ManagedSetup.Tools, ".stage-" + Guid.NewGuid().ToString("N"));
         try
         {
@@ -342,6 +348,12 @@ internal sealed class Deployment : IDisposable
             try { return string.Equals(process.MainModule?.FileName, executable, StringComparison.OrdinalIgnoreCase); }
             catch (Exception ex) when (ex is InvalidOperationException or System.ComponentModel.Win32Exception) { return false; }
         }
+    }
+
+    private static bool VerifiedYtDlpOverride()
+    {
+        var file = Path.Combine(ManagedSetup.Data, "Dependencies", "yt-dlp.exe");
+        return File.Exists(file) && ManagedExecutable.Available(file);
     }
 
     private static bool Present(string folder, string file) => File.Exists(ManagedSetup.Tool(folder, file));

@@ -46,9 +46,9 @@ public sealed class PlaylistResolver
         try
         {
             using var proxy = new GuardedMediaProxy(addresses, options.Proxy, useSystemProxy: true);
+            if (proxy.GetPendingFailure(uri.AbsoluteUri) is { } held)
+                throw held;
             await proxy.CheckAddressAsync(uri, timer.Token);
-            if (proxy.GetRetryAt(uri.AbsoluteUri) is { } deadline)
-                throw GuardedMediaProxy.RateLimitError(deadline);
             var args = argumentBuilder.ExtractorArguments(options.PlayerRoot, proxy.ProxyUrl, MaxEpisodes + 1);
             var child = await SafeProcess.RunAsync(binary, [.. args, "--", uri.AbsoluteUri],
                 proxy.ProxyUrl, 8 * 1024 * 1024, timer.Token);

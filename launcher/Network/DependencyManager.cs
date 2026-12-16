@@ -62,6 +62,8 @@ public sealed partial class DependencyManager
         var file = Path.Combine(folder, name);
         if (!File.Exists(file) || !ManagedExecutable.Available(file))
             return null;
+        if (name == "yt-dlp.exe" && ExternalYtDlp.NeedsFallback(file))
+            return null;
         if (name == "pwsh.exe")
         {
             try
@@ -78,7 +80,10 @@ public sealed partial class DependencyManager
     private static bool IsLocalAbsolutePath(string path) => !string.IsNullOrWhiteSpace(path) &&
         Path.IsPathFullyQualified(path) && !path.StartsWith(@"\\", StringComparison.Ordinal) && !path.StartsWith("//", StringComparison.Ordinal);
 
-    public async Task<IReadOnlyList<DependencyStatus>> ProbeAsync(ResolverOptions options, CancellationToken cancellationToken)
+    public Task<IReadOnlyList<DependencyStatus>> ProbeAsync(ResolverOptions options, CancellationToken cancellationToken) =>
+        Task.Run(() => ProbeCoreAsync(options, cancellationToken), cancellationToken);
+
+    private async Task<IReadOnlyList<DependencyStatus>> ProbeCoreAsync(ResolverOptions options, CancellationToken cancellationToken)
     {
         var root = IsLocalAbsolutePath(options.PlayerRoot) ? options.PlayerRoot : "";
         var tasks = new List<Task<DependencyStatus>>
@@ -170,9 +175,7 @@ public sealed partial class DependencyManager
         timer.CancelAfter(TimeSpan.FromSeconds(5));
         try
         {
-            var result = await SafeProcess.RunAsync(file,
-                ["--ignore-config", "--no-plugin-dirs", "--no-cache-dir", "--no-remote-components", "--verbose",
-                 "--simulate", "--proxy", "http://127.0.0.1:1", "--", "ejs-probe-invalid:"],
+            var result = await SafeProcess.RunAsync(file, ExternalYtDlp.ProbeArguments(),
                 "http://127.0.0.1:1", 64 * 1024, timer.Token);
             var version = EjsVersion().Match(result.StandardError).Groups[1].Value;
             return new("yt-dlp-ejs", version, version.Length > 0,
@@ -295,6 +298,11 @@ public sealed partial class DependencyManager
             var version = verified.StandardOutput.Trim();
             if (verified.Code != 0 || !ReleaseVersion().IsMatch(version))
                 throw new ResolveException(ResolveError.Unsupported, "Проверенный файл yt-dlp не запустился.");
+            ct.ThrowIfCancellationRequested();
+            var ejs = await SafeProcess.RunAsync(candidate, ExternalYtDlp.ProbeArguments(),
+                "http://127.0.0.1:1", 64 * 1024, ct);
+            if (!EjsVersion().IsMatch(ejs.StandardError))
+                throw new ResolveException(ResolveError.Unsupported, "В загруженной сборке yt-dlp не подтверждён модуль EJS.");
             ct.ThrowIfCancellationRequested();
             ManagedExecutable.RecordVerifiedYtDlp(expected);
             if (File.Exists(path))

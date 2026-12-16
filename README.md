@@ -2,6 +2,8 @@
 
 **[Скачать последнюю версию для Windows](https://github.com/kirill-semin-ai/ultimate-ai-player/releases/latest)** · [English](README.en.md)
 
+До публикации 0.4.1 ссылка выше ведёт на предыдущий стабильный выпуск. Кандидат 0.4.1 доступен в разделе **Artifacts** успешной проверки Windows для [PR №4](https://github.com/kirill-semin-ai/ultimate-ai-player/pull/4/checks). Скачайте архив с окончанием `-win-x64`, распакуйте его и запустите EXE.
+
 ## Установка за три шага
 
 1. Скачайте `Ultimate-AI-Player-0.4.1-Setup-win-x64.exe` из раздела Assets выпуска 0.4.1.

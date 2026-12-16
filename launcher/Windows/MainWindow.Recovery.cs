@@ -29,7 +29,8 @@ public partial class MainWindow
 
     private static bool IsProxyFailure(PlaybackFailure? issue) =>
         issue?.Code is "RESOLVE_SYSTEMPROXY" or "RESOLVE_MANUALPROXY" or
-            "RESOLVE_DNSNOTFOUND" or "RESOLVE_DNSTIMEOUT" or "RESOLVE_DNSTEMPORARY";
+            "RESOLVE_DNSNOTFOUND" or "RESOLVE_DNSTIMEOUT" or "RESOLVE_DNSTEMPORARY" or
+            "COMPONENT_REPAIR_PROXY" or "AI_COMPONENT_REPAIR_PROXY";
 
     private void OpenProxySettingsClicked(object sender, RoutedEventArgs e)
     {
@@ -64,7 +65,15 @@ public partial class MainWindow
                 if (ReferenceEquals(_playbackCancellation, cancellation) && !cancellation.IsCancellationRequested)
                     PlaybackStatus.Text = DiagnosticPrivacy.SafeText(message, "Проверяем компоненты…");
             });
-            var repair = await RepairComponentsAsync(settings, progress, cancellation.Token);
+            var aiFailure = cause.Code == "AI_MANAGED_COMPONENTS";
+            ComponentRepairResult repair;
+            try { repair = await RepairComponentsAsync(settings, aiFailure, progress, cancellation.Token); }
+            catch (PlaybackFailureException repairError) when (aiFailure)
+            {
+                // Keep the exact repair action (proxy, access, integrity, etc.) and
+                // let the user explicitly retry this video in Original mode.
+                throw new PlaybackFailureException(repairError.Failure with { Code = "AI_" + repairError.Failure.Code });
+            }
             cancellation.Token.ThrowIfCancellationRequested();
             if (!repair.Changed)
                 throw new PlaybackFailureException(cause with { Recommendation = repair.Detail + " " + cause.Recommendation });
@@ -75,16 +84,21 @@ public partial class MainWindow
 
     private static bool RequiresComponents(Exception error) =>
         error is ResolveException { Reason: ResolveError.MissingDependency } ||
-        error is PlaybackFailureException { Failure.Code: "RESOLVE_MISSINGDEPENDENCY" or "MPV_COMPONENTS" or "MPV_VERSION" or "MPV_START_FAILED" };
+        error is PlaybackFailureException { Failure.Code: "RESOLVE_MISSINGDEPENDENCY" or "MPV_COMPONENTS" or "MPV_VERSION" or "MPV_START_FAILED" or "AI_MANAGED_COMPONENTS" };
 
-    private static async Task<ComponentRepairResult> RepairComponentsAsync(PlayerSettings settings,
+    private static async Task<ComponentRepairResult> RepairComponentsAsync(PlayerSettings settings, bool includeAi,
         IProgress<string> progress, CancellationToken token)
     {
         try
         {
-            return await ComponentMaintenance.RepairAsync(settings, false, progress, token);
+            return await ComponentMaintenance.RepairAsync(settings, includeAi, progress, token);
         }
         catch (OperationCanceledException) when (token.IsCancellationRequested) { throw; }
+        catch (ComponentRepairException error)
+        {
+            throw new PlaybackFailureException(new($"COMPONENT_REPAIR_{error.Reason.ToString().ToUpperInvariant()}",
+                "components.repair", nameof(ComponentRepairException), error.Detail, error.Recommendation));
+        }
         catch (Exception error)
         {
             var detail = error switch
@@ -140,7 +154,7 @@ public partial class MainWindow
             if (ReferenceEquals(_diagnosticCancellation, cancellation) && !token.IsCancellationRequested)
                 DiagnosticsStatus.Text = DiagnosticPrivacy.SafeText(message, "Проверяем компоненты…");
         });
-        var repair = await RepairComponentsAsync(settings, progress, token);
+        var repair = await RepairComponentsAsync(settings, true, progress, token);
         AddRows([new("Обслуживание компонентов", repair.Detail)]);
         token.ThrowIfCancellationRequested();
         DiagnosticsStatus.Text = "Проверяем подключение и установленные компоненты…";

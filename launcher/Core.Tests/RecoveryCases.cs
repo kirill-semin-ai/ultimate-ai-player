@@ -16,9 +16,11 @@ internal static class RecoveryCases
 
         var attempts = new List<RecoveryAttempt>();
         var renewals = 0;
-        var engine = new RecoveryEngine(attempts.Add, () => renewals++);
+        var budget = new RecoveryBudget();
+        var playlistProbe = new RecoveryEngine(attempts.Add, () => renewals++, budget);
+        var engine = new RecoveryEngine(attempts.Add, () => renewals++, budget);
         var probes = 0;
-        var media = await engine.ExecuteAsync<int>(_ => ++probes == 1
+        var media = await playlistProbe.ExecuteAsync<int>(_ => ++probes == 1
             ? Task.FromException<int>(new ResolveException(ResolveError.DnsTemporary, "DNS"))
             : Task.FromResult(42), default);
         var connectionChanged = new ResolveException(ResolveError.NetworkChanged, "network change");

@@ -50,7 +50,7 @@ public static partial class HardwareProbe
             else { $count = 0; if ([UaiCuda]::cuDeviceGetCount([ref]$count) -eq 0) { $count } }
             """], ct);
         var adapterMemory = Task.Run(AdapterMemory.Read, ct);
-        await Task.WhenAll(facts, nvidia, cuda, adapterMemory).ConfigureAwait(false);
+        await Task.WhenAll((Task)facts, nvidia, cuda, adapterMemory).ConfigureAwait(false);
         var lines = (await facts).Split('\n', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries);
         var gpu = string.Join(" / ", (await nvidia).Split('\n', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries));
         var hasNvidia = gpu.Contains("NVIDIA", StringComparison.OrdinalIgnoreCase) && gpu.Contains("MiB", StringComparison.Ordinal);

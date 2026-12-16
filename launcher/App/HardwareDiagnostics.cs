@@ -88,6 +88,11 @@ public static class HardwareDiagnostics
                             return results;
                         }
                     }
+                    if (!HardwareEvidence.SafePath(Path.GetTempPath()))
+                    {
+                        results.Add(new("Проба AI", "Для измерения требуется локальная временная папка Windows."));
+                        return results;
+                    }
                     var stage = Directory.CreateTempSubdirectory("uai-calibration-");
                     try
                     {

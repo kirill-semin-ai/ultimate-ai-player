@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using System.IO.Compression;
 using System.Net;
+using System.Security.Cryptography;
 using UltimateAiPlayer.Core;
 using UltimateAiPlayer.Setup;
 
@@ -18,13 +19,35 @@ public static class ComponentMaintenance
 
     public static async Task<bool> IsVerifiedExecutableAsync(string file, CancellationToken ct)
     {
-        var info = new FileInfo(SetupFiles.EnsureLocal(file));
-        if (!info.Exists) return false;
-        foreach (var candidate in ComponentInventory.Files.Values.SelectMany(files => files)
-                     .Where(entry => Path.GetFileName(entry.Relative).Equals(info.Name, StringComparison.OrdinalIgnoreCase) &&
-                         entry.Bytes == info.Length && !entry.PreserveChanges))
-            if (await Downloads.MatchesAsync(info.FullName, candidate.Hash, ct)) return true;
-        return false;
+        using var verified = await OpenVerifiedExecutableAsync(file, ct).ConfigureAwait(false);
+        return verified is not null;
+    }
+
+    public static async Task<FileStream?> OpenVerifiedExecutableAsync(string file, CancellationToken ct)
+    {
+        ct.ThrowIfCancellationRequested();
+        var path = SetupFiles.EnsureLocal(file);
+        if (!File.Exists(path)) return null;
+        var input = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read, 65536,
+            FileOptions.Asynchronous | FileOptions.SequentialScan);
+        bool verified = false;
+        try
+        {
+            var name = Path.GetFileName(path);
+            var size = input.Length;
+            var expected = ComponentInventory.Files.Values.SelectMany(files => files)
+                .Where(entry => !entry.PreserveChanges && entry.Bytes == size &&
+                    Path.GetFileName(entry.Relative).Equals(name, StringComparison.OrdinalIgnoreCase))
+                .Select(entry => entry.Hash).ToHashSet(StringComparer.Ordinal);
+            if (expected.Count == 0) return null;
+            var digest = Convert.ToHexStringLower(await SHA256.HashDataAsync(input, ct).ConfigureAwait(false));
+            verified = expected.Contains(digest);
+            return verified ? input : null;
+        }
+        finally
+        {
+            if (!verified) input.Dispose();
+        }
     }
 
     internal static async Task<IReadOnlyList<Asset>> NeededAsync(IEnumerable<Asset> expected, CancellationToken ct)
@@ -74,7 +97,7 @@ public static class ComponentMaintenance
         else
         {
             if (extractor is null || !await Downloads.MatchesAsync(extractor, SetupCatalog.Extractor.Sha256, ct))
-                throw new InvalidDataException("The official archive extractor failed verification.");
+                throw new SetupFailure("The official archive extractor failed verification.", "Не совпала контрольная сумма распаковщика.", ComponentRepairReason.Integrity);
             var result = await SetupFiles.RunAsync(extractor, expanded, ["x", file, "-y", "-bso0", "-bsp0"], ct);
             if (result.ExitCode != 0)
                 throw new SetupFailure("The verified archive could not be extracted.", "Не удалось распаковать проверенный архив.");
@@ -100,7 +123,9 @@ public static class ComponentMaintenance
             var expected = new List<Asset>();
             if (managed) expected.Add(SetupCatalog.Player);
 
-            foreach (var asset in new[] { SetupCatalog.PowerShell, SetupCatalog.YtDlp, SetupCatalog.FFmpeg, SetupCatalog.Deno })
+            if (!await ExternalYtDlp.HasCompatibleCopyAsync(settings.PlayerRoot, managed, ct) ||
+                Directory.Exists(Path.Combine(ManagedSetup.Tools, SetupCatalog.YtDlp.Id))) expected.Add(SetupCatalog.YtDlp);
+            foreach (var asset in new[] { SetupCatalog.PowerShell, SetupCatalog.FFmpeg, SetupCatalog.Deno })
                 if (Directory.Exists(Path.Combine(ManagedSetup.Tools, asset.Id)) || !ExternalAvailable(asset, settings.PlayerRoot))
                     expected.Add(asset);
 
@@ -118,7 +143,7 @@ public static class ComponentMaintenance
             {
                 if (!Uri.TryCreate(settings.Proxy, UriKind.Absolute, out var proxy) || proxy.Scheme != "http" ||
                     proxy.UserInfo.Length != 0 || proxy.AbsolutePath != "/" || proxy.Query.Length != 0 || proxy.Fragment.Length != 0)
-                    throw new SetupFailure("Invalid proxy address.", "Проверьте адрес прокси.");
+                    throw new SetupFailure("Invalid proxy address.", "Проверьте адрес прокси.", ComponentRepairReason.Proxy);
                 handler.Proxy = new WebProxy(proxy);
             }
             using var client = new HttpClient(handler) { Timeout = Timeout.InfiniteTimeSpan };
@@ -140,10 +165,12 @@ public static class ComponentMaintenance
             }
             finally { SetupFiles.DeleteTemporary(stage); }
         }
-        catch (SetupFailure error) { throw new IOException(error.Russian, error); }
-        catch (HttpRequestException error) { throw new IOException("Не удалось скачать компонент с официального сервера. Проверьте подключение и повторите.", error); }
-        catch (UnauthorizedAccessException error) { throw new IOException("Нет доступа к папке компонентов.", error); }
-        catch (IOException error) { throw new IOException("Не удалось проверить или восстановить компоненты. Закройте другие процессы установки и повторите.", error); }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
+        catch (Exception error) when (error is IOException or InvalidDataException or HttpRequestException or
+            UnauthorizedAccessException or OperationCanceledException or System.Text.Json.JsonException or System.Security.Authentication.AuthenticationException)
+        {
+            throw ComponentRepairException.Classify(error);
+        }
     }
 
     private static ComponentRepairResult Summary(bool changed, bool managed) => new(changed,
@@ -172,7 +199,6 @@ public static class ComponentMaintenance
             }
             if (asset == SetupCatalog.PowerShell && AtLeast("pwsh.exe", new(7, 4)) ||
                 asset == SetupCatalog.FFmpeg && Exists("ffmpeg.exe") && Exists("ffprobe.exe") ||
-                asset == SetupCatalog.YtDlp && Exists("yt-dlp.exe") ||
                 asset == SetupCatalog.Deno && (AtLeast("deno.exe", new(2, 3)) || AtLeast("node.exe", new(22, 0)))) return true;
         }
         return false;

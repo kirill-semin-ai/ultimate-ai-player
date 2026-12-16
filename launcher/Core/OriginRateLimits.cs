@@ -1,14 +1,14 @@
 using System.Globalization;
 using System.Net.Http.Headers;
 
-namespace UltimateAiPlayer.Network;
+namespace UltimateAiPlayer.Core;
 
 // Authorities only. Never retain request paths, query strings or response bodies.
-internal sealed class OriginRateLimits
+public sealed class OriginRateLimits
 {
     private readonly Dictionary<string, DateTimeOffset> deadlines = new(StringComparer.OrdinalIgnoreCase);
 
-    internal DateTimeOffset? Get(Uri target)
+    public DateTimeOffset? Get(Uri target)
     {
         var key = target.GetLeftPart(UriPartial.Authority);
         lock (deadlines)
@@ -20,7 +20,7 @@ internal sealed class OriginRateLimits
         }
     }
 
-    internal DateTimeOffset Record(Uri target, string? retryAfter, TimeSpan minimum)
+    public DateTimeOffset Record(Uri target, string? retryAfter, TimeSpan minimum)
     {
         var now = DateTimeOffset.UtcNow;
         var until = now + minimum;
@@ -49,6 +49,6 @@ internal sealed class OriginRateLimits
         return until;
     }
 
-    internal static string SecondsRemaining(DateTimeOffset until) =>
+    public static string SecondsRemaining(DateTimeOffset until) =>
         Math.Max(1, Math.Ceiling((until - DateTimeOffset.UtcNow).TotalSeconds)).ToString(CultureInfo.InvariantCulture);
 }
