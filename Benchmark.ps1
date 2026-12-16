@@ -303,14 +303,14 @@ function Read-Stage([string]$Profile, [string]$Mode, [string]$Stage) {
     [IO.File]::WriteAllLines((Join-Path $confDir 'mpv.conf'),[string[]]$lines,$utf8)
     [IO.File]::WriteAllText((Join-Path $confDir 'input.conf'),"ESC quit`nCLOSE_WIN quit`n",$utf8)
     [pscustomobject]@{
-        Player = $player; Root = $Stage; ConfigDir = $confDir; Profile = $Profile; ColorMode = $plan.ColorMode
-        Models = $plan.Models; Filter = $filter; Eligibility = $def.eligibility; Scale = if ($noAi) { 1 } else { $def.expectedScale }
-        ExperimentalOutput = if (!$noAi) { Get-TelemetryValue $def 'experimentalOutput' }
+        Player = $player; Root = $Stage; ConfigDir = $confDir; Profile = $(if ($noAi -or $spanOnly) { $Profile } else { $plan.Profile }); ColorMode = $plan.ColorMode
+        Models = $plan.Models; Filter = $filter; Eligibility = $def.eligibility; Scale = $(if ($noAi) { 1 } else { $def.expectedScale })
+        ExperimentalOutput = $(if (!$noAi) { Get-TelemetryValue $def 'experimentalOutput' })
         Enhanced = Get-TelemetryValue $color 'enhancedOptions'; Chains = @(Get-Chains $def)
-        BackendConfigured = if ($requireNative) { 'CUDA native-only' } elseif ($backend) { $backend } else { 'CUDA' }
-        RequireNative = $requireNative -and !$noAi; NativeConfigured = if ($requireNative) { 'required' } else {
+        BackendConfigured = $(if ($requireNative) { 'CUDA native-only' } elseif ($backend) { $backend } else { 'CUDA' })
+        RequireNative = $requireNative -and !$noAi; NativeConfigured = $(if ($requireNative) { 'required' } else {
             [regex]::Match($global,'(?m)^native=(\S+)').Groups[1].Value
-        }
+        })
         BackendLibrary = [IO.Path]::GetFileName($lib)
         PreserveInstalledColor = $preserve; InstalledOptions=$installedOptions; InstalledShaders=$loadedShaders
         CinemaOptions=$plan.CinemaOptions
@@ -380,7 +380,7 @@ function Invoke-Player($Stage,[string]$Tag,[string]$Mode,[string]$Clip,[string]$
     $data = if ([IO.File]::Exists($report)) { [IO.File]::ReadAllText($report) | ConvertFrom-Json }
     [pscustomobject]@{
         Data = $data; ExitCode = $result.ExitCode; Trace = $trace; Gpu = $sampleText; Log = $log
-        ModelEvidence = if ([IO.File]::Exists($stats)) { [IO.File]::ReadAllText($stats) }
+        ModelEvidence = $(if ([IO.File]::Exists($stats)) { [IO.File]::ReadAllText($stats) })
     }
 }
 
@@ -503,7 +503,7 @@ try {
             foreach ($mode in $modes) {
                 $row = [ordered]@{
                     profile=$stage.Profile; colorMode=$stage.Color; round=$round; mode=$mode; status='error';
-                    clockedQuality = if ($mode -eq 'clocked') { 'unknown' } else { 'not-applicable' }
+                    clockedQuality = $(if ($mode -eq 'clocked') { 'unknown' } else { 'not-applicable' })
                     clockedQualityReason=$null; voIntervals=$null;
                     reason=$null; telemetryValid=$false; chainStatus='unverified'; bypassCode=$null; bypassReason=$null;
                     sdrDecision=$null; confirmedSdr=$ConfirmSdr.IsPresent;
@@ -576,8 +576,10 @@ try {
                     $sample = Get-TelemetryValue $data 'last'
                     $from = Get-TelemetryValue $data 'first'
                     Copy-PlayerDiagnostics $row $data
-                    if ($row.expectedRife -eq 4262 -and $from -and $sample) {
-                        $produced = Measure-FilterCadence $run.Log $from.pos $sample.pos
+                    $startPos = Get-TelemetryValue $from 'pos'
+                    $endPos = Get-TelemetryValue $sample 'pos'
+                    if ($row.expectedRife -eq 4262 -and $null -ne $startPos -and $endPos -gt $startPos) {
+                        $produced = Measure-FilterCadence $run.Log $startPos $endPos $row.sourceFps
                         if ($produced) {
                             $row.producedPairsPerSecond = $produced.pairsPerSecond
                             $row.sourceMarkers = $produced.sourceMarkers
@@ -674,9 +676,7 @@ try {
                     $row.windowComplete = $true
                     $row.status = 'ok'
                     $row.telemetryValid = $true
-                    if ($mode -eq 'throughput' -and $row.drop -eq 0 -and $row.decoderDrop -eq 0) {
-                        $row.inputFrameWallMs = 1000 * $window.wallSeconds / ($window.mediaSeconds * $row.sourceFps)
-                    }
+                    $row.inputFrameWallMs = Get-ThroughputInputFrameMs $row
                     if ($mode -eq 'clocked') {
                         $quality = Get-ClockedPlaybackQuality $row
                         $row.clockedQuality = $quality.status
@@ -767,12 +767,13 @@ if ($CompareCinemaStages) {
     foreach ($n in 1..$Repeats) {
         $rows = @($all | Where-Object { $_.round -eq $n -and $_.mode -eq 'throughput' -and $null -ne $_.inputFrameWallMs })
         $costs = @{}
-        foreach ($entry in $rows) { $costs[$entry.profile] = $entry.inputFrameWallMs }
+        foreach ($entry in $rows) { $costs[$entry.profile] = $entry }
         $base = $costs['CinemaNoAiControl']
         $sr = $costs['CinemaSpanControl']
         $combo = $costs[$stageBase]
-        $values = @($base, $sr, $combo, $(if ($null -ne $base -and $null -ne $sr) { $sr - $base }),
-            $(if ($null -ne $combo -and $null -ne $sr) { $combo - $sr }))
+        $values = @((Get-TelemetryValue $base 'inputFrameWallMs'), (Get-TelemetryValue $sr 'inputFrameWallMs'),
+            (Get-TelemetryValue $combo 'inputFrameWallMs'), (Get-PairedStageDifference $base $sr),
+            (Get-PairedStageDifference $sr $combo))
         $cells = foreach ($val in $values) { if ($null -eq $val) { '—' } else { $val.ToString('0.00',$invariant) } }
         $md += "| $n | " + ($cells -join ' | ') + ' |'
     }

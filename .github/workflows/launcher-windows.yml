@@ -50,7 +50,20 @@ jobs:
               $PSVersionTable.PSVersion.Major -ne 5 -or $PSVersionTable.PSVersion.Minor -ne 1) {
             throw 'Windows PowerShell Desktop 5.1 is required for this regression.'
           }
+          $scripts = 'Benchmark.ps1','scripts/Benchmark.Common.psm1','scripts/Config.psm1',
+              'tests/Test-BenchmarkTelemetry.ps1','tests/Test-BenchmarkStages.ps1',
+              'launcher/Windows.Integration.Tests/Invoke-DesktopBenchmark.ps1'
+          $issues = foreach ($script in $scripts) {
+            $parseErrors = $null
+            [void][Management.Automation.Language.Parser]::ParseFile((Resolve-Path -LiteralPath $script).Path,
+                [ref]$null, [ref]$parseErrors)
+            foreach ($issue in $parseErrors) {
+              '{0}:{1}:{2} {3}' -f $script, $issue.Extent.StartLineNumber, $issue.Extent.StartColumnNumber, $issue.Message
+            }
+          }
+          if ($issues) { throw ($issues -join [Environment]::NewLine) }
           ./tests/Test-BenchmarkTelemetry.ps1
+          ./tests/Test-BenchmarkStages.ps1
       - name: Test baseline profiles and launcher installation
         shell: pwsh
         run: |

@@ -107,7 +107,7 @@ function Measure-OutputTrace {
     $drawTimes.Sort()
     [pscustomobject]@{
         voDrawSamples = $drawTimes.Count
-        voDrawP95Ms = if ($drawTimes.Count) { $drawTimes[[int][Math]::Ceiling($drawTimes.Count * 0.95) - 1] }
+        voDrawP95Ms = $(if ($drawTimes.Count) { $drawTimes[[int][Math]::Ceiling($drawTimes.Count * 0.95) - 1] })
         intervals = $intervals.Count
         seconds = $seconds
         firstSeconds = $first / 1e9
@@ -217,7 +217,7 @@ function Get-ClockedPlaybackQuality($Run) {
         if ($Run.traceP95Ms * $Run.targetFps -gt 1500 -or $Run.traceMaxMs * $Run.targetFps -gt 3000) { 'интервалы вывода' }
         if ($Run.hasAudio -and $Run.avSyncMaxMs -gt 50) { 'синхронизация звука' })
     [pscustomobject]@{
-        status = if ($failures.Count) { 'below-target' } else { 'meets-target' }
+        status = $(if ($failures.Count) { 'below-target' } else { 'meets-target' })
         reason = $failures -join ', '
     }
 }
@@ -234,7 +234,7 @@ function Get-SampleGpu($Output, [long]$First, [long]$Last, [int]$Index) {
         # os.time() in Lua has one-second resolution.
         if ($epoch -lt $First -or $epoch -gt $Last) { continue }
         $row = [ordered]@{ index = [int]$cols[0]; name = $cols[1]
-            driver = if ($cols.Count -eq 8 -and $cols[7] -match '^\d+(?:\.\d+)+$') { $cols[7] }
+            driver = $(if ($cols.Count -eq 8 -and $cols[7] -match '^\d+(?:\.\d+)+$') { $cols[7] })
         }
         $i = 3
         foreach ($name in @('utilization','vramMiB','temperatureC','powerW')) {
@@ -264,20 +264,29 @@ function Get-CinemaRasterEvidence([string]$ModelLog) {
     $active = $null
     $rife = $null
     $padded = $null
+    $valid = $true
     foreach ($line in ($ModelLog -split '\r?\n')) {
         if ($line -notmatch '^\s*\d+\.\s+(?<step>.+)$') { continue }
         $step = $Matches.step
-        if ($step -match 'New Video Resolution:\s*(?<size>\d+x\d+)\s*$') {
+        if (!$sr -and $step -cmatch '^Applied Model: 2xLiveActionV1_SPAN_490000;\s+New Video Resolution: (?<size>[0-9]+x[0-9]+)\s*$') {
+            $sr = $Matches.size
+            $active = $sr
+        } elseif ($sr -and !$rife -and $active -eq $sr -and $step -cmatch '^Applied Resize Factor Before Upscale: [0-9.]+%;\s+New Video Resolution: (?<size>[0-9]+x[0-9]+)\s*$') {
             $active = $Matches.size
-            if ($step -cmatch '^Applied Model: 2xLiveActionV1_SPAN_490000;') { $sr = $active }
-        } elseif ($step -match '\bapplied RIFE v4262 Interpolation 2\.000x\b') {
+        } elseif ($sr -and !$rife -and $step -match '^(?:Padded to (?<tensor>[0-9]+x[0-9]+), )?applied RIFE v4262 Interpolation 2\.000x(?:, cropped back to (?<crop>[0-9]+x[0-9]+))?;\s+New Video FPS: [0-9.]+\s*$') {
+            $padded = $Matches['tensor']
+            $crop = $Matches['crop']
+            $size = $active.Split('x')
+            $aligned = '{0}x{1}' -f (64 * [math]::Ceiling([double]$size[0]/64)), (64 * [math]::Ceiling([double]$size[1]/64))
+            if (($active -ne $aligned -and ($padded -ne $aligned -or $crop -ne $active)) -or
+                ($active -eq $aligned -and ($padded -or $crop))) { $valid = $false; break }
             $rife = $active
-            if ($step -match 'Padded to (?<tensor>\d+x\d+).*cropped back to (?<crop>\d+x\d+)') {
-                if ($Matches.crop -ne $active) { $rife = $null }
-                $padded = $Matches.tensor
-            }
+        } else {
+            $valid = $false
+            break
         }
     }
+    if (!$valid) { $sr = $null; $rife = $null; $padded = $null }
     [pscustomobject]@{ srOutputRaster=$sr; rifeInputRaster=$rife; rifePaddedRaster=$padded }
 }
 
@@ -296,34 +305,82 @@ function New-SpanControlText([string]$Text, [ValidateRange(1,9)][int]$Slot) {
     return $Text.Remove($section[0].Index, $original.Length).Insert($section[0].Index, $replacement)
 }
 
-function Measure-FilterCadence([string]$Path, [double]$MediaStart, [double]$MediaEnd) {
-    if ($MediaEnd -le $MediaStart -or ![IO.File]::Exists($Path)) { return }
+function Measure-FilterCadence([string]$Path, [double]$MediaStart, [double]$MediaEnd, [double]$SourceFps) {
+    if ($SourceFps -le 0 -or $MediaEnd -le $MediaStart -or ![IO.File]::Exists($Path)) { return }
     $sourceCount = 0
     $midCount = 0
     $first = $null
     $last = $null
     $firstPts = $null
     $lastPts = $null
-    # Use PTS to select the same measured source interval. The mpv log clock can
-    # have a different origin from dump-stats. Timestamps within this log are comparable.
-    foreach ($line in [IO.File]::ReadLines($Path)) {
-        if ($line -notmatch '^\[\s*(?<time>[\d.]+)\]\[d\]\[animejanai\] rife: (?<kind>source frame|interp t=[\d.]+) pts=(?<pts>[\d.]+)\s*$') { continue }
-        $pts = [double]::Parse($Matches.pts, $script:Invariant)
-        if ($pts -lt $MediaStart -or $pts -gt $MediaEnd) { continue }
-        if ($Matches.kind -ne 'source frame') { $midCount++; continue }
-        $now = [double]::Parse($Matches.time, $script:Invariant)
-        if ($null -ne $last -and ($now -lt $last -or $pts -le $lastPts)) { return }
-        if ($null -eq $first) { $first = $now; $firstPts = $pts }
-        $last = $now
-        $lastPts = $pts
-        $sourceCount++
-    }
-    if ($sourceCount -lt 2 -or $last -le $first -or [math]::Abs($midCount-$sourceCount) -gt 1 -or
-        $firstPts-$MediaStart -gt 0.1 -or $MediaEnd-$lastPts -gt 0.1) { return }
+    $midpoint = $null
+    # Match the numeric PTS interval. mpv log and dump-stats can have different clock origins.
+    $reader = [IO.File]::OpenText($Path)
+    try {
+        while ($null -ne ($line = $reader.ReadLine())) {
+            if ($line -notmatch '^\[\s*(?<time>[0-9]+(?:\.[0-9]+)?)\]\[d\]\[animejanai\] rife: (?<kind>source frame|interp t=0\.50*) pts=(?<pts>[0-9]+(?:\.[0-9]+)?)\s*$') { continue }
+            $pts = [double]::Parse($Matches.pts, $script:Invariant)
+            if ($pts -lt $MediaStart -or $pts -gt $MediaEnd) { continue }
+            if ($Matches.kind -ne 'source frame') {
+                if ($null -ne $midpoint -or ($null -ne $lastPts -and $pts -le $lastPts)) { return }
+                $midpoint = $pts
+                $midCount++
+                continue
+            }
+            $now = [double]::Parse($Matches.time, $script:Invariant)
+            if ($null -eq $first) {
+                if ($null -ne $midpoint -and $midpoint -ge $pts) { return }
+                $first = $now
+                $firstPts = $pts
+            } else {
+                if ($now -lt $last -or $pts -le $lastPts -or $null -eq $midpoint -or
+                    [math]::Abs($midpoint - ($lastPts + $pts) / 2) -gt 0.00001) { return }
+            }
+            $midpoint = $null
+            $last = $now
+            $lastPts = $pts
+            $sourceCount++
+        }
+    } finally { $reader.Dispose() }
+    $expected = ($MediaEnd - $MediaStart) * $SourceFps
+    if ($sourceCount -lt 2 -or $last -le $first -or [math]::Abs($sourceCount - $expected) -gt 2 -or
+        $firstPts - $MediaStart -gt 1.1/$SourceFps -or $MediaEnd - $lastPts -gt 1.1/$SourceFps) { return }
     [pscustomobject]@{
         sourceMarkers = $sourceCount; intermediateMarkers = $midCount
         pairsPerSecond = ($sourceCount - 1) / ($last - $first)
     }
 }
 
-Export-ModuleMember -Function Start-BenchmarkChild, Complete-BenchmarkChild, Measure-OutputTrace, Get-TelemetryValue, Get-SampleGpu, Get-PlaybackWindow, Get-TraceCoverage, Get-ClockedPlaybackQuality, Get-CinemaRasterEvidence
+# Normalize elapsed time only when all expected output frames are accounted for.
+function Get-ThroughputInputFrameMs($Run) {
+    if ($Run.mode -ne 'throughput' -or !$Run.windowComplete -or $Run.drop -ne 0 -or $Run.decoderDrop -ne 0 -or
+        $Run.observedMediaSeconds -le 0 -or $Run.observedWallSeconds -le 0 -or $Run.sourceFps -le 0 -or $Run.targetFps -le 0) { return }
+    $expected = $Run.targetFps * $Run.observedMediaSeconds
+    # Position is quantized to source frames and the first flip lacks an in-window predecessor.
+    $edgeTolerance = [math]::Ceiling($Run.targetFps / $Run.sourceFps) + 1
+    if ($null -eq $Run.voIntervals -or [math]::Abs($Run.voIntervals - $expected) -gt $edgeTolerance) { return }
+    1000 * $Run.observedWallSeconds / ($Run.observedMediaSeconds * $Run.sourceFps)
+}
+
+# Compare adjacent controls only when both completed on the same display and decoder.
+function Get-PairedStageDifference($Before, $After) {
+    if (!$Before -or !$After -or $null -eq $Before.inputFrameWallMs -or $null -eq $After.inputFrameWallMs) { return }
+    foreach ($key in @('sourceWidth','sourceHeight','renderWidth','renderHeight','hardwareDecode')) {
+        if (!$Before.$key -or $Before.$key -cne $After.$key) { return }
+    }
+    foreach ($key in @('displayHz','sourceFps')) {
+        if ($Before.$key -le 0 -or $After.$key -le 0 -or [math]::Abs($Before.$key - $After.$key) -gt 0.02) { return }
+    }
+    foreach ($key in @('observedMediaStartSeconds','observedMediaEndSeconds')) {
+        if ($null -eq $Before.$key -or $null -eq $After.$key -or [math]::Abs($Before.$key - $After.$key) -gt 0.25) { return }
+    }
+    foreach ($key in @('index','name','driver')) {
+        if ((Get-TelemetryValue $Before.gpu $key) -cne (Get-TelemetryValue $After.gpu $key)) { return }
+    }
+    foreach ($key in @('sourceTransfer','reportedTargetTransfer','targetPeakOption','debandOption','targetTrcOption')) {
+        if ($Before.$key -cne $After.$key) { return }
+    }
+    $After.inputFrameWallMs - $Before.inputFrameWallMs
+}
+
+Export-ModuleMember -Function Start-BenchmarkChild, Complete-BenchmarkChild, Measure-OutputTrace, Get-TelemetryValue, Get-SampleGpu, Get-PlaybackWindow, Get-TraceCoverage, Get-ClockedPlaybackQuality, Get-CinemaRasterEvidence, New-SpanControlText, Measure-FilterCadence, Get-PairedStageDifference, Get-ThroughputInputFrameMs
