@@ -5,6 +5,7 @@ const assert = require("node:assert/strict");
 const { readFileSync } = require("node:fs");
 const path = require("node:path");
 const vm = require("node:vm");
+const html = "http://www.w3.org/1999/xhtml";
 
 const source = file => readFileSync(path.join(__dirname, "../browser", file), "utf8");
 function load(context, file) { return vm.runInContext(source(file), context); }
@@ -13,16 +14,22 @@ function page(videos, frames = [], properties = {}) {
         URL: "https://media.example/watch?v=1",
         baseURI: "https://media.example/watch?v=1",
         defaultView: { getComputedStyle: node => ({ display: "block", visibility: "visible", opacity: "1", ...node.style }) },
-        getElementsByTagName: tag => tag === "video" ? videos : frames,
+        getElementsByTagNameNS: (ns, tag) => (tag === "video" ? videos : frames).filter(item => item.namespaceURI === ns),
+        createTreeWalker(root) {
+            const elements = (root.elements ?? [])[Symbol.iterator]();
+            return { nextNode: () => elements.next().value ?? null };
+        },
         ...properties
     };
 }
 function frame(attributes = {}, properties = {}) {
     return {
+        namespaceURI: html,
         contentDocument: null,
         hasAttribute: key => Object.hasOwn(attributes, key),
         getAttribute: key => attributes[key] ?? null,
         getBoundingClientRect: () => ({width: 640, height: 360}),
+        getRootNode: () => ({}),
         ...properties
     };
 }
@@ -32,7 +39,7 @@ function inspectPage(document) {
     return load(world, "inspect-videos.js");
 }
 function video(currentSrc, properties = {}) {
-    return { currentSrc, paused: false, ended: false, videoHeight: 720, videoWidth: 1280, ...properties };
+    return { namespaceURI: html, currentSrc, paused: false, ended: false, videoHeight: 720, videoWidth: 1280, ...properties };
 }
 
 test("both MV3 packages use a user-activated popup with no standing tab or host access", () => {
@@ -95,8 +102,57 @@ test("inspection returns selected public sources in accessible frames and explai
     assert.equal(result.hiddenFrames, true);
     assert.equal(result.pageUrl, "https://media.example/watch?v=1");
     assert.equal(JSON.stringify(result).includes("private"), false);
-    document.getElementsByTagName = tag => tag === "video" ? Array(99).fill(video(available)) : [];
+    document.getElementsByTagNameNS = (_, tag) => tag === "video" ? Array(99).fill(video(available)) : [];
     assert.equal(inspectPage(document).videos.length, 32);
+});
+
+test("refresh can discover a video and an accessible iframe inside nested open shadow roots", () => {
+    const lightUrl = "https://media.example/light.webm";
+    const shadowUrl = "https://media.example/shadow.webm";
+    const nestedUrl = "https://media.example/inside-frame.webm";
+    const protectedUrl = "https://media.example/has-drm.webm";
+    const svg = "http://www.w3.org/2000/svg";
+    const document = page([{namespaceURI:svg, localName:"video"}, video(lightUrl)], [], {
+        elements: [{ shadowRoot: null }]
+    });
+    assert.deepEqual(Array.from(inspectPage(document).videos, item => item.url), [lightUrl]);
+
+    const hiddenHost = { hidden: true };
+    const hiddenEmbed = frame({ src:"https://embed.example/hidden", allowfullscreen:"" }, {
+        localName:"iframe", getRootNode: () => ({ host:hiddenHost })
+    });
+    const clippedSlot = { parentElement:{ style:{ opacity:"0" } } };
+    const slottedEmbed = frame({ src:"https://embed.example/slotted", allowfullscreen:"" }, {
+        localName:"iframe", assignedSlot:clippedSlot
+    });
+    document.elements.push({ shadowRoot: { elements: [
+        { namespaceURI:svg, localName:"video" },
+        { localName:"video", ...video(shadowUrl) },
+        { shadowRoot: { elements: [
+            frame({}, { localName:"iframe", contentDocument:page([video(nestedUrl)]) }),
+            { localName:"video", ...video(protectedUrl, { mediaKeys:{} }) },
+            hiddenEmbed,
+            slottedEmbed
+        ] } }
+    ] } }, ...Array.from({ length:2200 }, () => ({})));
+    const result = inspectPage(document);
+    assert.deepEqual(Array.from(result.videos, item => item.url), [lightUrl, shadowUrl, null, nestedUrl]);
+    assert.equal(result.videos[2].reason, "drm");
+    assert.equal(result.embeds.length, 0);
+    assert.equal(inspectPage(page([], [], { elements: Array.from({length:20}, () => ({shadowRoot:{
+        elements:[{localName:"video", ...video(shadowUrl)}]
+    }})) })).videos.length, 16);
+});
+
+test("a fullscreen declaration must refer to the cross-origin iframe destination", () => {
+    const url = "https://embed.example/show";
+    for (const allow of ["fullscreen 'self'", "fullscreen https://restricted.example", "fullscreen 'none' *",
+        "fullscreen https://embed.example; fullscreen 'none'"]) {
+        assert.equal(inspectPage(page([], [frame({src:url, allowfullscreen:"", allow})])).embeds.length, 0);
+    }
+    for (const allow of ["fullscreen", "fullscreen 'src'", "fullscreen *", "autoplay; fullscreen https://embed.example"]) {
+        assert.equal(inspectPage(page([], [frame({src:url, allow})])).embeds[0].url, url);
+    }
 });
 
 test("visible fullscreen cross-origin embed declarations are separate, bounded and deduplicated", () => {

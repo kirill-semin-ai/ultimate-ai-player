@@ -158,6 +158,21 @@ AddAsync("HTML5 frame depth is bounded and private media destinations are refuse
         VideoQuality.Auto, options, guarded, default));
 });
 
+AddAsync("Context-bound frames are skipped without requesting their URLs, preserving nested eligible siblings", async () =>
+{
+    var simple = new UniversalLinkResolver(policy, executableLookup: (_, _) => null);
+    var root = fixture.BaseUrl + "/episode-context-root";
+    var result = await simple.ResolveAsync(root, VideoQuality.Auto, options, guarded, default);
+    Check(result.Source == root && result.Candidates.Single().Video == fixture.BaseUrl + "/clips/context-test.mp4",
+        "The statically resolved source did not come from the eligible sibling.");
+    var xhtml = await simple.ResolveAsync(fixture.BaseUrl + "/episode-context-xhtml", VideoQuality.Auto, options, guarded, default);
+    Check(xhtml.Candidates.Single().Video == fixture.BaseUrl + "/clips/xhtml.mp4",
+        "A self-closing XHTML frame hid its eligible sibling.");
+    Check(fixture.Requests["/episode-context-middle"] == 1 && fixture.Requests["/episode-context-leaf"] == 1 &&
+        !fixture.Requests.Keys.Any(path => path.StartsWith("/episode-context-blocked", StringComparison.Ordinal)),
+        "A context-bound URL was requested or consumed the eligible siblings' traversal budget.");
+});
+
 AddAsync("Nested public HTML player supports lazy iframes and sources, preserving root, quality and captions", async () =>
 {
     var simple = new UniversalLinkResolver(policy, executableLookup: (_, _) => null);
@@ -595,6 +610,7 @@ sealed class LocalFixture : IDisposable
                     "/hls-no-extension" => "text/plain",
                     "/dash-no-extension" => "application/xml",
                     "/video-page" or "/html-outer" or "/html-inner" or "/html-loop" or "/html-private" => "text/html",
+                    "/episode-context-xhtml" => "application/xhtml+xml",
                     var episode when episode.StartsWith("/episode-", StringComparison.Ordinal) => "text/html",
                     _ => "video/mp4"
                 };
@@ -645,6 +661,23 @@ sealed class LocalFixture : IDisposable
                     "/html-outer" => """<iframe src="/html-inner" allowfullscreen></iframe>""",
                     "/html-loop" => """<iframe src="/html-loop"></iframe>""",
                     "/html-private" => """<video src="http://127.0.0.2/private.mp4"></video>""",
+                    "/episode-context-root" => """
+                        <iframe src="/episode-context-blocked-srcdoc" SrCdOc=""><video src="/clips/iframe-fallback.mp4"></video></iframe>
+                        <iframe SANDBOX data-src="/episode-context-blocked-sandbox"></iframe>
+                        <iframe src="/episode-context-middle"></iframe>
+                        """,
+                    "/episode-context-middle" =>
+                        "<iframe src='/episode-context-blocked-large' srcdoc='" + new string('x', 16_385) + "'></iframe>" +
+                        "<iframe data-src='/episode-context-blocked-late' " +
+                        string.Join(" ", Enumerable.Range(0, 64).Select(i => $"data-field{i}='x'")) +
+                        " sandbox='allow-scripts'></iframe><iframe data-src='/episode-context-leaf'></iframe>",
+                    "/episode-context-xhtml" => """
+                        <html xmlns="http://www.w3.org/1999/xhtml"><body>
+                        <iframe src="/episode-context-blocked-xhtml" sandbox=""/>
+                        <iframe src="/episode-context-xhtml-player"/></body></html>
+                        """,
+                    "/episode-context-xhtml-player" => """<video src="/clips/xhtml.mp4"></video>""",
+                    "/episode-context-leaf" => """<video src="/clips/context-test.mp4"></video>""",
                     "/episode-lazy-root" => """<iframe loading="lazy" data-src="/episode-lazy-middle"></iframe>""",
                     "/episode-lazy-middle" => """<iframe src=" " data-src="/episode-lazy-second"></iframe>""",
                     "/episode-lazy-second" => """<iframe src="/episode-lazy-leaf" data-src="http://127.0.0.2/private"></iframe>""",

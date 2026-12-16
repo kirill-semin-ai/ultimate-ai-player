@@ -9,6 +9,39 @@
     const embeds = [];
     const embedUrls = new Set();
     let hiddenFrames = false;
+    let remainingShadowElements = 8192;
+    let remainingShadowRoots = 16;
+
+    const htmlNamespace = "http://www.w3.org/1999/xhtml";
+
+    function mediaElements(doc) {
+        const videos = Array.prototype.slice.call(doc.getElementsByTagNameNS(htmlNamespace, "video"), 0, 32);
+        const frames = Array.prototype.slice.call(doc.getElementsByTagNameNS(htmlNamespace, "iframe"), 0, 16);
+        let remainingInDocument = 2048;
+
+        // TreeWalker stays within its root. Enter open roots when encountered so
+        // even an early shadow host on a large page gets its subtree inspected.
+        function scan(root, insideShadow) {
+            const walker = doc.createTreeWalker(root, 1); // NodeFilter.SHOW_ELEMENT
+            while (remainingInDocument && remainingShadowElements && (videos.length < 32 || frames.length < 16)) {
+                const element = walker.nextNode();
+                if (!element) break;
+                remainingInDocument--;
+                remainingShadowElements--;
+                if (insideShadow && element.namespaceURI === htmlNamespace) {
+                    if (element.localName === "video" && videos.length < 32) videos.push(element);
+                    else if (element.localName === "iframe" && frames.length < 16) frames.push(element);
+                }
+                if (element.shadowRoot && remainingShadowRoots > 0) {
+                    remainingShadowRoots--;
+                    scan(element.shadowRoot, true);
+                }
+            }
+        }
+
+        if (remainingShadowRoots && remainingShadowElements) scan(doc, false);
+        return { videos, frames };
+    }
 
     function visibleFrame(frame, doc) {
         try {
@@ -16,7 +49,7 @@
             // Tiny/tracking frames are not useful player page candidates.
             if (!(rect.width >= 160 && rect.height >= 90)) return false;
             let node = frame;
-            for (let depth = 0; node && depth < 32; depth++, node = node.parentElement) {
+            for (let depth = 0; node && depth < 32; depth++, node = node.assignedSlot ?? node.parentElement ?? node.getRootNode().host) {
                 if (node.hidden) return false;
                 const style = doc.defaultView.getComputedStyle(node);
                 if (style.display === "none" || /^(hidden|collapse)$/u.test(style.visibility) ||
@@ -28,22 +61,29 @@
         }
     }
 
-    function permitsFullscreen(frame) {
+    function permitsFullscreen(frame, targetOrigin) {
         const directives = (frame.getAttribute("allow") || "").split(";")
             .map(directive => directive.trim().toLowerCase().split(/\s+/u))
             .filter(parts => parts[0] === "fullscreen");
-        if (directives.length) return directives.every(parts => !parts.includes("'none'"));
+        if (directives.length) {
+            if (directives.length !== 1) return false;
+            const [, ...origins] = directives[0];
+            return !origins.includes("'none'") && (!origins.length ||
+                origins.includes("'src'") || origins.includes("*") || origins.includes(targetOrigin));
+        }
         return frame.hasAttribute("allowfullscreen");
     }
 
     function declaredEmbed(frame, doc) {
-        if (frame.hasAttribute("srcdoc") || frame.hasAttribute("sandbox") || !permitsFullscreen(frame)) return null;
+        if (frame.hasAttribute("srcdoc") || frame.hasAttribute("sandbox")) return null;
         const src = frame.getAttribute("src");
         const raw = src?.trim() ? src : frame.getAttribute("data-src");
         if (!raw || raw.length > 8192 || /[\\\s\p{Cc}\p{Cf}]|%0[0ad]/iu.test(raw)) return null;
         try {
             const url = uaiPublicEmbedUrl(new URL(raw, doc.baseURI).href);
-            return url && new URL(url).origin !== new URL(doc.URL).origin ? url : null;
+            if (!url) return null;
+            const origin = new URL(url).origin;
+            return origin !== new URL(doc.URL).origin && permitsFullscreen(frame, origin) ? url : null;
         } catch {
             return null;
         }
@@ -51,9 +91,9 @@
 
     for (let i = 0; i < documents.length; i++) {
         const { doc, visible, embedNavigationAllowed } = documents[i];
-        const elements = doc.getElementsByTagName("video");
-        for (let j = 0; j < Math.min(elements.length, 32) && videos.length < 32; j++) {
-            const video = elements[j];
+        const { videos: elements, frames } = mediaElements(doc);
+        for (const video of elements) {
+            if (videos.length >= 32) break;
             let reason = null;
             let url = null;
             if (video.mediaKeys) reason = "drm";
@@ -62,9 +102,7 @@
             else if (!(url = uaiPublicUrl(video.currentSrc, true))) reason = "unavailable";
             videos.push({ kind: "video", url, reason, width: video.videoWidth, height: video.videoHeight, playing: !video.paused && !video.ended });
         }
-        const frames = doc.getElementsByTagName("iframe");
-        for (let j = 0; j < Math.min(frames.length, 16); j++) {
-            const frame = frames[j];
+        for (const frame of frames) {
             const frameVisible = visible && visibleFrame(frame, doc);
             // Never propose a standalone browser navigation out of a sandboxed
             // or inline srcdoc branch, even if its DOM is same-origin accessible.

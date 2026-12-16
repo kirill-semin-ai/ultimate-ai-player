@@ -91,6 +91,28 @@ jobs:
         if: ${{ !cancelled() && steps.package.outcome == 'success' }}
         shell: pwsh
         run: ./Build-GuiSetup.ps1 -Version $env:UAI_CI_VERSION
+      - name: Verify the packaged Chromium extension in Chrome for Testing
+        if: ${{ !cancelled() && steps.package.outcome == 'success' }}
+        shell: pwsh
+        env:
+          UAI_BROWSER_RUNNER: ${{ runner.environment }}
+        run: |
+          $work = Join-Path $env:RUNNER_TEMP ('uai-chromium-' + [guid]::NewGuid())
+          $null = New-Item -ItemType Directory -Path $work
+          $archive = Join-Path $work 'chrome.zip'
+          $extension = Join-Path $work 'extension'
+          try {
+            $uri = 'https://storage.googleapis.com/chrome-for-testing-public/159.0.8154.107/win64/chrome-win64.zip'
+            Invoke-WebRequest -Uri $uri -OutFile $archive -TimeoutSec 180 -MaximumRetryCount 2
+            if ((Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash -ine
+                '7eac7362d6c9208bcc0add657aa0ea3db41d04f053c8315fed47e0fd36503b99') {
+              throw 'Chrome for Testing package checksum mismatch.'
+            }
+            Expand-Archive -LiteralPath $archive -DestinationPath $work
+            Expand-Archive -LiteralPath "launcher/artifacts/Ultimate-AI-Player-$env:UAI_CI_VERSION-chromium-extension.zip" -DestinationPath $extension
+            node ./tests/ChromiumAcceptance.cjs (Join-Path $work 'chrome-win64/chrome.exe') $extension
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          } finally { Remove-Item -LiteralPath $work -Recurse -Force }
       - name: Run package content audit
         if: ${{ !cancelled() && steps.package.outcome == 'success' }}
         shell: pwsh

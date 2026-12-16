@@ -77,24 +77,24 @@ internal sealed class HtmlVideoPage
             }
             if (!response.IsSuccessStatusCode)
                 throw UniversalLinkResolver.ResponseError(uri, response, proxy);
-            if (response.Content.Headers.ContentType?.MediaType?.ToLowerInvariant()
-                is not ("text/html" or "application/xhtml+xml"))
+            var mediaType = response.Content.Headers.ContentType?.MediaType?.ToLowerInvariant();
+            if (mediaType is not ("text/html" or "application/xhtml+xml"))
                 return null;
             var buffer = new byte[PageBytes];
             using var body = await response.Content.ReadAsStreamAsync(ct);
             var count = await body.ReadAtLeastAsync(buffer, buffer.Length, false, ct);
-            return Parse(uri, Encoding.UTF8.GetString(buffer, 0, count));
+            return Parse(uri, Encoding.UTF8.GetString(buffer, 0, count), mediaType == "application/xhtml+xml");
         }
         return null;
     }
 
-    internal static HtmlVideoPage Parse(Uri document, string html)
+    internal static HtmlVideoPage Parse(Uri document, string html, bool xhtml = false)
     {
         var page = new HtmlVideoPage();
         var insideVideo = false;
         var baseUri = document;
         var hasBase = false;
-        foreach (var (name, closing, attrs) in Tags(html))
+        foreach (var (name, closing, attrs) in Tags(html, xhtml))
         {
             if (name == "video" && closing)
             {
@@ -169,7 +169,7 @@ internal sealed class HtmlVideoPage
     }
 
     // A bounded forward scanner respecting quoted attributes and raw/inert element bodies.
-    private static IEnumerable<(string Name, bool Closing, Dictionary<string, string> Attributes)> Tags(string html)
+    private static IEnumerable<(string Name, bool Closing, Dictionary<string, string> Attributes)> Tags(string html, bool xhtml)
     {
         var pos = 0;
         while ((pos = html.IndexOf('<', pos)) >= 0)
@@ -188,6 +188,7 @@ internal sealed class HtmlVideoPage
             while (pos < html.Length && (char.IsAsciiLetterOrDigit(html[pos]) || html[pos] is ':' or '-')) pos++;
             if (pos == start) continue;
             var name = html[start..pos].ToLowerInvariant();
+            var contextBoundFrame = false;
             var attrs = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
             while (pos < html.Length && html[pos] != '>')
             {
@@ -196,6 +197,10 @@ internal sealed class HtmlVideoPage
                 while (pos < html.Length && !char.IsWhiteSpace(html[pos]) && html[pos] is not ('=' or '/' or '>')) pos++;
                 if (pos == start) { pos++; continue; }
                 var key = html[start..pos];
+                // Presence matters even for empty/oversized attributes or after the retained attribute cap.
+                if (name == "iframe" && (key.Equals("srcdoc", StringComparison.OrdinalIgnoreCase) ||
+                    key.Equals("sandbox", StringComparison.OrdinalIgnoreCase)))
+                    contextBoundFrame = true;
                 while (pos < html.Length && char.IsWhiteSpace(html[pos])) pos++;
                 var value = "";
                 if (pos < html.Length && html[pos] == '=')
@@ -213,7 +218,14 @@ internal sealed class HtmlVideoPage
             }
             if (pos >= html.Length) yield break;
             pos++;
-            if (!closing && name is "script" or "style" or "title" or "textarea" or "noscript" or "template" or "svg" or "math" or "object")
+            if (!closing && name == "iframe")
+            {
+                // srcdoc supersedes src; sandbox constraints cannot accompany a standalone HTTP request.
+                if (!contextBoundFrame) yield return (name, closing, attrs);
+                if (xhtml && html[pos - 2] == '/') continue;
+            }
+            // An iframe's fallback text does not declare independently navigable players.
+            if (!closing && name is "iframe" or "script" or "style" or "title" or "textarea" or "noscript" or "template" or "svg" or "math" or "object")
             {
                 var marker = "</" + name;
                 int end;
@@ -222,7 +234,7 @@ internal sealed class HtmlVideoPage
                     end = html.IndexOf(marker, pos, StringComparison.OrdinalIgnoreCase);
                     if (end < 0) yield break;
                     pos = end + marker.Length;
-                } while (pos < html.Length && !char.IsWhiteSpace(html[pos]) && html[pos] != '>');
+                } while (pos < html.Length && !char.IsWhiteSpace(html[pos]) && html[pos] is not ('>' or '/'));
                 pos = html.IndexOf('>', pos);
                 if (pos < 0) yield break;
                 pos++;
