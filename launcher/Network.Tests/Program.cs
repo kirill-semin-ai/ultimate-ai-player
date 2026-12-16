@@ -158,6 +158,93 @@ AddAsync("HTML5 frame depth is bounded and private media destinations are refuse
         VideoQuality.Auto, options, guarded, default));
 });
 
+AddAsync("Nested public HTML player supports lazy iframes and sources, preserving root, quality and captions", async () =>
+{
+    var simple = new UniversalLinkResolver(policy, executableLookup: (_, _) => null);
+    var root = fixture.BaseUrl + "/episode-lazy-root";
+    var result = await simple.ResolveAsync(root, VideoQuality.Auto, options, guarded, default);
+    Check(result.Source == root && result.Candidates.Count == 2, "Root identity or candidate variants lost.");
+    Check(result.Candidates[0].Video == fixture.BaseUrl + "/clips/lazy-large.webm?a=1&b=2" &&
+        result.Candidates[1].Video == fixture.BaseUrl + "/clips/lazy-small.mp4" &&
+        result.Candidates[0].Subtitles?.Single() is { Language: "ru" } track &&
+        track.Url == fixture.BaseUrl + "/clips/ru.vtt" &&
+        result.Candidates.All(candidate => candidate.Headers.Count == 0),
+        "Lazy sources, normal src precedence, captions, or privacy changed.");
+    var limited = await simple.ResolveAsync(root, VideoQuality.P1080, options, guarded, default);
+    Check(limited.Candidates[0].Height == 1080 && limited.Candidates[0].Video.EndsWith("/clips/lazy-small.mp4"),
+        "Source-quality ordering changed.");
+    var single = await simple.ResolveAsync(fixture.BaseUrl + "/episode-lazy-video", VideoQuality.Auto, options, guarded, default);
+    Check(single.Candidates.Single().Video == fixture.BaseUrl + "/clips/single.mp4", "A lazy video element was not read.");
+});
+
+AddAsync("Nonempty src and inert or unrelated markup cannot activate lazy media", async () =>
+{
+    var simple = new UniversalLinkResolver(policy, executableLookup: (_, _) => null);
+    await ExpectReason(ResolveError.MissingDependency, () => simple.ResolveAsync(fixture.BaseUrl + "/episode-inert",
+        VideoQuality.Auto, options, guarded, default));
+    Check(!fixture.Requests.ContainsKey("/episode-hidden"), "An ignored lazy frame was requested.");
+});
+
+AddAsync("HTML traversal detects nested cycles, including different URL fragments", async () =>
+{
+    var simple = new UniversalLinkResolver(policy, executableLookup: (_, _) => null);
+    await ExpectReason(ResolveError.MissingDependency, () => simple.ResolveAsync(fixture.BaseUrl + "/episode-cycle-a",
+        VideoQuality.Auto, options, guarded, default));
+    Check(fixture.Requests["/episode-cycle-a"] == 2 && fixture.Requests["/episode-cycle-b"] == 1,
+        "An iframe cycle made repeated requests.");
+    await ExpectReason(ResolveError.MissingDependency, () => simple.ResolveAsync(fixture.BaseUrl + "/episode-redirect-loop",
+        VideoQuality.Auto, options, guarded, default));
+    Check(fixture.Requests["/episode-redirect-a"] == 1 && fixture.Requests["/episode-redirect-b"] == 1,
+        "A redirect cycle made repeated requests.");
+});
+
+AddAsync("HTML traversal enforces frame depth, per-page fanout and total request cap including redirects", async () =>
+{
+    var simple = new UniversalLinkResolver(policy, executableLookup: (_, _) => null);
+    await ExpectReason(ResolveError.MissingDependency, () => simple.ResolveAsync(fixture.BaseUrl + "/episode-depth-0",
+        VideoQuality.Auto, options, guarded, default));
+    Check(fixture.Requests["/episode-depth-3"] == 1 && !fixture.Requests.ContainsKey("/episode-depth-4"),
+        "A frame beyond the maximum depth was requested.");
+    await ExpectReason(ResolveError.MissingDependency, () => simple.ResolveAsync(fixture.BaseUrl + "/episode-fanout",
+        VideoQuality.Auto, options, guarded, default));
+    Check(fixture.Requests["/episode-fanout-a"] == 1 && fixture.Requests["/episode-fanout-b"] == 1 &&
+        !fixture.Requests.ContainsKey("/episode-fanout-c"), "A third immediate frame was requested.");
+
+    await ExpectReason(ResolveError.MissingDependency, () => simple.ResolveAsync(fixture.BaseUrl + "/episode-budget-root",
+        VideoQuality.Auto, options, guarded, default));
+    Check(fixture.Requests["/episode-budget-root"] == 2 &&
+        new[] {"/episode-budget-a", "/episode-budget-a-final", "/episode-budget-b", "/episode-budget-aa", "/episode-budget-ab"}
+            .All(path => fixture.Requests[path] == 1) &&
+        !fixture.Requests.ContainsKey("/episode-budget-ba") && !fixture.Requests.ContainsKey("/episode-budget-bb"),
+        "The HTML request cap did not include redirect targets or allowed an extra request.");
+});
+
+AddAsync("Nested lazy frames, media and redirects retain the public-address guard", async () =>
+{
+    var simple = new UniversalLinkResolver(policy, executableLookup: (_, _) => null);
+    foreach (var path in new[] {"/episode-private-frame", "/episode-private-media", "/episode-private-redirect-root"})
+        await ExpectReason(ResolveError.UnsafeAddress, () => simple.ResolveAsync(fixture.BaseUrl + path,
+            VideoQuality.Auto, options, guarded, default));
+});
+
+AddAsync("Nested player HTTP refusal and quota cooldown are not bypassed via a second frame", async () =>
+{
+    foreach (var (path, reason) in new[] { ("/episode-denied-root", ResolveError.AccessDenied),
+        ("/episode-limited-root", ResolveError.RateLimited) })
+    {
+        using var origin = new LocalFixture();
+        using var localProxy = new GuardedMediaProxy(policy);
+        var simple = new UniversalLinkResolver(policy, executableLookup: (_, _) => null);
+        await ExpectReason(reason, () => simple.ResolveAsync(origin.BaseUrl + path,
+            VideoQuality.Auto, options, localProxy, default));
+        var child = reason == ResolveError.AccessDenied ? "/episode-denied-frame" : "/episode-limited-frame";
+        Check(origin.Requests[child] == 1 && !origin.Requests.ContainsKey("/episode-public-fallback"),
+            "A denial or a quota failure led to a fallback or repeat request.");
+        if (reason == ResolveError.RateLimited)
+            Check(localProxy.GetRetryAt(origin.BaseUrl) > DateTimeOffset.UtcNow.AddSeconds(50), "Retry-After was lost.");
+    }
+});
+
 AddAsync("Missing extractor reports a dependency error for a page", async () =>
 {
     var withoutExtractor = new UniversalLinkResolver(policy, executableLookup: (_, _) => null);
@@ -508,6 +595,7 @@ sealed class LocalFixture : IDisposable
                     "/hls-no-extension" => "text/plain",
                     "/dash-no-extension" => "application/xml",
                     "/video-page" or "/html-outer" or "/html-inner" or "/html-loop" or "/html-private" => "text/html",
+                    var episode when episode.StartsWith("/episode-", StringComparison.Ordinal) => "text/html",
                     _ => "video/mp4"
                 };
                 if (path == "/redirect.mp4")
@@ -519,6 +607,24 @@ sealed class LocalFixture : IDisposable
                 {
                     code = 302;
                     headers = "Location: http://127.0.0.2/file.mp4\r\n";
+                }
+                if (path is "/episode-redirect-a" or "/episode-redirect-b" or "/episode-budget-a" or "/episode-private-redirect")
+                {
+                    code = 302;
+                    headers = path switch
+                    {
+                        "/episode-redirect-a" => "Location: /episode-redirect-b\r\n",
+                        "/episode-redirect-b" => "Location: /episode-redirect-a#again\r\n",
+                        "/episode-budget-a" => "Location: /episode-budget-a-final\r\n",
+                        _ => "Location: http://127.0.0.2/private.mp4\r\n"
+                    };
+                }
+                if (path == "/episode-denied-frame")
+                    code = 403;
+                if (path == "/episode-limited-frame")
+                {
+                    code = 429;
+                    headers = "Retry-After: 60\r\n";
                 }
                 if (path == "/get-only.mp4" && parts[0] == "HEAD")
                     code = 405;
@@ -539,6 +645,44 @@ sealed class LocalFixture : IDisposable
                     "/html-outer" => """<iframe src="/html-inner" allowfullscreen></iframe>""",
                     "/html-loop" => """<iframe src="/html-loop"></iframe>""",
                     "/html-private" => """<video src="http://127.0.0.2/private.mp4"></video>""",
+                    "/episode-lazy-root" => """<iframe loading="lazy" data-src="/episode-lazy-middle"></iframe>""",
+                    "/episode-lazy-middle" => """<iframe src=" " data-src="/episode-lazy-second"></iframe>""",
+                    "/episode-lazy-second" => """<iframe src="/episode-lazy-leaf" data-src="http://127.0.0.2/private"></iframe>""",
+                    "/episode-lazy-leaf" => """
+                        <base href="/clips/"><video><source data-src="lazy-large.webm?a=1&amp;b=2" data-res="2160p">
+                        <source src="lazy-small.mp4" data-src="http://127.0.0.2/private.mp4" data-res="1080p">
+                        <track src="ru.vtt" kind="captions" srclang="ru"></video><video src="ignored.mp4"></video>
+                        """,
+                    "/episode-lazy-video" => """<video data-src="/clips/single.mp4"></video>""",
+                    "/episode-inert" => """
+                        <iframe src="about:blank" data-src="/episode-hidden"></iframe>
+                        <iframe data-src="http://127.0.0.2/unapproved-frame"></iframe>
+                        <div data-src="/episode-hidden"></div><source data-src="/clips/not-inside-video.mp4">
+                        <script>const text='<iframe data-src="/episode-hidden"></iframe>';</script>
+                        <template><iframe data-src="/episode-hidden"></iframe><video data-src="/clips/inert.mp4"></video></template>
+                        """,
+                    "/episode-cycle-a" => """<iframe src="/episode-cycle-b"></iframe>""",
+                    "/episode-cycle-b" => """<iframe src="/episode-cycle-a#again"></iframe>""",
+                    "/episode-redirect-loop" => """<iframe data-src="/episode-redirect-a"></iframe>""",
+                    "/episode-depth-0" => """<iframe data-src="/episode-depth-1"></iframe>""",
+                    "/episode-depth-1" => """<iframe data-src="/episode-depth-2"></iframe>""",
+                    "/episode-depth-2" => """<iframe data-src="/episode-depth-3"></iframe>""",
+                    "/episode-depth-3" => """<iframe data-src="/episode-depth-4"></iframe>""",
+                    "/episode-depth-4" => """<video data-src="/clips/too-deep.mp4"></video>""",
+                    "/episode-fanout" => """<iframe src="/episode-fanout-a"></iframe><iframe src="/episode-fanout-b"></iframe><iframe src="/episode-fanout-c"></iframe>""",
+                    "/episode-fanout-c" => """<video src="/clips/too-many.mp4"></video>""",
+                    "/episode-budget-root" => """<iframe src="/episode-budget-a"></iframe><iframe src="/episode-budget-b"></iframe>""",
+                    "/episode-budget-a-final" => """<iframe src="/episode-budget-aa"></iframe><iframe src="/episode-budget-ab"></iframe>""",
+                    "/episode-budget-b" => """<iframe src="/episode-budget-ba"></iframe><iframe src="/episode-budget-bb"></iframe>""",
+                    "/episode-budget-ba" => """<video src="/clips/over-budget.mp4"></video>""",
+                    "/episode-private-frame" => """<iframe data-src="/episode-private-frame-child"></iframe>""",
+                    "/episode-private-frame-child" => """<iframe allowfullscreen data-src="http://127.0.0.2/private"></iframe>""",
+                    "/episode-private-media" => """<iframe data-src="/episode-private-media-child"></iframe>""",
+                    "/episode-private-media-child" => """<video data-src="http://127.0.0.2/private.mp4"></video>""",
+                    "/episode-private-redirect-root" => """<iframe data-src="/episode-private-redirect"></iframe>""",
+                    "/episode-denied-root" => """<iframe data-src="/episode-denied-frame"></iframe><iframe src="/episode-public-fallback"></iframe>""",
+                    "/episode-limited-root" => """<iframe data-src="/episode-limited-frame"></iframe><iframe src="/episode-public-fallback"></iframe>""",
+                    "/episode-public-fallback" => """<video src="/clips/fallback.mp4"></video>""",
                     "/html-inner" => """
                         <!doctype html><base href="/clips/"><script>let s="<video src='bad.mp4'>";</script>
                         <!-- <video src="comment.mp4"/> --><div title="<video src='attr.mp4'>">Fixture</div>
