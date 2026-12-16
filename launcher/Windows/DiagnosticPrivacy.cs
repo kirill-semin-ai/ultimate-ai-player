@@ -9,8 +9,6 @@ namespace UltimateAiPlayer.Windows;
 
 internal static partial class DiagnosticPrivacy
 {
-    private const string Version = "0.3.0";
-
     private static readonly JsonSerializerOptions JsonOptions = new()
     {
         WriteIndented = true,
@@ -67,13 +65,13 @@ internal static partial class DiagnosticPrivacy
     public static string Report(IEnumerable<DiagnosticItem> items, PlaybackFailure? lastError) =>
         JsonSerializer.Serialize(new
         {
-            Version,
+            Version = Updates.UpdateService.BuildVersion,
             Components = CleanItems(items).ToArray(),
             LastError = lastError is null ? null : Clean(lastError)
         }, JsonOptions);
 
     public static string CopyText(PlaybackFailure failure) =>
-        JsonSerializer.Serialize(new { Version, LastError = Clean(failure) }, JsonOptions);
+        JsonSerializer.Serialize(new { Version = Updates.UpdateService.BuildVersion, LastError = Clean(failure) }, JsonOptions);
 
     private static IEnumerable<DiagnosticItem> CleanItems(IEnumerable<DiagnosticItem> items) =>
         items.Select(item => new DiagnosticItem(

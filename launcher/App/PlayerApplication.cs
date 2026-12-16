@@ -64,6 +64,7 @@ public sealed class PlayerApplication
         {
             var needsRefresh = false;
             var interrupted = false;
+            DateTimeOffset? serverDeadline = null;
             string? recoveryNote = null;
             foreach (var candidate in resolved.Candidates.Where(PlayerSession.CompatibleAudioHeaders))
             {
@@ -76,21 +77,41 @@ public sealed class PlayerApplication
                     continue;
                 }
 
+                if (proxy is not null)
+                    serverDeadline = new[] { proxy.LastRetryAt, proxy.GetRetryAt(source), proxy.GetRetryAt(candidate.Video),
+                        candidate.Audio is null ? null : proxy.GetRetryAt(candidate.Audio) }.Max();
+                if (serverDeadline.HasValue)
+                {
+                    interrupted = true;
+                    break;
+                }
                 remaining--;
                 progress.Report(new PlaybackUpdate("Подключение к видеопотоку", resolved.Title,
                     candidate.Height is > 0 ? $"{candidate.Height}p" : "определяется плеером", Tracks: []));
+                var reportedLimit = 0;
+                void OnHttpRateLimit()
+                {
+                    Interlocked.Exchange(ref reportedLimit, 1);
+                    proxy!.NoteNativeRateLimit();
+                }
                 var result = await session.RunAsync(resolved, candidate, proxy?.ProxyUrl,
-                    request.Settings, position, progress, cancellationToken, controller);
+                    request.Settings, position, progress, cancellationToken, controller,
+                    proxy is null ? null : OnHttpRateLimit);
                 cancellationToken.ThrowIfCancellationRequested();
                 position = result.Position;
                 if (!result.Failed)
                     return new PlaybackCompletion(result.EndKind, position, result.Duration);
                 lastFailure = result.Failure;
 
-                if (result.CanRecover && !resolved.IsLocal)
+                if (lastFailure?.Code is "MPV_EXIT_ABNORMAL" ||
+                    lastFailure?.Code == "IPC_INTERRUPTED" && !result.TryOriginal)
+                    throw new PlaybackFailureException(lastFailure);
+                serverDeadline = proxy?.LastRetryAt;
+                var limited = serverDeadline.HasValue || Volatile.Read(ref reportedLimit) != 0;
+                if ((result.CanRecover || limited) && !resolved.IsLocal)
                 {
                     interrupted = true;
-                    if (!result.Seekable)
+                    if (!result.Seekable && result.CanRecover)
                     {
                         position = 0;
                         recoveryNote = result.Duration.HasValue ? " · с начала доступного потока" : " · с текущего момента эфира";
@@ -122,12 +143,25 @@ public sealed class PlayerApplication
                 while (recoveries < 2 && updated is null)
                 {
                     recoveries++;
-                    progress.Report(new PlaybackUpdate($"Восстановление соединения · попытка {recoveries} из 2{recoveryNote}",
-                        resolved.Title, PositionSeconds: position));
-                    await Task.Delay(RecoveryDelay(recoveries), cancellationToken);
+                    var delay = RecoveryDelay(recoveries);
+                    var status = $"Восстановление соединения · попытка {recoveries} из 2{recoveryNote}";
+                    if (serverDeadline is { } until && until > DateTimeOffset.UtcNow)
+                    {
+                        var wait = until - DateTimeOffset.UtcNow;
+                        var error = GuardedMediaProxy.RateLimitError(until);
+                        if (wait > TimeSpan.FromSeconds(5))
+                            throw error;
+                        if (wait > delay)
+                            delay = wait;
+                        status = error.Message;
+                    }
+                    progress.Report(new PlaybackUpdate(status, resolved.Title, PositionSeconds: position));
+                    await Task.Delay(delay, cancellationToken);
                     try { updated = await ResolveCurrent(); }
-                    catch (ResolveException ex) when (IsTransient(ex.Reason)) { }
+                    catch (ResolveException ex) when (ex.Reason is ResolveError.Network or ResolveError.Timeout) { }
                 }
+                if (updated is null && proxy?.LastRetryAt is { } retryAt)
+                    throw GuardedMediaProxy.RateLimitError(retryAt);
                 if (updated is null)
                     throw new PlaybackFailureException(new PlaybackFailure("NETWORK_RECOVERY_EXHAUSTED", "media.recovery",
                         "MediaRecoveryLimit", "Продолжить интернет-воспроизведение после обрыва не удалось.",
@@ -154,9 +188,6 @@ public sealed class PlayerApplication
     }
 
     internal static TimeSpan RecoveryDelay(int attempt) => TimeSpan.FromSeconds(attempt <= 1 ? 1 : 3);
-
-    internal static bool IsTransient(ResolveError reason) =>
-        reason is ResolveError.Network or ResolveError.Timeout or ResolveError.RateLimited;
 
     private static bool IsHttpSource(string source) =>
         Uri.TryCreate(source, UriKind.Absolute, out var uri) && uri.Scheme is "http" or "https";

@@ -158,17 +158,19 @@ internal static class PackagedWindow
             Check(browser.GetAwaiter().GetResult() && Find<TextBlock>(window, "PlaybackStatus").Text == "Готов к воспроизведению",
                 "Browser handoff either failed or started playback without user action.");
             Console.WriteLine("PASS packaged native host delivered its URL to the running launcher without autoplay.");
-            VerifyChoices(window, "QualityInput", (VideoQuality.Auto, "Авто"), (VideoQuality.P480, "480p"),
+            VerifyChoices(window, "QualityInput", (VideoQuality.Auto, "Авто — лучшее доступное"), (VideoQuality.P480, "480p"),
                 (VideoQuality.P720, "720p"), (VideoQuality.P1080, "1080p"),
                 (VideoQuality.P1440, "1440p"), (VideoQuality.P2160, "2160p"));
             VerifyModes(window, "ModeInput");
+            VerifyTargets(window, "AiTargetInput");
             Capture(window, Path.Combine(evidence, "wpf-home.png"), VisualTreeHelper.GetDpi(window).PixelsPerInchX);
 
             navigation.SelectedItem = Find<TabItem>(window, "SettingsTab");
             Refresh(window);
-            VerifyChoices(window, "DefaultQualityInput", (VideoQuality.Auto, "Авто"), (VideoQuality.P1080, "1080p"),
+            VerifyChoices(window, "DefaultQualityInput", (VideoQuality.Auto, "Авто — лучшее доступное"), (VideoQuality.P1080, "1080p"),
                 (VideoQuality.P2160, "2160p"));
             VerifyModes(window, "DefaultModeInput");
+            VerifyTargets(window, "DefaultAiTargetInput");
             window.Width = window.MinWidth;
             window.Height = window.MinHeight;
             Refresh(window);
@@ -373,6 +375,11 @@ internal static class PackagedWindow
     private static Task WindowTask(Window window, string field) =>
         (Task)window.GetType().GetField(field, BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(window)!;
 
+    private static void VerifyTargets(Window window, string name) =>
+        VerifyChoices(window, name, (AiTargetResolution.Auto, "Авто — по монитору"),
+            (AiTargetResolution.FullHd, "Full HD — 1920×1080"), (AiTargetResolution.Qhd, "QHD — 2560×1440"),
+            (AiTargetResolution.Uhd, "4K — 3840×2160"), (AiTargetResolution.Maximum, "Максимальное качество"));
+
     private static void VerifyModes(Window window, string name) =>
         VerifyChoices(window, name, (PlaybackMode.Auto, "Автоматический"), (PlaybackMode.Cinema, "Кино AI"),
             (PlaybackMode.Anime, "Аниме AI"), (PlaybackMode.Original, "Оригинал"));
@@ -468,6 +475,8 @@ internal static class PackagedWindow
             }
         }, "The clipboard did not receive the packaged UI's structured error.");
         using var json = JsonDocument.Parse(payload!);
+        Check(json.RootElement.GetProperty("Version").GetString() == ExpectedVersion,
+            "The packaged diagnostic clipboard report does not identify its own build version.");
         var error = json.RootElement.GetProperty("LastError");
         Check(error.GetProperty("Code").GetString()?.Length > 0 && error.GetProperty("Stage").GetString()?.Length > 0 &&
             error.GetProperty("ExceptionType").GetString()?.Length > 0 &&

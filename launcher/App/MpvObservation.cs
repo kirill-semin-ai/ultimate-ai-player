@@ -7,7 +7,8 @@ internal sealed record MpvObservation(
     VideoSource Source, int? OutputWidth, int? OutputHeight, double? OutputFps,
     double? Position, ActiveProfile Profile, bool AiFailed = false, bool GuardFatal = false, bool ExternalAudio = false,
     double? Duration = null, bool? Seekable = null, bool PausedForCache = false,
-    IReadOnlyList<PlaybackTrack>? Tracks = null, bool UserPaused = false)
+    IReadOnlyList<PlaybackTrack>? Tracks = null, bool UserPaused = false, VideoRaster? Viewport = null,
+    int? DroppedByVo = null, int? DroppedByDecoder = null)
 {
     public string Actual => PlaybackDecision.Describe(OutputWidth, OutputHeight, OutputFps);
 
@@ -23,7 +24,8 @@ internal sealed record MpvObservation(
     {
         string[] names = ["video-dec-params", "video-params", "track-list", "container-fps",
             "video-out-params", "estimated-vf-fps", "time-pos", "user-data/ultimate-ai/profile",
-            "user-data/ultimate-ai/ai-failed", "user-data/ultimate-ai/guard-fatal", "duration", "seekable", "paused-for-cache", "pause"];
+            "user-data/ultimate-ai/ai-failed", "user-data/ultimate-ai/guard-fatal", "duration", "seekable", "paused-for-cache", "pause",
+            "osd-dimensions", "frame-drop-count", "decoder-frame-drop-count"];
         var values = await Task.WhenAll(names.Select(name => ipc.PropertyAsync(name, cancellationToken)));
         var raw = values[0];
         var resolved = values[1];
@@ -40,7 +42,53 @@ internal sealed record MpvObservation(
                 String(track, "type") == "audio" && Get(track, "selected").ValueKind == JsonValueKind.True &&
                 Get(track, "external").ValueKind == JsonValueKind.True),
             Number(values[10]) is { } duration && duration > 0 ? duration : null, Boolean(values[11]),
-            Boolean(values[12]) == true, PlaybackTracks.Parse(tracks), Boolean(values[13]) == true);
+            Boolean(values[12]) == true, PlaybackTracks.Parse(tracks), Boolean(values[13]) == true,
+            ViewportRaster(values[14]), Counter(values[15]), Counter(values[16]));
+    }
+
+    private static int? Counter(JsonElement value) =>
+        value.ValueKind == JsonValueKind.Number && value.TryGetInt32(out var frames) && frames >= 0 ? frames : null;
+
+    internal static VideoRaster? ViewportRaster(JsonElement osd)
+    {
+        // mpv reports the visible video rectangle within its output surface. Exclude
+        // letterboxing and clamp negative margins from panscan to the visible surface.
+        if (Int(osd, "w") is not (> 0 and var width) || Int(osd, "h") is not (> 0 and var height) ||
+            Int(osd, "ml") is not { } left || Int(osd, "mr") is not { } right ||
+            Int(osd, "mt") is not { } top || Int(osd, "mb") is not { } bottom)
+            return null;
+        var w = (long)width - Math.Max(0, left) - Math.Max(0, right);
+        var h = (long)height - Math.Max(0, top) - Math.Max(0, bottom);
+        return w > 0 && h > 0 ? new((int)w, (int)h) : null;
+    }
+
+    public string DescribeRendering(RenderPlan plan, AiTargetResolution target, bool disabled)
+    {
+        var details = new List<string>
+        {
+            $"Исходное видео · {PlaybackDecision.Describe(Source.Width, Source.Height, Source.Fps)}"
+        };
+        if (target != AiTargetResolution.Maximum)
+            details.Add(plan.Target is { } limit ? $"Целевые границы · {limit}" :
+                "Размер монитора пока неизвестен. Сохранён полный тракт.");
+        if (plan.Decision.Profile == ActiveProfile.CinemaBalanced)
+        {
+            details.Add($"План SPAN 2× (LiveActionV1) · {Source.Width}×{Source.Height} → {plan.SpanOutput}");
+            details.Add(plan.Decision.Interpolates ? $"План RIFE 4.26 Heavy · {plan.FilterOutput} · 2:1" :
+                "Кино с исходной каденцией. Обработка завершается после SPAN 2×.");
+            if (plan.Decision.Interpolates && plan.ResizePercent == 100 && plan.Target is { } box &&
+                plan.SpanOutput is { } span && (span.Width > box.Width || span.Height > box.Height))
+                details.Add("Промежуточный размер недоступен. Сохранён полный тракт CinemaBalanced.");
+        }
+        else if (plan.Decision.Profile == ActiveProfile.Anime)
+            details.Add("Модели и промежуточные размеры · пользовательский слот AnimeJaNai.");
+        else
+            details.Add(disabled ? "AI отключён после ошибки активации." : plan.Decision.BypassReason ?? "Выбран исходный тракт.");
+        details.Add($"После фильтров mpv (оценка FPS) · {Actual}");
+        details.Add($"Видимое видео в окне вывода · {Viewport?.ToString() ?? "неизвестно"}");
+        details.Add($"Пропуски · видеовывод {DroppedByVo?.ToString() ?? "—"} · декодер {DroppedByDecoder?.ToString() ?? "—"}");
+        details.Add("Фактическая частота вывода на экран · нет замера. Частоту VO измеряет локальный бенчмарк.");
+        return string.Join(Environment.NewLine, details);
     }
 
     internal static VideoColor Color(JsonElement raw, JsonElement resolved, JsonElement tracks)

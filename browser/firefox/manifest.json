@@ -2,13 +2,14 @@
   "manifest_version": 3,
   "name": "Ultimate AI Player",
   "version": "0.4.1",
-  "description": "Открывает выбранную страницу или ссылку в Ultimate AI Player.",
-  "permissions": ["contextMenus", "nativeMessaging", "activeTab"],
+  "description": "Открывает выбранное публичное видео, страницу или ссылку в Ultimate AI Player.",
+  "permissions": ["contextMenus", "nativeMessaging", "activeTab", "scripting"],
   "action": {
-    "default_title": "Открыть страницу в Ultimate AI Player"
+    "default_title": "Выбрать видео или страницу",
+    "default_popup": "popup.html"
   },
   "background": {
-    "scripts": ["background.js"]
+    "scripts": ["public-link.js", "handoff.js", "background.js"]
   },
   "browser_specific_settings": {
     "gecko": {

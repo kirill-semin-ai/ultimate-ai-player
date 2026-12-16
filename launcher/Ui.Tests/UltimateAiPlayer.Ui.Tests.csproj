@@ -7,6 +7,7 @@
   </PropertyGroup>
   <ItemGroup>
     <ProjectReference Include="../Core/UltimateAiPlayer.Core.csproj"/>
+    <ProjectReference Include="../Updates/UltimateAiPlayer.Updates.csproj"/>
     <Compile Include="../Windows/LocalState.cs" Link="LocalState.cs"/>
     <Compile Include="../Windows/DiagnosticPrivacy.cs" Link="DiagnosticPrivacy.cs"/>
     <Compile Include="../Windows/PlaybackQueue.cs" Link="PlaybackQueue.cs"/>

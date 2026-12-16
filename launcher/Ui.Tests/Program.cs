@@ -39,11 +39,14 @@ try
 {
     var store = new LocalStateStore(directory);
     var settings = store.Load().Settings;
-    Verify(settings.PlayerRoot == @"F:\mpv-AnimeJaNai" && settings.Quality == VideoQuality.Auto, "Clean install defaults.");
-    var flags = settings with { Mode = PlaybackMode.Anime, Quality = VideoQuality.P1080, Proxy = proxy };
+    Verify(settings.PlayerRoot == @"F:\mpv-AnimeJaNai" && settings.Quality == VideoQuality.Auto &&
+        settings.AiTarget == AiTargetResolution.Maximum, "Clean install defaults preserve the full approved path.");
+    var flags = settings with { Mode = PlaybackMode.Anime, Quality = VideoQuality.P1080, AiTarget = AiTargetResolution.Qhd, Proxy = proxy };
     Verify(store.SaveSettings(flags, rememberModes: true).Settings == flags, "Settings persist atomically.");
     Verify(store.RememberMode("youtube.com", PlaybackMode.Original).SiteModes["youtube.com"] == PlaybackMode.Original,
         "An explicit choice is remembered for a host.");
+    Verify(store.Load().Settings is { Quality: VideoQuality.P1080, AiTarget: AiTargetResolution.Qhd },
+        "Source quality and AI target persist independently.");
     var when = DateTimeOffset.Parse("2026-01-01T00:00:00.0000000Z");
     var localPath = Path.Combine(directory, "Фильм.mkv");
     store.AddHistory(localPath, 250, when);
@@ -115,6 +118,12 @@ try
          "RememberModes":false,"SiteModes":{},"History":[]}
         """);
     var afterRollbackUse = store.Load();
+    Verify(afterRollbackUse.Settings.AiTarget == AiTargetResolution.Qhd, "AI target survives an old launcher writing settings.");
+    var renderingFile = Path.Combine(directory, "rendering.json");
+    File.WriteAllText(renderingFile, """{"AiTarget":999}""");
+    Verify(store.Load().Settings.AiTarget == AiTargetResolution.Maximum, "Unknown AI target preserves the full approved path.");
+    File.Delete(renderingFile);
+    Verify(store.Load().Settings.AiTarget == AiTargetResolution.Maximum, "Existing installations without an AI target retain maximum quality.");
     Verify(afterRollbackUse.Settings is { Mode: PlaybackMode.Original, Quality: VideoQuality.P720, PreferredAudioLanguage: "ja" }
         && afterRollbackUse.Queue?.ResumeEpisode() is { PositionSeconds: 32, EpisodeNumber: 1 }
         && File.ReadAllBytes(convenienceFile).SequenceEqual(savedConvenience),
@@ -141,6 +150,10 @@ Verify(report.Contains("3.13.0", StringComparison.Ordinal) && !report.Contains("
     "Diagnostic export retains a version and drops personal data, private paths, authentication, and signed URLs.");
 using var reportJson = System.Text.Json.JsonDocument.Parse(report);
 using var clipboardJson = System.Text.Json.JsonDocument.Parse(DiagnosticPrivacy.CopyText(error));
+var build = typeof(PlayerSettings).Assembly.GetCustomAttributes(typeof(System.Reflection.AssemblyInformationalVersionAttribute), false)
+    .Cast<System.Reflection.AssemblyInformationalVersionAttribute>().Single().InformationalVersion.Split('+')[0];
+Verify(reportJson.RootElement.GetProperty("Version").GetString() == build &&
+    clipboardJson.RootElement.GetProperty("Version").GetString() == build, "Diagnostic exports match the build version.");
 var lastError = reportJson.RootElement.GetProperty("LastError");
 Verify(lastError.GetProperty("Code").GetString() == "IPC_COMMAND_REJECTED"
     && lastError.GetProperty("Stage").GetString() == "Управление плеером"

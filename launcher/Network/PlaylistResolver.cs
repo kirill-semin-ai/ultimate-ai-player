@@ -47,11 +47,18 @@ public sealed class PlaylistResolver
         {
             await addresses.GetPublicAddressesAsync(uri, timer.Token);
             using var proxy = GuardedMediaProxy.Start(options.Proxy);
+            if (proxy.GetRetryAt(uri.AbsoluteUri) is { } deadline)
+                throw GuardedMediaProxy.RateLimitError(deadline);
             var args = argumentBuilder.ExtractorArguments(options.PlayerRoot, proxy.ProxyUrl, MaxEpisodes + 1);
             var child = await SafeProcess.RunAsync(binary, [.. args, "--", uri.AbsoluteUri],
                 proxy.ProxyUrl, 8 * 1024 * 1024, timer.Token);
             if (child.Code != 0)
-                throw UniversalLinkResolver.ExtractorError(child.StandardError);
+            {
+                var error = UniversalLinkResolver.ExtractorError(child.StandardError);
+                if (error.Reason == ResolveError.RateLimited)
+                    throw GuardedMediaProxy.RateLimitError(proxy.LastRetryAt ?? proxy.NoteNativeRateLimit());
+                throw error;
+            }
             using var json = JsonDocument.Parse(child.StandardOutput, new JsonDocumentOptions { MaxDepth = 32 });
             var playlist = Parse(json.RootElement, uri);
             if (playlist is null && explicitList)
@@ -70,7 +77,7 @@ public sealed class PlaylistResolver
                 throw new ResolveException(ResolveError.Unsupported, "Источник вернул нечитаемый список выпусков.");
             return null;
         }
-        catch (ResolveException ex) when (!explicitList && ex.Reason is not (ResolveError.InvalidInput or ResolveError.UnsafeAddress))
+        catch (ResolveException ex) when (!explicitList && ex.Reason is not (ResolveError.InvalidInput or ResolveError.UnsafeAddress or ResolveError.RateLimited))
         {
             // A best-effort list probe cannot block the existing single-video resolver.
             return null;

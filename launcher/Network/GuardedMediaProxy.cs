@@ -19,6 +19,68 @@ public sealed class GuardedMediaProxy : IDisposable
     private readonly Task acceptLoop;
     private int disposed;
 
+    private static readonly OriginRateLimits RateLimits = new();
+
+    private readonly object rateLock = new();
+    private DateTimeOffset observedUntil;
+    private DateTimeOffset nativeUntil;
+    private int rateReports;
+
+    public DateTimeOffset? GetRetryAt(string source)
+    {
+        if (!Uri.TryCreate(source, UriKind.Absolute, out var uri) || uri.Scheme is not ("http" or "https"))
+            return null;
+        return RetryAt(uri);
+    }
+
+    private DateTimeOffset? RetryAt(Uri target)
+    {
+        var origin = RateLimits.Get(target);
+        lock (rateLock)
+            return nativeUntil > DateTimeOffset.UtcNow && (!origin.HasValue || nativeUntil > origin.Value) ? nativeUntil : origin;
+    }
+
+    public DateTimeOffset? LastRetryAt
+    {
+        get { lock (rateLock) return observedUntil > DateTimeOffset.UtcNow ? observedUntil : null; }
+    }
+
+    // Native TLS can report HTTP 429 for an unknown CDN, subtitle or audio origin.
+    // Keep that cooldown inside this playback operation without attributing it to the page.
+    public DateTimeOffset NoteNativeRateLimit()
+    {
+        lock (rateLock)
+        {
+            if (nativeUntil <= DateTimeOffset.UtcNow)
+            {
+                rateReports = Math.Min(5, rateReports + 1);
+                nativeUntil = DateTimeOffset.UtcNow.AddSeconds(1 << rateReports);
+            }
+            return Remember(nativeUntil);
+        }
+    }
+
+    private DateTimeOffset Remember(DateTimeOffset until)
+    {
+        lock (rateLock)
+            if (until > observedUntil) observedUntil = until;
+        return until;
+    }
+
+    internal DateTimeOffset RecordRateLimit(Uri target, string? retryAfter, TimeSpan minimum) =>
+        Remember(RateLimits.Record(target, retryAfter, minimum));
+
+    public static ResolveException RateLimitError(DateTimeOffset until)
+    {
+        var error = new ResolveException(ResolveError.RateLimited,
+            $"Сервер ограничил число запросов (HTTP 429). Следующая попытка с {until.UtcDateTime:yyyy-MM-dd HH:mm:ss 'UTC'} ({OriginRateLimits.SecondsRemaining(until)} с).");
+        error.Data["RetryAtUtc"] = until;
+        return error;
+    }
+
+    public static DateTimeOffset? RetryTime(ResolveException error) =>
+        error.Data["RetryAtUtc"] as DateTimeOffset?;
+
     public string ProxyUrl { get; }
 
     public static GuardedMediaProxy Start(string? upstream = null) =>
@@ -98,6 +160,13 @@ public sealed class GuardedMediaProxy : IDisposable
 
                 var header = await ReadHeaderAsync(clientStream, setup);
                 var request = ParseRequest(header);
+                if (RetryAt(request.Target) is { } deadline)
+                {
+                    Remember(deadline);
+                    var rejection = $"HTTP/1.1 429 Too Many Requests\r\nRetry-After: {OriginRateLimits.SecondsRemaining(deadline)}\r\nConnection: close\r\nContent-Length: 0\r\n\r\n";
+                    await clientStream.WriteAsync(Encoding.ASCII.GetBytes(rejection), setup);
+                    return;
+                }
                 var publicAddresses = await policy.GetPublicAddressesAsync(request.Target, setup);
                 var upstream = SelectUpstream(request.Target);
                 using var server = await ConnectAsync(publicAddresses, request.Target.Port, upstream, setup);
@@ -121,10 +190,16 @@ public sealed class GuardedMediaProxy : IDisposable
                     // origin that disconnects without ever sending a response.
                     await serverStream.WriteAsync(Encoding.Latin1.GetBytes(request.Header!), setup);
                     await CopyBodyAsync(clientStream, serverStream, request.BodyBytes, setup);
-                    var firstByte = new byte[1];
-                    if (await serverStream.ReadAsync(firstByte, setup) == 0)
-                        throw new IOException("Origin closed without responding.");
-                    await clientStream.WriteAsync(firstByte, ct);
+                    var prefix = await ReadResponsePrefixAsync(serverStream, setup);
+                    var head = Encoding.Latin1.GetString(prefix.Span);
+                    var lines = head[..head.IndexOf("\r\n\r\n", StringComparison.Ordinal)].Split("\r\n");
+                    var status = lines[0].Split(' ', 3);
+                    if (status.Length > 1 && status[1] == "429")
+                    {
+                        var retry = lines.Skip(1).FirstOrDefault(line => line.StartsWith("Retry-After:", StringComparison.OrdinalIgnoreCase));
+                        RecordRateLimit(request.Target, retry?["Retry-After:".Length..].Trim(), TimeSpan.FromSeconds(1));
+                    }
+                    await clientStream.WriteAsync(prefix, ct);
                     replied = true;
                     await serverStream.CopyToAsync(clientStream, ct);
                 }
@@ -240,6 +315,24 @@ public sealed class GuardedMediaProxy : IDisposable
     }
 
     private static ResolveException InvalidRequest() => new(ResolveError.InvalidInput, "Некорректный запрос прокси.");
+
+    private static async Task<ReadOnlyMemory<byte>> ReadResponsePrefixAsync(Stream stream, CancellationToken ct)
+    {
+        // Forward any body bytes read alongside the header exactly once.
+        var bytes = new byte[MaxHeaders];
+        var count = 0;
+        while (count < bytes.Length)
+        {
+            var read = await stream.ReadAsync(bytes.AsMemory(count, Math.Min(8192, bytes.Length - count)), ct);
+            if (read == 0)
+                break;
+            var start = Math.Max(0, count - 3);
+            count += read;
+            if (bytes.AsSpan(start, count - start).IndexOf("\r\n\r\n"u8) >= 0)
+                return bytes.AsMemory(0, count);
+        }
+        throw new IOException("Incomplete origin response headers.");
+    }
 
     private static async Task<string> ReadHeaderAsync(Stream stream, CancellationToken ct)
     {

@@ -3,6 +3,10 @@ using System.Diagnostics;
 using System.IO;
 using System.IO.Pipes;
 using System.Net;
+using System.Runtime.InteropServices;
+using System.Security.AccessControl;
+using System.Security.Principal;
+using System.Text.Json;
 using UltimateAiPlayer.App;
 using UltimateAiPlayer.Core;
 using UltimateAiPlayer.Network;
@@ -36,6 +40,11 @@ internal static class Program
             Check(File.ReadAllText(Path.Combine(playerRoot, "version.txt")).Trim() == "3.13.0",
                 "Use the verified installed mpv-AnimeJaNai 3.13.0 distribution.");
             Console.WriteLine("Player distribution: mpv-AnimeJaNai 3.13.0.");
+            AdaptiveSessionCases.Verify();
+            using var viewport = JsonDocument.Parse("""{"w":1920,"h":1080,"ml":0,"mr":0,"mt":140,"mb":140}""");
+            Check(MpvObservation.ViewportRaster(viewport.RootElement) == new VideoRaster(1920, 800) &&
+                MpvObservation.ViewportRaster(default) is null,
+                "Visible output must exclude letterboxing and report unknown for a missing surface.");
             var executablePassed = VerifyUiCase("Packaged EXE", () =>
                 PackagedWindow.VerifyExecutable(Path.Combine(installedApp, "UltimateAIPlayer.exe")));
             var visualPassed = VerifyUiCase("WPF", () => PackagedWindow.Verify(
@@ -93,6 +102,7 @@ internal static class Program
         }
 
         await RunCase("Wrong-PID named pipe", VerifyWrongProcessPipeAsync);
+        await RunCase("Live process disconnects an active IPC command", VerifyDisconnectedPipeAsync);
         var settings = new PlayerSettings(playerRoot, PlaybackMode.Original, HistoryEnabled: false);
         var local = new MediaCandidate(fixture, null, null, null, null, new Dictionary<string, string>());
         var media = new ResolvedMedia(fixture, "SDR fixture", [local], true);
@@ -110,6 +120,19 @@ internal static class Program
         var policy = new NetworkAddressPolicy(IPAddress.IsLoopback);
         using var proxy = new GuardedMediaProxy(policy);
         var resolver = new UniversalLinkResolver(policy);
+        await RunCase("Nested public HTML5", async () =>
+        {
+            var htmlOnly = new UniversalLinkResolver(policy, executableLookup: (_, _) => null);
+            using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(25));
+            var embedded = await htmlOnly.ResolveAsync(server.Address("watch.html"), VideoQuality.Auto,
+                new ResolverOptions(settings.PlayerRoot), proxy, deadline.Token);
+            Check(embedded.Candidates.FirstOrDefault()?.Video == server.Address("synthetic-sdr.mp4"),
+                "The embedded HTML5 source did not resolve to the fixture video.");
+            await VerifySessionAsync(embedded, embedded.Candidates[0], sessions, settings, proxy.ProxyUrl,
+                expectedRaster: "1280×720", "Nested HTML5 via guarded HTTP", cancelWhenPlaying: true);
+            Check(server.RequestedFiles.Contains("/watch.html") && server.RequestedFiles.Contains("/embed/player.html") &&
+                server.RequestedFiles.Contains("/synthetic-sdr.mp4"), "Expected actual GETs of the two pages and video.");
+        });
         await RunCase("Local HLS", () => VerifyManifestAsync(server, proxy, resolver, sessions, settings,
             "hls/stream.m3u8", ".ts", "Local HLS"));
         await RunCase("Local DASH", async () =>
@@ -139,6 +162,12 @@ internal static class Program
         await RunCase("Track selection and natural completion", () => PlaybackConvenience.VerifyTracksAsync(sessions,
             settings, Path.Combine(Path.GetDirectoryName(fixture)!, "track-fixture.mkv")));
         await RunCase("Manual player quit", () => PlaybackConvenience.VerifyQuitAsync(sessions, settings, fixture));
+        await RunCase("Close visible mpv.net window", () =>
+            PlaybackConvenience.VerifyWindowOrProcessExitAsync(sessions, settings, fixture, crash: false, VerifyPlayerDisplay));
+        await RunCase("Unexpected mpv process death", () =>
+            PlaybackConvenience.VerifyWindowOrProcessExitAsync(sessions, settings, fixture, crash: true));
+        await RunCase("Buffered and unbuffered HTTP seeks", () =>
+            PlaybackConvenience.VerifyHttpSeeksAsync(sessions, settings, server));
         var recoveryFixture = Path.Combine(Path.GetDirectoryName(fixture)!, "recovery-fixture.mp4");
         await RunCase("Recovery after network interruption", () =>
             PlaybackConvenience.VerifyRecoveryAsync(sessions, settings, recoveryFixture, cancelRecovery: false));
@@ -146,6 +175,43 @@ internal static class Program
             PlaybackConvenience.VerifyRecoveryAsync(sessions, settings, recoveryFixture, cancelRecovery: true));
         await RunCase("Expired signed source", () => PlaybackConvenience.VerifySignedRefreshAsync(sessions, settings, recoveryFixture));
         Check(failures == 0, $"Windows playback acceptance failures: {failures}.");
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct MonitorRect { public int Left, Top, Right, Bottom; }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct MonitorInfo { public int Size; public MonitorRect Monitor, Work; public uint Flags; }
+
+    [DllImport("user32.dll")]
+    private static extern IntPtr SetThreadDpiAwarenessContext(IntPtr context);
+
+    [DllImport("user32.dll")]
+    private static extern IntPtr MonitorFromWindow(IntPtr hwnd, uint flags);
+
+    [DllImport("user32.dll", EntryPoint = "GetMonitorInfoW")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool GetMonitorInfo(IntPtr monitor, ref MonitorInfo result);
+
+    private static void VerifyPlayerDisplay(Process player)
+    {
+        var previous = SetThreadDpiAwarenessContext(new IntPtr(-4));
+        Check(previous != IntPtr.Zero, "The monitor check must run in a PerMonitorV2 DPI context.");
+        try
+        {
+            var handle = player.MainWindowHandle;
+            Check(handle != IntPtr.Zero, "The test player did not expose a visible HWND.");
+            var monitor = MonitorFromWindow(handle, 0);
+            var info = new MonitorInfo { Size = Marshal.SizeOf<MonitorInfo>() };
+            Check(monitor != IntPtr.Zero && GetMonitorInfo(monitor, ref info), "The playback monitor has no reported bounds.");
+            var physical = PlaybackDisplay.ForProcess(player);
+            var bounds = info.Monitor;
+            Check(physical is { } raster && raster.Width == bounds.Right - bounds.Left &&
+                raster.Height == bounds.Bottom - bounds.Top,
+                "Physical raster detection did not match the actual playback window's device-pixel bounds.");
+            Console.WriteLine($"PASS player HWND matched its monitor's physical {bounds.Right - bounds.Left}×{bounds.Bottom - bounds.Top} raster.");
+        }
+        finally { SetThreadDpiAwarenessContext(previous); }
     }
 
     private static async Task VerifyWrongProcessPipeAsync()
@@ -165,6 +231,34 @@ internal static class Program
         await accepting;
         Check(rejected, "The real Windows IPC client accepted a pipe from the wrong PID.");
         Console.WriteLine("PASS Windows IPC connects only to the expected process.");
+    }
+
+    private static async Task VerifyDisconnectedPipeAsync()
+    {
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(12));
+        var token = deadline.Token;
+        var name = "UltimateAIPlayer-Disconnect-" + Guid.NewGuid().ToString("N");
+        using var identity = WindowsIdentity.GetCurrent();
+        var user = identity.User ?? throw new InvalidOperationException("Missing Windows user SID.");
+        var acl = new PipeSecurity();
+        acl.SetOwner(user);
+        acl.AddAccessRule(new PipeAccessRule(user, PipeAccessRights.FullControl, AccessControlType.Allow));
+        await using var server = NamedPipeServerStreamAcl.Create(name, PipeDirection.InOut, 1,
+            PipeTransmissionMode.Byte, PipeOptions.Asynchronous, 4096, 4096, acl);
+        var accepting = server.WaitForConnectionAsync(token);
+        await using var ipc = await MpvIpc.ConnectAsync(name, Environment.ProcessId, TimeSpan.FromSeconds(5), token);
+        await accepting;
+        using var reader = new StreamReader(server, leaveOpen: true);
+        var waiting = ipc.PropertyAsync("time-pos", token);
+        Check(await reader.ReadLineAsync(token) is not null, "The server did not receive the pending IPC command.");
+        server.Disconnect();
+        try { await waiting; }
+        catch (MpvLinkException ex) when (!ex.TimedOut)
+        {
+            Console.WriteLine("PASS loss of a real named pipe while its owning process is alive interrupts the outstanding command.");
+            return;
+        }
+        throw new InvalidOperationException("A real IPC disconnect did not interrupt the pending property read.");
     }
 
     private static async Task VerifyOriginalFallbackAsync(ResolvedMedia media, MediaCandidate candidate,
@@ -373,6 +467,12 @@ internal static class Program
             $"{label}: no actual video raster and FPS from mpv IPC.");
         Check(observed.Select(update => update.PositionSeconds ?? 0).DefaultIfEmpty().Max() >= 0.75,
             $"{label}: playback position did not advance.");
+        Check(observed.Any(update => update.RenderingDetails is { } details &&
+            details.Contains("Исходное видео", StringComparison.Ordinal) &&
+            details.Contains("После фильтров mpv", StringComparison.Ordinal) &&
+            details.Contains("Видимое видео в окне вывода", StringComparison.Ordinal) &&
+            details.Contains("Пропуски", StringComparison.Ordinal)),
+            $"{label}: the player did not observe separate source, filtered output, viewport and drop telemetry.");
         if (settings.Mode == PlaybackMode.Auto)
             Check(updates.Any(update => update.Notice?.Code == "AI_PREPARE_FAILED") &&
                 observed.Any(update => update.Status == "Воспроизведение в оригинале") &&

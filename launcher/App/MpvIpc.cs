@@ -24,6 +24,9 @@ internal sealed partial class MpvIpc : IAsyncDisposable
         new BoundedChannelOptions(64) { SingleReader = true, SingleWriter = true, FullMode = BoundedChannelFullMode.DropOldest });
     private readonly Task reading;
     private long lastId;
+    private volatile bool closing;
+    public bool Closing => closing;
+    public Action? OnHttpRateLimit { private get; set; }
 
     private MpvIpc(Stream pipe)
     {
@@ -199,11 +202,28 @@ internal sealed partial class MpvIpc : IAsyncDisposable
     {
         using var json = JsonDocument.Parse(line);
         var message = json.RootElement;
+        if (MpvObservation.String(message, "event") == "log-message")
+        {
+            // FFmpeg sees the TLS response. Retain no log text, media URL or headers.
+            if (MpvObservation.String(message, "prefix") is "ffmpeg" or "ffmpeg/demuxer" &&
+                MpvObservation.String(message, "text") is { } lineText &&
+                (lineText.StartsWith("https: HTTP error 429 ", StringComparison.OrdinalIgnoreCase) ||
+                 lineText.StartsWith("http: HTTP error 429 ", StringComparison.OrdinalIgnoreCase) ||
+                 lineText.StartsWith("HTTP error 429 ", StringComparison.OrdinalIgnoreCase)))
+                OnHttpRateLimit?.Invoke();
+            return;
+        }
         var id = MpvObservation.Get(message, "request_id");
         if (id.ValueKind == JsonValueKind.Number && id.TryGetInt64(out var number) && pending.TryGetValue(number, out var entry))
             entry.TrySetResult(message.Clone());
         else if (MpvObservation.String(message, "event") is "start-file" or "file-loaded" or "end-file" or "shutdown")
+        {
+            // An outstanding property request can fail before the polling loop consumes these events.
+            if (MpvObservation.String(message, "event") == "shutdown" ||
+                MpvObservation.String(message, "reason") == "quit")
+                closing = true;
             events.Writer.TryWrite(message.Clone());
+        }
     }
 
     public async ValueTask DisposeAsync()

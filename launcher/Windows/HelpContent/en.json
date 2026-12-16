@@ -21,7 +21,8 @@
     "automatic": "Uses CinemaBalanced for suitable SDR sources. Select Anime AI manually.",
     "interpolation": "CinemaBalanced adds frames at 23.976–24 FPS. Other eligible sources retain their frame rate.",
     "hdr": "The player keeps its original playback path for HDR and native 4K.",
-    "diagnostics": "Check the player, models and download tools. Restore missing components here."
+    "diagnostics": "Check the player, models and download tools. Restore missing components here.",
+    "aiTarget": "Size limit for cinema interpolation. Auto follows the video window. Maximum quality keeps the full processing chain."
   },
   "categories": [
     {
@@ -65,7 +66,7 @@
           ],
           "details": [
             "CinemaBalanced scales the picture 2× using LiveActionV1 SPAN and runs RIFE 4.26 Heavy after upscaling. It doubles frames at 23.976–24 FPS. Eligible 25 and 30 FPS SDR sources retain the input frame rate.",
-            "The approximate 35–36 FPS target for the existing anime profile applies to the corresponding configuration. Check the measured values (Фактические параметры) during playback."
+            "The approximate 35–36 FPS target for the existing anime profile applies to the corresponding configuration. Open Technical details during playback for the estimated filter output FPS."
           ]
         }
       ]
@@ -85,6 +86,18 @@
             "Higher resolution, a longer model chain and a higher source frame rate can increase GPU load. Compare expected and actual values on Home. The expected values are projections.",
             "CinemaBalanced applies the approved settings to eligible video in its own session. Choose Original to turn off AI processing. The launcher offers no separate interpolation-strength control."
           ]
+        },
+        {
+          "title": "AI processing resolution",
+          "paragraphs": [
+            "On Home, choose an AI processing target for playback or the queue. To keep a default, open Settings (Настройки), choose the target there and save.",
+            "Maximum quality keeps the full CinemaBalanced chain. To try adaptive interpolation, choose Auto by monitor, Full HD, QHD or 4K. These bounds preserve the video aspect ratio, including on ultrawide displays."
+          ],
+          "details": [
+            "Auto reads the current physical pixel mode of the display containing the mpv video window and follows it across monitors. Full processing is retained until Windows reports the display.",
+            "For 23.976–24 FPS cinema, SPAN scales 2× first. If the result exceeds the selected bounds, the experimental chain resizes it before RIFE 4.26 Heavy. Cadence stays at 2:1. Eligible 25/30 FPS cinema retains source cadence and full SPAN upscaling. Anime uses your installed slot.",
+            "Technical details on Home show source size and FPS, planned stage sizes, observed filter output and the visible video area in the window. mpv estimates filter FPS from frame timestamps. To measure actual VO presentation rate on your GPU, run the local Benchmark.ps1 comparison with -CompareCinemaQhd."
+          ]
         }
       ]
     },
@@ -96,12 +109,14 @@
         {
           "title": "Links and quality",
           "paragraphs": [
-            "You can use direct media links, available HLS and DASH streams, and pages the installed yt-dlp can resolve. A link depends on the service and available formats.",
-            "Quality (Качество) sets a preferred online resolution. If the exact option is unavailable, the app selects an available alternative. For a local file, the file determines source quality."
+            "Paste a public video, HLS, DASH or page URL. If yt-dlp cannot find the stream, the player also checks static HTML5 video markup and a limited number of embedded players. Availability depends on the site.",
+            "Source video quality (Качество исходного видео) selects an online stream. Auto selects the best available compatible stream. 480p through 2160p request a preferred resolution. Local files retain their source resolution."
           ],
           "details": [
             "YouTube playback can depend on current yt-dlp, a Deno or Node.js runtime, and the EJS component. Some streams deliver audio separately.",
-            "Login requirements, geographic restrictions, site changes and missing streams can block a link. DRM video is unsupported. When Open page (Открыть страницу) is available, use it to open the source in your browser."
+            "Login requirements, geographic restrictions, site changes and missing streams can block a link. DRM video is unsupported. When Open page (Открыть страницу) is available, use it to open the source in your browser.",
+            "The browser extension lets you select a public video in the active tab. For blob or MediaSource video, you can send the page itself. The player needs publicly accessible stream URLs.",
+            "HTTP 429 delays new requests. Seeking within buffered video may still work. Seeking beyond it needs another request. Short limits permit a bounded retry. For longer limits, wait until the time shown."
           ]
         },
         {

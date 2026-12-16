@@ -63,12 +63,29 @@ function Complete-BenchmarkChild($Child, [double] $TimeoutSeconds, [switch] $Sto
 function Measure-OutputTrace {
     [CmdletBinding()]
     param([string] $Path,[double] $Start,[double] $End)
+    $drawStart = $null
+    $drawTimes = New-Object 'System.Collections.Generic.List[double]'
     $first = 0L
     $previous = 0L
     $intervals = New-Object 'System.Collections.Generic.List[double]'
     $reader = [IO.File]::OpenText($Path)
     try {
         while ($null -ne ($line = $reader.ReadLine())) {
+            # video-draw measures mpv's timed VO draw call. GPU inference is upstream.
+            if ($line.EndsWith(' video-draw',[StringComparison]::Ordinal)) {
+                if ($line -match '^(?<ns>[0-9]+) (?<edge>start|end) video-draw$') {
+                    $t = [long]$Matches.ns
+                    if ($Matches.edge -eq 'start') {
+                        $drawStart = if ($t / 1e9 -ge $Start) { $t }
+                    } else {
+                        if ($null -ne $drawStart -and $t -ge $drawStart -and $t / 1e9 -le $End) {
+                            $drawTimes.Add(($t - $drawStart) / 1e6)
+                        }
+                        $drawStart = $null
+                    }
+                }
+                continue
+            }
             $suffix = ' end video-flip'
             if (!$line.EndsWith($suffix,[StringComparison]::Ordinal)) { continue }
             $ns = 0L
@@ -87,7 +104,10 @@ function Measure-OutputTrace {
     if ($intervals.Count -eq 0) { throw 'В окне измерения меньше двух событий VO.' }
     $seconds = ($previous - $first) / 1e9
     $intervals.Sort()
+    $drawTimes.Sort()
     [pscustomobject]@{
+        voDrawSamples = $drawTimes.Count
+        voDrawP95Ms = if ($drawTimes.Count) { $drawTimes[[int][Math]::Ceiling($drawTimes.Count * 0.95) - 1] }
         intervals = $intervals.Count
         seconds = $seconds
         firstSeconds = $first / 1e9
@@ -179,27 +199,28 @@ function Get-TraceCoverage {
 function Get-SampleGpu($Output, [long]$First, [long]$Last, [int]$Index) {
     $rows = @(foreach ($line in ($Output -split '\r?\n')) {
         $cols = @($line -split ',' | ForEach-Object { $_.Trim() })
-        if ($cols.Count -ne 7 -or $cols[0] -notmatch '^\d+$') { continue }
+        if (($cols.Count -notin @(7,8)) -or $cols[0] -notmatch '^\d+$') { continue }
         if ($Index -ge 0 -and $Index -ne [int]$cols[0]) { continue }
-        if ($Index -lt 0 -and $cols[1] -notmatch '(?i)\bRTX 5090\b') { continue }
         $localTime = [datetime]::MinValue
         if (![datetime]::TryParseExact($cols[2],[string[]]@('yyyy/MM/dd HH:mm:ss.fff','yyyy/MM/dd HH:mm:ss'),
                 $script:Invariant,[Globalization.DateTimeStyles]::AssumeLocal,[ref]$localTime)) { continue }
         $epoch = ([datetimeoffset]$localTime).ToUnixTimeSeconds()
         # os.time() in Lua has one-second resolution.
         if ($epoch -lt $First -or $epoch -gt $Last) { continue }
-        $row = [ordered]@{ index = [int]$cols[0] }
+        $row = [ordered]@{ index = [int]$cols[0]; name = $cols[1]
+            driver = if ($cols.Count -eq 8 -and $cols[7] -match '^\d+(?:\.\d+)+$') { $cols[7] }
+        }
         $i = 3
         foreach ($name in @('utilization','vramMiB','temperatureC','powerW')) {
             $number = 0.0
             $row[$name] = if ([double]::TryParse($cols[$i], [Globalization.NumberStyles]::Float,
-                                                $script:Invariant,[ref]$number)) { $number }
+                                                $script:Invariant,[ref]$number) -and ![double]::IsNaN($number) -and ![double]::IsInfinity($number) -and $number -ge 0) { $number }
             $i++
         }
         [pscustomobject]$row
     })
     if (@($rows | Select-Object -ExpandProperty index -Unique).Count -ne 1) { return }
-    $result = [ordered]@{ index = $rows[0].index; samples = $rows.Count }
+    $result = [ordered]@{ index = $rows[0].index; name = $rows[0].name; driver = $rows[0].driver; samples = $rows.Count }
     foreach ($name in @('utilization','vramMiB','temperatureC','powerW')) {
         $values = @($rows | ForEach-Object { $_.$name } | Where-Object { $null -ne $_ })
         $result[$name] = if ($values.Count) {
@@ -210,4 +231,28 @@ function Get-SampleGpu($Output, [long]$First, [long]$Last, [int]$Index) {
     [pscustomobject]$result
 }
 
-Export-ModuleMember -Function Start-BenchmarkChild, Complete-BenchmarkChild, Measure-OutputTrace, Get-TelemetryValue, Get-SampleGpu, Get-PlaybackWindow, Get-TraceCoverage
+# Parse the numbered steps emitted by libaji in execution order. The RIFE
+# tensor can include alignment padding in addition to its active-video area.
+function Get-CinemaRasterEvidence([string]$ModelLog) {
+    $sr = $null
+    $active = $null
+    $rife = $null
+    $padded = $null
+    foreach ($line in ($ModelLog -split '\r?\n')) {
+        if ($line -notmatch '^\s*\d+\.\s+(?<step>.+)$') { continue }
+        $step = $Matches.step
+        if ($step -match 'New Video Resolution:\s*(?<size>\d+x\d+)\s*$') {
+            $active = $Matches.size
+            if ($step -cmatch '^Applied Model: 2xLiveActionV1_SPAN_490000;') { $sr = $active }
+        } elseif ($step -match '\bapplied RIFE v4262 Interpolation 2\.000x\b') {
+            $rife = $active
+            if ($step -match 'Padded to (?<tensor>\d+x\d+).*cropped back to (?<crop>\d+x\d+)') {
+                if ($Matches.crop -ne $active) { $rife = $null }
+                $padded = $Matches.tensor
+            }
+        }
+    }
+    [pscustomobject]@{ srOutputRaster=$sr; rifeInputRaster=$rife; rifePaddedRaster=$padded }
+}
+
+Export-ModuleMember -Function Start-BenchmarkChild, Complete-BenchmarkChild, Measure-OutputTrace, Get-TelemetryValue, Get-SampleGpu, Get-PlaybackWindow, Get-TraceCoverage, Get-CinemaRasterEvidence

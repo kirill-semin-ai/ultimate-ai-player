@@ -61,6 +61,8 @@ public partial class MainWindow
         SetHelpTip(QualityInput, _help.Tooltips.SourceQuality);
         SetHelpTip(DefaultQualityInput, _help.Tooltips.SourceQuality);
         SetHelpTip(QueueQualityInput, _help.Tooltips.SourceQuality);
+        SetHelpTip(AiTargetInput, _help.Tooltips.AiTarget);
+        SetHelpTip(DefaultAiTargetInput, _help.Tooltips.AiTarget);
         SetHelpTip(ExpectedCaption, _help.Tooltips.Interpolation);
         SetHelpTip(ExpectedText, _help.Tooltips.Interpolation);
         SetHelpTip(ActualCaption, _help.Tooltips.Hdr);
@@ -120,7 +122,7 @@ public partial class MainWindow
             {
                 Header = _help.DetailsLabel,
                 Content = details,
-                Style = (Style)HelpTab.FindResource("HelpDetailsStyle"),
+                Style = (Style)HelpTab.FindResource("TechnicalDetailsStyle"),
                 Margin = new Thickness(0, 3, 0, 0)
             };
             AutomationProperties.SetAutomationId(expander, $"HelpDetails-{index}");

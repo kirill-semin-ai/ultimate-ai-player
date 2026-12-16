@@ -16,6 +16,12 @@ A brief welcome appears after a clean first installation. Open **Инструк�
 
 Automatic enables CinemaBalanced for suitable SDR sources. Select Anime AI for your configured anime profile. Original preserves the existing path for native 4K and HDR. Site availability varies and DRM video is unsupported.
 
+## Source quality and AI target
+
+Source quality selects a format offered by the site. Auto prefers the highest available resolution. The resolver can also read public HTML video sources and embedded players. The optional browser extension lets you choose a video on the active page or send the page itself. DRM, access restrictions and browser-only media URLs limit which sources can be opened. [Browser integration](docs/BROWSER.md)
+
+AI target resolution is independent of source quality and playback mode. Maximum quality uses the full chain. Auto follows the physical display containing the playback window. For eligible cinema interpolation, Full HD and QHD can reduce the raster between SPAN 2× and RIFE Heavy. SPAN still produces a 4K frame from 1080p video. The experimental path preserves the aspect ratio. Hardware performance and visual quality require local measurements. [Hardware comparison](benchmarks/README.md)
+
 ## Playback and updates
 
 - **Очередь и эпизоды** (Queue and episodes) accepts a supported playlist URL or a manually ordered list of files and links. Open a particular episode, resume the latest unfinished one, or configure automatic advancement and skipping. Each episode is resolved when it is played. For a site without playlist metadata, assemble a queue manually or open the original page in your browser.

@@ -14,7 +14,7 @@ internal sealed partial class PlayerSession
 
     public async Task<PlaybackResult> RunAsync(ResolvedMedia media, MediaCandidate candidate,
         string? proxy, PlayerSettings settings, double resume, IProgress<PlaybackUpdate> progress,
-        CancellationToken cancellationToken, PlaybackController? controller = null)
+        CancellationToken cancellationToken, PlaybackController? controller = null, Action? onHttpRateLimit = null)
     {
         if (!media.IsLocal && proxy is null)
             throw FailureException("MEDIA_PROXY_REQUIRED", "network.guard", nameof(InvalidOperationException),
@@ -26,6 +26,7 @@ internal sealed partial class PlayerSession
         using var process = new Process { StartInfo = StartInfo(name, media.IsLocal, proxy, settings.Quality) };
         var state = new RunState(resume, media.IsLocal);
         var stage = "process.start";
+        MpvIpc? peer = null;
         PlaybackResult Failed(string code, string type, string detail, string recommendation,
             string? command = null, bool infrastructure = true) =>
             new(true, state.Position, Failure(code, stage, type, detail, recommendation,
@@ -36,6 +37,7 @@ internal sealed partial class PlayerSession
             Trace("process.started");
             stage = "ipc.connect";
             await using var ipc = await ConnectPlayerAsync(process, name, cancellationToken);
+            peer = ipc;
             Trace("ipc.connected");
             test?.Connected?.Invoke(ipc);
 
@@ -57,7 +59,12 @@ internal sealed partial class PlayerSession
 
             stage = "media.load";
             if (!media.IsLocal)
+            {
+                ipc.OnHttpRateLimit = onHttpRateLimit;
+                if (onHttpRateLimit is not null)
+                    await ipc.SendAsync(cancellationToken, "request_log_messages", "warn");
                 await ipc.SendAsync(cancellationToken, "set_property", "http-header-fields", SafeHeaders(candidate));
+            }
             if (candidate.Audio is not null)
                 await ipc.SendAsync(cancellationToken, "set_property", "audio-files", new[] { candidate.Audio });
 
@@ -105,25 +112,25 @@ internal sealed partial class PlayerSession
                 return Failed("LUA_READY_TIMEOUT", nameof(TimeoutException), "Сценарий защиты сеанса не сообщил о готовности.", FixPlayer, "load-script");
             return Failed("IPC_CONNECT_TIMEOUT", nameof(TimeoutException), "Плеер не открыл локальный канал управления вовремя.", FixPlayer);
         }
-        catch (MpvCommandException ex)
+        catch (Exception ex) when (ex is IOException or MpvCommandException)
         {
-            return Failed("IPC_COMMAND_REJECTED", nameof(MpvCommandException), "Плеер отклонил команду локального управления.",
-                FixPlayer, ex.Command, infrastructure: !state.Loaded && ex.Command != "loadfile");
-        }
-        catch (MpvLinkException ex)
-        {
-            if (state.Loaded && (state.Shutdown || await ExitedNormallyAsync(process, cancellationToken)))
-                return state.Completed();
-            return Failed("IPC_INTERRUPTED", nameof(MpvLinkException), ex.TimedOut
+            cancellationToken.ThrowIfCancellationRequested();
+            if (stage is "media.load" or "media.playback")
+            {
+                var exit = await WaitForPlayerExitAsync(process, cancellationToken);
+                if (exit is not null and not 0)
+                    return state.Failed(Failure("MPV_EXIT_ABNORMAL", stage, "MpvProcessExit",
+                        "Процесс плеера завершился с ошибкой.", FixPlayer, exit), canRecover: false);
+                if (peer?.Closing == true || state.Loaded && exit == 0)
+                    return state.Completed();
+            }
+            if (ex is MpvCommandException command)
+                return Failed("IPC_COMMAND_REJECTED", nameof(MpvCommandException), "Плеер отклонил команду локального управления.",
+                    FixPlayer, command.Command, infrastructure: !state.Loaded && command.Command != "loadfile");
+            var link = ex as MpvLinkException;
+            return Failed("IPC_INTERRUPTED", ex.GetType().Name, link?.TimedOut == true
                 ? "Плеер не ответил на команду локального управления." : "Связь с плеером внезапно закрылась.",
-                FixPlayer, ex.Command, infrastructure: !state.Loaded);
-        }
-        catch (IOException)
-        {
-            if (state.Loaded && (state.Shutdown || await ExitedNormallyAsync(process, cancellationToken)))
-                return state.Completed();
-            return Failed("IPC_INTERRUPTED", nameof(IOException), "Обмен сообщениями с плеером прервался.", FixPlayer,
-                infrastructure: !state.Loaded);
+                FixPlayer, link?.Command, infrastructure: !state.Loaded);
         }
         finally { await CloseAsync(process); }
     }
@@ -151,16 +158,24 @@ internal sealed partial class PlayerSession
         }
     }
 
-    private static async Task<bool> ExitedNormallyAsync(Process process, CancellationToken cancellationToken)
+    private async Task<PlaybackResult> FinishQuitAsync(Process process, RunState state, CancellationToken cancellationToken)
+    {
+        var exit = await WaitForPlayerExitAsync(process, cancellationToken);
+        return exit is null or 0 ? state.Completed() :
+            state.Failed(Failure("MPV_EXIT_ABNORMAL", "media.playback", "MpvProcessExit",
+                "Процесс плеера завершился с ошибкой.", FixPlayer, exit), canRecover: false);
+    }
+
+    private static async Task<int?> WaitForPlayerExitAsync(Process process, CancellationToken cancellationToken)
     {
         if (ExitedWith(process) is { } exit)
-            return exit == 0;
+            return exit;
         // WinForms may close its IPC pipe before its main process reports exit.
         using var grace = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-        grace.CancelAfter(TimeSpan.FromMilliseconds(750));
+        grace.CancelAfter(TimeSpan.FromSeconds(4));
         try { await process.WaitForExitAsync(grace.Token); }
-        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested) { return false; }
-        return ExitedWith(process) == 0;
+        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested) { return null; }
+        return ExitedWith(process);
     }
 
     private async Task CloseAsync(Process process, string closedEvent = "process.closed")
@@ -239,6 +254,10 @@ internal sealed partial class PlayerSession
                 info.Environment[variable] = proxy;
             foreach (var variable in new[] { "no_proxy", "NO_PROXY", "all_proxy", "ALL_PROXY" })
                 info.Environment.Remove(variable);
+            args.Add("--cache=yes");
+            args.Add("--cache-on-disk=no");
+            args.Add("--demuxer-seekable-cache=yes");
+            args.Add("--demuxer-max-back-bytes=32MiB");
             args.Add("--http-proxy=" + proxy);
             args.Add("--hls-bitrate=" + HlsBitrate(quality));
         }
@@ -304,6 +323,8 @@ internal sealed partial class PlayerSession
     {
         var timer = Stopwatch.StartNew();
         var requested = ActiveProfile.Original;
+        var requestedVariant = 0;
+        (int Width, int Height) requestedInput = default;
         var aiDisabled = false;
         var externalAudioConfirmed = false;
         var quality = candidate.Height is > 0 ? $"{candidate.Height}p" : "определяется плеером";
@@ -319,13 +340,12 @@ internal sealed partial class PlayerSession
                         break;
                     case "shutdown":
                         Trace("ipc.shutdown");
-                        state.Shutdown = state.Loaded;
-                        if (state.Loaded)
-                            return state.Completed();
-                        break;
+                        return await FinishQuitAsync(process, state, cancellationToken);
                     case "end-file":
                         var reason = MpvObservation.String(message, "reason");
                         Trace(reason == "error" ? "media.end-file.error" : "media.end-file");
+                        if (reason == "quit")
+                            return await FinishQuitAsync(process, state, cancellationToken);
                         if (reason == "error")
                         {
                             var fileError = MpvObservation.String(message, "file_error");
@@ -377,8 +397,11 @@ internal sealed partial class PlayerSession
 
             if (ExitedWith(process) is { } exit)
             {
-                if (state.Loaded && exit == 0)
+                if (exit == 0 && (state.Loaded || ipc.Closing))
                     return state.Completed();
+                if (state.Loaded)
+                    return state.Failed(Failure("MPV_EXIT_ABNORMAL", "media.playback", "MpvProcessExit",
+                        "Процесс плеера завершился с ошибкой.", FixPlayer, exit), canRecover: false);
                 return new(true, state.Position, Failure("MPV_EXIT_EARLY", "media.playback", "MpvProcessExit",
                     "Процесс плеера завершился без подтверждения воспроизведения.", FixPlayer, exit), !state.Loaded);
             }
@@ -420,11 +443,23 @@ internal sealed partial class PlayerSession
                     progress.Report(new PlaybackUpdate("AI-профиль недоступен · воспроизведение в Original",
                         media.Title, PositionSeconds: state.Position, Notice: warning));
                 }
-                var decision = PlaybackPolicy.Select(aiDisabled ? PlaybackMode.Original : mode, observation.Source, cinemaAvailable, hasAnime);
-                if (decision.Profile != requested)
+                var approved = PlaybackPolicy.Select(aiDisabled ? PlaybackMode.Original : mode, observation.Source, cinemaAvailable, hasAnime);
+                var display = settings.AiTarget == AiTargetResolution.Auto ? PlaybackDisplay.ForProcess(process) : null;
+                var renderPlan = AdaptiveRendering.Plan(settings.AiTarget, approved, display);
+                var variant = adaptiveCinema?.Configuration(renderPlan) ?? 0;
+                if (variant == 0 && renderPlan.ResizePercent < 100)
+                    renderPlan = AdaptiveRendering.Plan(AiTargetResolution.Maximum, approved, null) with { Target = renderPlan.Target };
+                var decision = renderPlan.Decision;
+                var input = variant == 0 ? default : (observation.Source.Width, observation.Source.Height);
+                if (decision.Profile != requested || requestedVariant != variant || requestedInput != input)
                 {
                     requested = decision.Profile;
-                    await ipc.SendAsync(cancellationToken, "script-message-to", "ultimate_ai_session", "profile", requested.ToString());
+                    requestedVariant = variant;
+                    requestedInput = input;
+                    await ipc.SendAsync(cancellationToken, "script-message-to", "ultimate_ai_session", "profile",
+                        requested.ToString(), variant.ToString(System.Globalization.CultureInfo.InvariantCulture),
+                        input.Width.ToString(System.Globalization.CultureInfo.InvariantCulture),
+                        input.Height.ToString(System.Globalization.CultureInfo.InvariantCulture));
                 }
                 var status = observation.Confirms(decision) ? decision.Profile switch
                 {
@@ -441,7 +476,8 @@ internal sealed partial class PlayerSession
                 if (state.Buffering is not null)
                     status = "Буферизация интернет-потока";
                 progress.Report(new PlaybackUpdate(status, media.Title, quality, observation.Actual,
-                    decision.Expected, state.Position, Started: true, DurationSeconds: state.Duration, Tracks: observation.Tracks));
+                    decision.Expected, state.Position, Started: true, DurationSeconds: state.Duration, Tracks: observation.Tracks,
+                    RenderingDetails: observation.DescribeRendering(renderPlan, settings.AiTarget, aiDisabled)));
             }
             await Task.Delay(state.Loaded ? 400 : 100, cancellationToken);
         }
@@ -471,7 +507,6 @@ internal sealed partial class PlayerSession
     private sealed class RunState(double position, bool seekable)
     {
         public bool Loaded;
-        public bool Shutdown;
         public double Position = position;
         public double? Duration;
         public bool Seekable = seekable;

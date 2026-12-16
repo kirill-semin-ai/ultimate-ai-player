@@ -13,14 +13,20 @@ internal sealed class MediaFixtureServer : IDisposable
     private readonly CancellationTokenSource _lifetime = new();
     private readonly Dictionary<string, byte[]> _files;
     private readonly ConcurrentDictionary<string, byte> _requested = new();
+    private readonly ConcurrentQueue<(string Path, bool Range)> _downloads = new();
     private readonly Task _accepting;
 
     public IEnumerable<string> RequestedFiles => _requested.Keys;
+
+    public int Downloads(string file, bool rangesOnly = false) =>
+        _downloads.Count(item => item.Path == "/" + file && (!rangesOnly || item.Range));
 
     public MediaFixtureServer(string assets)
     {
         _files = Directory.EnumerateFiles(assets, "*", SearchOption.AllDirectories)
             .ToDictionary(file => "/" + Path.GetRelativePath(assets, file).Replace('\\', '/'), File.ReadAllBytes);
+        _files["/watch.html"] = "<!doctype html><iframe src='/embed/player.html'></iframe>"u8.ToArray();
+        _files["/embed/player.html"] = "<!doctype html><video controls><source type='video/mp4' src='../synthetic-sdr.mp4'></video>"u8.ToArray();
         _listener.Start();
         _accepting = AcceptAsync(_lifetime.Token);
     }
@@ -61,7 +67,10 @@ internal sealed class MediaFixtureServer : IDisposable
                         range = header[13..].Trim();
 
                 if (method == "GET")
+                {
                     _requested.TryAdd(path, 0);
+                    _downloads.Enqueue((path, range is not null));
+                }
                 if (!_files.TryGetValue(path, out var file))
                 {
                     await stream.WriteAsync("HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"u8.ToArray(),
@@ -71,6 +80,7 @@ internal sealed class MediaFixtureServer : IDisposable
 
                 var contentType = Path.GetExtension(path) switch
                 {
+                    ".html" => "text/html; charset=utf-8",
                     ".mp4" => "video/mp4",
                     ".m4a" => "audio/mp4",
                     ".m3u8" => "application/vnd.apple.mpegurl",

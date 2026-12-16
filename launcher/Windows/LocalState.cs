@@ -191,6 +191,8 @@ internal sealed class LocalStateStore(string directory)
     private string StatePath => Path.Combine(directory, "state.json");
     private string ConveniencePath => Path.Combine(directory, "convenience.json");
 
+    private string RenderingPath => Path.Combine(directory, "rendering.json");
+
     public LauncherState Load()
     {
         var state = ReadState<LauncherState>(StatePath) ??
@@ -211,6 +213,10 @@ internal sealed class LocalStateStore(string directory)
                 }
             };
         }
+        // Older launchers rewrite both state.json and convenience.json. Keep the
+        // opt-in rendering preference outside those files so it survives rollback.
+        if (ReadState<RenderingPreference>(RenderingPath) is { } rendering)
+            state = state with { Settings = (state.Settings ?? LauncherState.Default.Settings) with { AiTarget = rendering.AiTarget } };
         return Normalize(state);
     }
 
@@ -313,11 +319,14 @@ internal sealed class LocalStateStore(string directory)
     {
         Directory.CreateDirectory(directory);
         using var writeLock = TakeLock();
-        var state = Normalize(change(Load()));
+        var existing = Load();
+        var state = Normalize(change(existing));
         var convenience = new ConvenienceState(state.Queue, state.Settings.PreferredAudioLanguage,
             state.Settings.PreferredSubtitleLanguage, state.Settings.SubtitlesEnabled);
         if (saveConvenience || !File.Exists(ConveniencePath) && convenience != new ConvenienceState(null, null, null, null))
             SaveState(ConveniencePath, convenience);
+        if (state.Settings.AiTarget != existing.Settings.AiTarget)
+            SaveState(RenderingPath, new RenderingPreference(state.Settings.AiTarget));
         if (saveState)
             SaveState(StatePath, state with
             {
@@ -326,7 +335,8 @@ internal sealed class LocalStateStore(string directory)
                 {
                     PreferredAudioLanguage = null,
                     PreferredSubtitleLanguage = null,
-                    SubtitlesEnabled = null
+                    SubtitlesEnabled = null,
+                    AiTarget = AiTargetResolution.Maximum
                 }
             });
         return state;
@@ -352,6 +362,7 @@ internal sealed class LocalStateStore(string directory)
         }
     }
 
+    private sealed record RenderingPreference(AiTargetResolution AiTarget);
     private sealed record ConvenienceState(PlaybackQueue? Queue, string? AudioLanguage, string? SubtitleLanguage, bool? SubtitlesEnabled);
 
     private FileStream TakeLock()
@@ -376,6 +387,7 @@ internal sealed class LocalStateStore(string directory)
         settings = settings with
         {
             PlayerRoot = string.IsNullOrWhiteSpace(settings.PlayerRoot) ? LauncherState.Default.Settings.PlayerRoot : settings.PlayerRoot,
+            AiTarget = Enum.IsDefined(settings.AiTarget) ? settings.AiTarget : AiTargetResolution.Maximum,
             Mode = Enum.IsDefined(settings.Mode) ? settings.Mode : PlaybackMode.Auto,
             Quality = Enum.IsDefined(settings.Quality) ? settings.Quality : VideoQuality.Auto,
             Proxy = settings.Proxy is not null && PrivateInputs.TryProxy(settings.Proxy, out var proxy) ? proxy : null

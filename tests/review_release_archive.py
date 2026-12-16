@@ -104,19 +104,27 @@ for browser in ("chromium", "firefox"):
     extension = archive_path.parent / f"Ultimate-AI-Player-{version}-{browser}-extension.zip"
     assets.add(extension)
     with ZipFile(extension) as package:
-        names = {"manifest.json", "background.js"} | (set() if legacy else {"LICENSE"})
-        if package.testzip() is not None or sorted(package.namelist()) != sorted(names):
+        scripts = {"background.js", "handoff.js", "public-link.js", "inspect-videos.js",
+                   "popup.html", "popup.css", "popup.js"}
+        files = {"manifest.json", "background.js"} if legacy else {"manifest.json", "LICENSE"} | scripts
+        if package.testzip() is not None or sorted(package.namelist()) != sorted(files):
             raise ValueError("Unexpected or invalid browser package contents")
-        manifest_text = package.read("manifest.json").decode().replace("\r\n", "\n")
         if legacy:
-            manifest_matches = json.loads(manifest_text) == {**source_manifest, "version": version}
+            # The retained pre-license 0.3.1 was built from 62186eff, before the video chooser.
+            original = {
+                "background.js": "bb3a26473edf6197c46cf5d2a0cc4d606d847fe9baa074e84d4a06f1f9c76f4c",
+                "chromium": "5dd1ad690964937db05c7c81ffe4a95bc250d67b991a63dc4996e790906eeca0",
+                "firefox": "127923cc253ddbe102eb279baefa8ee9d16d18d18abe5bf4f84cae63fecb780c",
+            }
+            for entry, key in (("background.js", "background.js"), ("manifest.json", browser)):
+                if hashlib.sha256(package.read(entry).replace(b"\r\n", b"\n")).hexdigest() != original[key]:
+                    raise ValueError("Legacy browser package differs from the reviewed 0.3.1 source")
         else:
-            manifest_matches = manifest_text == expected.read_text(encoding="utf-8")
-        if (not manifest_matches or package.read("background.js").decode().replace("\r\n", "\n") !=
-                (project / "browser/background.js").read_text(encoding="utf-8")):
-            raise ValueError("Browser package differs from reviewed sources")
-        if not legacy and package.read("LICENSE").decode().replace("\r\n", "\n") != license_text:
-            raise ValueError("Browser package is missing the project license")
+            for entry in files:
+                source = expected if entry == "manifest.json" else (
+                    project / "LICENSE" if entry == "LICENSE" else project / "browser" / entry)
+                if package.read(entry).decode().replace("\r\n", "\n") != source.read_text(encoding="utf-8"):
+                    raise ValueError("Browser package differs from reviewed sources")
 first_run_exe = archive_path.with_name(f"{root}-Setup-win-x64.exe")
 setup = archive_path.with_name(f"{root}-setup-win-x64.zip")
 if not legacy and tuple(map(int, installer[1].split("."))) >= (0, 4, 1):

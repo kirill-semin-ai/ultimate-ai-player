@@ -695,5 +695,133 @@
       "deband": "no",
       "target-peak": "700"
     }
+  },
+  "CinemaQhdExperimental": {
+    "models": [
+      "onnx/2xLiveActionV1_SPAN_490000.onnx",
+      "rife/rife_v4.26_heavy.onnx"
+    ],
+    "settings": {
+      "chain_1_min_resolution": "1280x720",
+      "chain_1_max_resolution": "1920x1080",
+      "chain_1_min_fps": "23.976",
+      "chain_1_max_fps": "24",
+      "chain_1_model_1_resize_height_before_upscale": "0",
+      "chain_1_model_1_resize_factor_before_upscale": "100",
+      "chain_1_model_1_name": "2xLiveActionV1_SPAN_490000",
+      "chain_1_rife": "yes",
+      "chain_1_rife_model": "4262",
+      "chain_1_rife_factor_numerator": "2",
+      "chain_1_rife_factor_denominator": "1",
+      "chain_1_rife_before_upscale": "no",
+      "chain_1_rife_scene_detect_threshold": "0.150",
+      "chain_1_rife_scene_detect_enhanced": "yes",
+      "chain_1_rife_ensemble": "no",
+      "chain_2_min_resolution": "1280x720",
+      "chain_2_max_resolution": "1920x1080",
+      "chain_2_min_fps": "1",
+      "chain_2_max_fps": "60.01",
+      "chain_2_model_1_resize_height_before_upscale": "0",
+      "chain_2_model_1_resize_factor_before_upscale": "100",
+      "chain_2_model_1_name": "2xLiveActionV1_SPAN_490000",
+      "chain_2_rife": "no",
+      "chain_1_model_2_resize_factor_before_upscale": "66.66666667"
+    },
+    "mpv": {},
+    "defaultColorMode": "InstalledColor",
+    "expectedScale": 2,
+    "eligibility": {
+      "minWidth": 1920,
+      "maxWidth": 1920,
+      "minHeight": 1080,
+      "maxHeight": 1080,
+      "minPixels": 2073600,
+      "maxPixels": 2073600,
+      "minFps": 23.976,
+      "maxFps": 24,
+      "sdrOnly": true
+    },
+    "stagingOnly": true,
+    "interpolation": {
+      "minFps": 23.976,
+      "maxFps": 24,
+      "numerator": 2,
+      "denominator": 1
+    },
+    "mpvProfiles": "",
+    "preserveUserColor": true,
+    "requireNativeCuda": true,
+    "cinemaSessionOptions": {
+      "deband": "no",
+      "target-peak": "700"
+    },
+    "experimentalOutput": {
+      "width": 2560,
+      "height": 1440
+    }
+  },
+  "CinemaFullHdExperimental": {
+    "models": [
+      "onnx/2xLiveActionV1_SPAN_490000.onnx",
+      "rife/rife_v4.26_heavy.onnx"
+    ],
+    "settings": {
+      "chain_1_min_resolution": "1280x720",
+      "chain_1_max_resolution": "1920x1080",
+      "chain_1_min_fps": "23.976",
+      "chain_1_max_fps": "24",
+      "chain_1_model_1_resize_height_before_upscale": "0",
+      "chain_1_model_1_resize_factor_before_upscale": "100",
+      "chain_1_model_1_name": "2xLiveActionV1_SPAN_490000",
+      "chain_1_rife": "yes",
+      "chain_1_rife_model": "4262",
+      "chain_1_rife_factor_numerator": "2",
+      "chain_1_rife_factor_denominator": "1",
+      "chain_1_rife_before_upscale": "no",
+      "chain_1_rife_scene_detect_threshold": "0.150",
+      "chain_1_rife_scene_detect_enhanced": "yes",
+      "chain_1_rife_ensemble": "no",
+      "chain_2_min_resolution": "1280x720",
+      "chain_2_max_resolution": "1920x1080",
+      "chain_2_min_fps": "1",
+      "chain_2_max_fps": "60.01",
+      "chain_2_model_1_resize_height_before_upscale": "0",
+      "chain_2_model_1_resize_factor_before_upscale": "100",
+      "chain_2_model_1_name": "2xLiveActionV1_SPAN_490000",
+      "chain_2_rife": "no",
+      "chain_1_model_2_resize_factor_before_upscale": "50"
+    },
+    "mpv": {},
+    "defaultColorMode": "InstalledColor",
+    "expectedScale": 2,
+    "eligibility": {
+      "minWidth": 1920,
+      "maxWidth": 1920,
+      "minHeight": 1080,
+      "maxHeight": 1080,
+      "minPixels": 2073600,
+      "maxPixels": 2073600,
+      "minFps": 23.976,
+      "maxFps": 24,
+      "sdrOnly": true
+    },
+    "stagingOnly": true,
+    "interpolation": {
+      "minFps": 23.976,
+      "maxFps": 24,
+      "numerator": 2,
+      "denominator": 1
+    },
+    "mpvProfiles": "",
+    "preserveUserColor": true,
+    "requireNativeCuda": true,
+    "cinemaSessionOptions": {
+      "deband": "no",
+      "target-peak": "700"
+    },
+    "experimentalOutput": {
+      "width": 1920,
+      "height": 1080
+    }
   }
 }

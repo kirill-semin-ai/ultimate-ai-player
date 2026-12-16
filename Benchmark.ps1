@@ -12,6 +12,7 @@ param(
     [ValidateRange(30,3600)][int]$PrepareTimeoutSeconds = 900,
     [ValidateRange(-1,32)][int]$GpuIndex = -1,
     [switch]$IncludeThroughput,
+    [switch]$CompareCinemaQhd,
     [switch]$ConfirmSdr
 )
 Set-StrictMode -Version Latest
@@ -293,6 +294,7 @@ function Read-Stage([string]$Profile, [string]$Mode, [string]$Stage) {
     [pscustomobject]@{
         Player = $player; Root = $Stage; ConfigDir = $confDir; Profile = $plan.Profile; ColorMode = $plan.ColorMode
         Models = $plan.Models; Filter = $filter; Eligibility = $def.eligibility; Scale = $def.expectedScale
+        ExperimentalOutput = Get-TelemetryValue $def 'experimentalOutput'
         Enhanced = Get-TelemetryValue $color 'enhancedOptions'; Chains = @(Get-Chains $def)
         BackendConfigured = if ($requireNative) { 'CUDA native-only' } elseif ($backend) { $backend } else { 'CUDA' }
         RequireNative = $requireNative; NativeConfigured = if ($requireNative) { 'required' } else {
@@ -318,6 +320,7 @@ function Invoke-Player($Stage,[string]$Tag,[string]$Mode,[string]$Clip,[string]$
         report = $report; modelLog = $stats; filter = ($Stage.Filter + ':stats=' + (Quote-Mpv $stats))
         eligibility = $Stage.Eligibility; scale = $Stage.Scale; chains = $Stage.Chains
         enhancedOptions = $Stage.Enhanced; hardwareDecode = 'nvdec'
+        experimentalOutput = $Stage.ExperimentalOutput; compareCinemaQhd = $CompareCinemaQhd.IsPresent
         guard = $guardScript; confirmedSdr = $ConfirmSdr.IsPresent
     })
     $args = @("--config-dir=$($Stage.ConfigDir)", '--load-scripts=no', '--load-auto-profiles=no', '--ytdl=no',
@@ -347,7 +350,7 @@ function Invoke-Player($Stage,[string]$Tag,[string]$Mode,[string]$Clip,[string]$
     if ($Smi -and $Mode -ne 'prepare') {
         try {
             $sampler = Start-BenchmarkChild -Exe $Smi -Arguments @(
-                '--query-gpu=index,name,timestamp,utilization.gpu,memory.used,temperature.gpu,power.draw',
+                '--query-gpu=index,name,timestamp,utilization.gpu,memory.used,temperature.gpu,power.draw,driver_version',
                 '--format=csv,noheader,nounits','-lms','500') -Directory $runDir
         } catch { Write-Warning 'Не удалось запустить nvidia-smi. Показатели GPU останутся неизвестны.' }
     }
@@ -389,6 +392,14 @@ function Copy-PlayerDiagnostics($Row, $Data) {
     if ($status) { $Row.chainStatus = $status }
 }
 
+if ($CompareCinemaQhd) {
+    if ($PSBoundParameters.ContainsKey('Profiles') -or $PSBoundParameters.ContainsKey('ColorMode')) {
+        throw 'Режим сравнения сам выбирает профили CinemaBalanced и CinemaQhdExperimental и одинаковый цвет.'
+    }
+    $Profiles = @('CinemaBalanced','CinemaQhdExperimental')
+    $ColorMode = @('InstalledColor')
+    $IncludeThroughput = $true
+}
 if (!$VideoPath) { $VideoPath = (Read-Host 'Введите путь к локальному MKV, MP4 или другому видеофайлу').Trim('"') }
 $source = Get-Item -LiteralPath (Resolve-BenchmarkLocal $VideoPath) -Force
 $PlayerRoot = Resolve-BenchmarkLocal $PlayerRoot
@@ -487,6 +498,8 @@ try {
                     sourceFps=$null; targetFps=$null; estimatedVfFps=$null; voFps=$null; drop=$null; decoderDrop=$null;
                     avSyncMaxMs=$null; avSyncP95Ms=$null; mediaSpeedRatio=$null; outputWidth=$null; outputHeight=$null;
                     sourceWidth=$null; sourceHeight=$null; traceP95Ms=$null; traceMaxMs=$null; traceSeconds=$null;
+                    srOutputRaster=$null; rifeInputRaster=$null; rifePaddedRaster=$null;
+                    voDrawP95Ms=$null; voDrawSamples=$null; throughputMsPerOutputFrame=$null;
                     renderWidth=$null; renderHeight=$null; displayHz=$null; hardwareDecode=$null; hasAudio=$null;
                     sourceTransfer=$null; sourcePrimaries=$null; sourceMatrix=$null; effectiveTransfer=$null;
                     effectivePrimaries=$null; effectiveMatrix=$null; dolbyVision=$null;
@@ -531,6 +544,10 @@ try {
                     $run = Invoke-Player $stage.Stage ("$round-$mode") $mode $source.FullName $formats[$source.Extension] $smi
                     $row.exitCode = $run.ExitCode
                     $row.modelEvidence = $run.ModelEvidence
+                    $rasters = Get-CinemaRasterEvidence $run.ModelEvidence
+                    $row.srOutputRaster = $rasters.srOutputRaster
+                    $row.rifeInputRaster = $rasters.rifeInputRaster
+                    $row.rifePaddedRaster = $rasters.rifePaddedRaster
                     if ([IO.File]::Exists($run.Log)) {
                         $messages = @([IO.File]::ReadLines($run.Log) | Where-Object { $_ -match '^\[.*?\]\[([ew])\]' })
                         $row.warningCount = @($messages | Where-Object { $_ -match '^\[.*?\]\[w\]' }).Count
@@ -558,6 +575,9 @@ try {
                             $flip = Measure-OutputTrace -Path $run.Trace -Start $window.monoStartSeconds -End $window.monoEndSeconds
                             $row.voFps = $flip.fps
                             $row.traceP95Ms = $flip.p95Ms
+                            $row.voDrawP95Ms = $flip.voDrawP95Ms
+                            $row.voDrawSamples = $flip.voDrawSamples
+                            if ($mode -eq 'throughput') { $row.throughputMsPerOutputFrame = 1000 / $flip.fps }
                             $row.traceMaxMs = $flip.maxMs
                             $row.traceSeconds = $flip.seconds
                             $coverage = Get-TraceCoverage -Trace $flip -Window $window -TargetFps $row.targetFps
@@ -598,6 +618,14 @@ try {
                         throw 'Недоступны обязательные данные о цепочке или каденции.'
                     }
                     if ($mode -eq 'clocked' -and $row.hasAudio -and $null -eq $row.avSyncMaxMs) { throw 'Звуковая дорожка есть, но измерение A/V sync недоступно.' }
+                    if ($CompareCinemaQhd) {
+                        $expectedRifeRaster = if ($stage.Profile -eq 'CinemaBalanced') { '3840x2160' } else { '2560x1440' }
+                        if ($row.srOutputRaster -ne '3840x2160' -or $row.rifeInputRaster -ne $expectedRifeRaster -or
+                            "$($row.outputWidth)x$($row.outputHeight)" -ne $expectedRifeRaster -or
+                            [math]::Abs($row.sourceFps * 2 - $row.targetFps) -gt 0.001) {
+                            throw 'Журнал модели и параметры плеера не подтвердили растр SPAN, вход RIFE и каденцию 2:1.'
+                        }
+                    }
                     if ($traceIssue) { throw $traceIssue }
                     $row.windowComplete = $true
                     $row.status = 'ok'
@@ -629,8 +657,9 @@ $all | Select-Object profile,colorMode,round,mode,status,reason,chainStatus,bypa
     sourceTransfer,sourcePrimaries,sourceMatrix,sourceFormat,sourceHwFormat,effectiveTransfer,effectivePrimaries,effectiveMatrix,dolbyVision,
     reportedTargetTransfer,inverseToneMapping,targetPeakOption,targetTrcOption,debandOption,priorUserTargetPeak,
     estimatedVfFps,voFps,drop,decoderDrop,avSyncMaxMs,mediaSpeedRatio,sourceWidth,sourceHeight,outputWidth,outputHeight,
-    renderWidth,renderHeight,displayHz,traceP95Ms,traceMaxMs,traceSeconds,modelReadySeconds,prepareSeconds,tensorRTBuildSeconds,
+    srOutputRaster,rifeInputRaster,rifePaddedRaster,renderWidth,renderHeight,displayHz,voDrawP95Ms,voDrawSamples,throughputMsPerOutputFrame,traceP95Ms,traceMaxMs,traceSeconds,modelReadySeconds,prepareSeconds,tensorRTBuildSeconds,
     backendConfigured,backendObserved,nativeBackendVerified,nativeConfigured,backendLibrary,preserveInstalledColor,@{n='models';e={ ($_.modelFiles | Where-Object { $null -ne $_ } | ForEach-Object { "$($_.File)=$($_.SHA256)" }) -join ' ' }},
+    @{n='gpuName';e={ Get-TelemetryValue $_.gpu 'name' }},@{n='driver';e={ Get-TelemetryValue $_.gpu 'driver' }},
     @{n='gpuUtilizationAverage';e={ Get-TelemetryValue (Get-TelemetryValue $_.gpu 'utilization') 'average' }},
     @{n='vramMiBMax';e={ Get-TelemetryValue (Get-TelemetryValue $_.gpu 'vramMiB') 'max' }},@{n='gpuTemperatureMaxC';e={ Get-TelemetryValue (Get-TelemetryValue $_.gpu 'temperatureC') 'max' }},
     @{n='gpuPowerAverageW';e={ Get-TelemetryValue (Get-TelemetryValue $_.gpu 'powerW') 'average' }} | Export-Csv @csvParameters
@@ -647,6 +676,30 @@ foreach ($row in $all) {
 }
 $md += @('','VO FPS измеряет завершения вызова вывода mpv. Частота развёртки и вывод отдельного кадра на панели определяются отдельно.',
     'Перед передачей файлов ознакомьтесь с локальными логами. Сырые логи могут содержать пути и метаданные клипа.')
+if ($CompareCinemaQhd) {
+    $md += @('', '## CinemaBalanced и эксперимент QHD', '',
+        '| Раунд | Режим | Профиль | Выход SPAN | Вход RIFE | VO FPS | Пропуски VO / декодер | GPU, % | Пик VRAM, МиБ | Мощность, Вт | Интервал VO P95, мс | Вызов отрисовки P95, мс | Время на выходной кадр без ограничения, мс |',
+        '|---:|---|---|---|---|---:|---|---:|---:|---:|---:|---:|---:|')
+    foreach ($row in $all | Sort-Object round,mode,profile) {
+        if (!$row.telemetryValid) {
+            $md += "| $($row.round) | $($row.mode) | $($row.profile) | NOT VERIFIED |"
+            continue
+        }
+        $values = @($row.round, $row.mode, $row.profile, $row.srOutputRaster, $row.rifeInputRaster,
+            $row.voFps, "$($row.drop) / $($row.decoderDrop)",
+            (Get-TelemetryValue (Get-TelemetryValue $row.gpu 'utilization') 'average'),
+            (Get-TelemetryValue (Get-TelemetryValue $row.gpu 'vramMiB') 'max'),
+            (Get-TelemetryValue (Get-TelemetryValue $row.gpu 'powerW') 'average'),
+            $row.traceP95Ms, $row.voDrawP95Ms, $row.throughputMsPerOutputFrame)
+        $cells = foreach ($value in $values) {
+            if ($null -eq $value) { '—' }
+            elseif ($value -is [double]) { $value.ToString('0.00',$invariant) }
+            else { $value.ToString() }
+        }
+        $md += '| ' + ($cells -join ' | ') + ' |'
+    }
+    $md += @('', 'Пустой показатель означает отсутствие измерения. Подробные границы интервалов и сведения о GPU приведены в results.json.')
+}
 [IO.File]::WriteAllLines((Join-Path $target 'REPORT.md'),[string[]]$md,$utf8)
 Write-Host "Результаты сохранены в $target"
 if (@($all | Where-Object { $_.status -eq 'error' }).Count) { exit 2 }

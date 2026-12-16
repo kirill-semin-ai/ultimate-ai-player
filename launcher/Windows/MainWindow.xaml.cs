@@ -34,8 +34,15 @@ public partial class MainWindow : Window
 
     private static readonly Choice<VideoQuality>[] Qualities =
     [
-        new(VideoQuality.Auto, "Авто"), new(VideoQuality.P480, "480p"), new(VideoQuality.P720, "720p"),
+        new(VideoQuality.Auto, "Авто — лучшее доступное"), new(VideoQuality.P480, "480p"), new(VideoQuality.P720, "720p"),
         new(VideoQuality.P1080, "1080p"), new(VideoQuality.P1440, "1440p"), new(VideoQuality.P2160, "2160p")
+    ];
+
+    private static readonly Choice<AiTargetResolution>[] AiTargets =
+    [
+        new(AiTargetResolution.Auto, "Авто — по монитору"), new(AiTargetResolution.FullHd, "Full HD — 1920×1080"),
+        new(AiTargetResolution.Qhd, "QHD — 2560×1440"), new(AiTargetResolution.Uhd, "4K — 3840×2160"),
+        new(AiTargetResolution.Maximum, "Максимальное качество")
     ];
 
     private static readonly Choice<PlaybackMode>[] Modes =
@@ -70,6 +77,7 @@ public partial class MainWindow : Window
         InitializeComponent();
         QualityInput.ItemsSource = DefaultQualityInput.ItemsSource = Qualities;
         ModeInput.ItemsSource = DefaultModeInput.ItemsSource = Modes;
+        AiTargetInput.ItemsSource = DefaultAiTargetInput.ItemsSource = AiTargets;
         InitializeQueueFields();
         InitializeHelp();
         Navigation.SelectionChanged += NavigationChanged;
@@ -316,6 +324,7 @@ public partial class MainWindow : Window
                 var settings = _state.Settings with
                 {
                     Mode = episode is not null ? _queue.Mode : ModeInput.SelectedValue is PlaybackMode mode ? mode : _state.Settings.Mode,
+                    AiTarget = AiTargetInput.SelectedValue is AiTargetResolution target ? target : _state.Settings.AiTarget,
                     Quality = episode is not null ? _queue.Quality : QualityInput.SelectedValue is VideoQuality quality ? quality : _state.Settings.Quality
                 };
                 if (episode is not null)
@@ -370,6 +379,8 @@ public partial class MainWindow : Window
         PlaybackIssue.Visibility = Visibility.Collapsed;
         PlaybackTitleText.Text = "";
         PlaybackTitleText.Visibility = Visibility.Collapsed;
+        RenderingDetailsPanel.Visibility = Visibility.Collapsed;
+        RenderingDetailsText.Text = "";
         SelectedQualityText.Text = ActualText.Text = ExpectedText.Text = "—";
         CancelButton.Content = "Отменить анализ";
         WorkProgress.Visibility = Visibility.Visible;
@@ -416,7 +427,13 @@ public partial class MainWindow : Window
         if (update.SelectedQuality is { } selected)
             SelectedQualityText.Text = DiagnosticPrivacy.SafeText(selected, "—");
         if (update.Actual is { } actual)
+        {
             ActualText.Text = DiagnosticPrivacy.SafeText(actual, "—");
+            RenderingDetailsText.Text = update.RenderingDetails is { } details
+                ? string.Join(Environment.NewLine, details.Split('\n').Select(line => DiagnosticPrivacy.SafeText(line, "—")))
+                : "";
+            RenderingDetailsPanel.Visibility = RenderingDetailsText.Text.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
+        }
         if (update.Expected is { } expected)
             ExpectedText.Text = DiagnosticPrivacy.SafeText(expected, "—");
         if (update.Tracks is not null)
@@ -647,6 +664,7 @@ public partial class MainWindow : Window
         PlayerRootInput.Text = _state.Settings.PlayerRoot;
         RememberModesInput.IsChecked = _state.RememberModes;
         HistoryEnabledInput.IsChecked = _state.Settings.HistoryEnabled;
+        AiTargetInput.SelectedValue = DefaultAiTargetInput.SelectedValue = _state.Settings.AiTarget;
         DefaultModeInput.SelectedValue = _state.Settings.Mode;
         DefaultQualityInput.SelectedValue = QualityInput.SelectedValue = _state.Settings.Quality;
         ProxyModeInput.SelectedIndex = _state.Settings.Proxy is null ? 0 : 1;
@@ -682,13 +700,15 @@ public partial class MainWindow : Window
         var settings = new PlayerSettings(root,
             DefaultModeInput.SelectedValue is PlaybackMode mode ? mode : PlaybackMode.Auto,
             DefaultQualityInput.SelectedValue is VideoQuality quality ? quality : VideoQuality.Auto,
-            HistoryEnabledInput.IsChecked == true, proxy, audioLanguage, subtitleLanguage, PreferredSubtitlesInput.IsChecked);
+            HistoryEnabledInput.IsChecked == true, proxy, audioLanguage, subtitleLanguage, PreferredSubtitlesInput.IsChecked,
+            DefaultAiTargetInput.SelectedValue is AiTargetResolution target ? target : AiTargetResolution.Maximum);
         var rememberModes = RememberModesInput.IsChecked == true;
         SaveSettingsButton.IsEnabled = false;
         try
         {
             if (await ApplyStateAsync(() => _store.SaveSettings(settings, rememberModes)) is not null)
             {
+                AiTargetInput.SelectedValue = settings.AiTarget;
                 QualityInput.SelectedValue = settings.Quality;
                 if (!_explicitMode)
                     ChooseModeForSource();

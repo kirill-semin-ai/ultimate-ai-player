@@ -109,8 +109,11 @@ local function viable(s)
     if control.mode ~= 'prepare' and (not s.renderSize or s.renderWidth < 10 or s.renderHeight < 10
         or s.vo ~= 'gpu-next') then return false end
     if not selected then return s.ajiCount == 0 and s.inputSize == s.outputSize end
+    local expected = control.experimentalOutput
+    local width = expected and expected.width or s.sourceWidth * control.scale
+    local height = expected and expected.height or s.sourceHeight * control.scale
     return s.ajiCount == 1 and s.hardwareDecode == control.hardwareDecode
-        and s.outputWidth == s.sourceWidth * control.scale and s.outputHeight == s.sourceHeight * control.scale
+        and s.outputWidth == width and s.outputHeight == height
         and (not s.sourcePar or not s.outputPar or math.abs(s.sourcePar - s.outputPar) < 0.001)
 end
 
@@ -146,6 +149,10 @@ local function poll()
     sdr_decision = color or decision
     local enhance = control.enhancedOptions ~= nil and (color == 'tagged-sdr' or color == 'confirmed-sdr')
     if not prepared then
+        if control.compareCinemaQhd and s.sourceFps and (s.sourceWidth ~= 1920 or s.sourceHeight ~= 1080
+            or s.sourceFps < 23.975 or s.sourceFps > 24.001) then
+            return finish('Сравнение требует локальный SDR-клип 1920x1080 с частотой 23,976–24 FPS.', s)
+        end
         if decision == 'waiting-for-source' and s.pos < first then return end
         if control.scale > 1 then
             expected_chain = choose_chain(s)

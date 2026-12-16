@@ -100,9 +100,25 @@ if ($LASTEXITCODE -ne 0 -or (Get-Item -LiteralPath $recoveryFixture).Length -lt 
     throw 'Could not generate a sufficiently large progressive MP4 for the interruption test.'
 }
 
+# Keyframes at one-second intervals let the real demuxer seek precisely within and outside its cache.
+$seekFixture = Join-Path $assets 'seek-fixture.mp4'
+& $ffmpegPath -y -hide_banner -loglevel error -f lavfi -i 'testsrc2=s=640x360:r=24:d=45' `
+    -c:v libx264 -preset ultrafast -threads 2 -g 24 -keyint_min 24 -sc_threshold 0 -bf 0 `
+    -movflags +faststart $seekFixture
+if ($LASTEXITCODE -ne 0) { throw 'Could not generate the seekable progressive HTTP fixture.' }
+
 $projectFile = Join-Path $PSScriptRoot 'UltimateAiPlayer.Playback.Tests.csproj'
 # The WPF acceptance host loads the packaged assembly into the same context
 # as its project references. Their assembly versions must match the package.
 $testVersion = $env:UAI_CI_VERSION ?? '0.4.1'
-dotnet run --project $projectFile -c Release "-p:Version=$testVersion" -- $InstalledApp $players[0].Directory.FullName $fixture (Join-Path $root 'evidence')
-if ($LASTEXITCODE -ne 0) { throw 'Windows playback and visual acceptance failed.' }
+# The visible-window test exercises WM_CLOSE and physical monitor selection on a hosted
+# runner. Use the Windows software D3D device in the extracted test copy for that window.
+$config = Join-Path $players[0].Directory.FullName 'portable_config/mpv.conf'
+$original = [IO.File]::ReadAllBytes($config)
+try {
+    [IO.File]::AppendAllText($config, "`nvo=gpu`ngpu-api=d3d11`ngpu-context=d3d11`nd3d11-warp=yes`nhwdec=no`nao=null`n")
+    dotnet run --project $projectFile -c Release "-p:Version=$testVersion" -- $InstalledApp $players[0].Directory.FullName $fixture (Join-Path $root 'evidence')
+    if ($LASTEXITCODE -ne 0) { throw 'Windows playback and visual acceptance failed.' }
+} finally {
+    [IO.File]::WriteAllBytes($config, $original)
+}

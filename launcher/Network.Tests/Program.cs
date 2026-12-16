@@ -51,7 +51,7 @@ foreach (var path in new[] { "/file.mp4", "/stream.m3u8", "/stream.mpd", "/witho
 foreach (var (code, reason, count) in new[]
 {
     (403, ResolveError.AccessDenied, 2), (404, ResolveError.Unsupported, 1),
-    (429, ResolveError.RateLimited, 2), (500, ResolveError.Network, 2), (502, ResolveError.Network, 2)
+     (500, ResolveError.Network, 2), (502, ResolveError.Network, 2)
 })
     AddAsync($"HTTP {code}, bounded handling", async () =>
     {
@@ -59,6 +59,89 @@ foreach (var (code, reason, count) in new[]
         await ExpectReason(reason, () => Resolve(path));
         Check(fixture.Requests[path] == count, $"Expected {count} requests.");
     });
+
+AddAsync("HTTP 429 without Retry-After makes at most two delayed retries", async () =>
+{
+    using var origin = new LocalFixture();
+    var watch = System.Diagnostics.Stopwatch.StartNew();
+    await ExpectReason(ResolveError.RateLimited, () => resolver.ResolveAsync(origin.BaseUrl + "/status-429.mp4",
+        VideoQuality.Auto, options, guarded, default));
+    Check(origin.Requests["/status-429.mp4"] == 3 && watch.Elapsed >= TimeSpan.FromSeconds(4),
+        "Expected a bounded, increasing retry delay.");
+});
+
+AddAsync("HTTP 429 origin cooldown suppresses range seeks, other paths and repeated resolves", async () =>
+{
+    using var origin = new LocalFixture();
+    var url = origin.BaseUrl + "/limited.mp4?token=private";
+    using var localProxy = new GuardedMediaProxy(policy);
+    try { await resolver.ResolveAsync(url, VideoQuality.Auto, options, localProxy, default); }
+    catch (ResolveException error) when (error.Reason == ResolveError.RateLimited)
+    {
+        Check(GuardedMediaProxy.RetryTime(error) > DateTimeOffset.UtcNow.AddSeconds(55) &&
+            !error.Message.Contains("private") && error.Message.Contains("429"), "Retry deadline or privacy lost.");
+    }
+    Check(localProxy.LastRetryAt > DateTimeOffset.UtcNow.AddSeconds(55), "Playback did not receive cooldown.");
+    using var otherSession = new GuardedMediaProxy(policy);
+    using var client = otherSession.CreateHttpClient();
+    using var seek = new HttpRequestMessage(HttpMethod.Get, origin.BaseUrl + "/segment.mp4");
+    seek.Headers.Range = new(12000, 14000);
+    using var response = await client.SendAsync(seek);
+    Check((int)response.StatusCode == 429 && response.Headers.RetryAfter?.Delta > TimeSpan.FromSeconds(55),
+        "Proxy forwarded an unbuffered seek or lost Retry-After.");
+    await ExpectReason(ResolveError.RateLimited, () => resolver.ResolveAsync(url, VideoQuality.Auto, options, otherSession, default));
+    Check(origin.Requests.Values.Sum() == 1 && otherSession.GetRetryAt(fixture.BaseUrl) == null,
+        "A seek reached the limited origin or poisoned an independent origin.");
+});
+
+AddAsync("Unattributed native HTTPS 429 blocks only playback's own proxy", async () =>
+{
+    using var origin = new LocalFixture();
+    using var affected = new GuardedMediaProxy(policy);
+    using var independent = new GuardedMediaProxy(policy);
+    var until = affected.NoteNativeRateLimit();
+    Check(affected.LastRetryAt == until && affected.NoteNativeRateLimit() == until, "Duplicate notices extended the wait.");
+    using var held = affected.CreateHttpClient();
+    using var rejected = await held.GetAsync(origin.BaseUrl + "/file.mp4");
+    Check((int)rejected.StatusCode == 429 && origin.Requests.IsEmpty, "Unattributed 429 did not gate new requests.");
+    using var free = independent.CreateHttpClient();
+    using var allowed = await free.GetAsync(origin.BaseUrl + "/file.mp4");
+    Check(allowed.IsSuccessStatusCode && origin.Requests.Values.Sum() == 1 &&
+        independent.GetRetryAt(origin.BaseUrl) == null, "Unknown native origin poisoned independent playback.");
+});
+
+Add("Retry-After HTTP date is retained and cannot be shortened", () =>
+{
+    var limits = new OriginRateLimits();
+    var uri = new Uri("https://media.example/video");
+    var date = DateTimeOffset.FromUnixTimeSeconds(DateTimeOffset.UtcNow.ToUnixTimeSeconds() + 120);
+    Check(limits.Record(uri, date.ToString("R"), TimeSpan.FromSeconds(1)) == date &&
+        limits.Record(uri, "2", TimeSpan.FromSeconds(1)) == date, "Server deadline changed.");
+});
+
+AddAsync("HTML5 frame, first video variants, entity decoding and captions work without yt-dlp", async () =>
+{
+    var simple = new UniversalLinkResolver(policy, executableLookup: (_, _) => null);
+    var result = await simple.ResolveAsync(fixture.BaseUrl + "/html-outer", VideoQuality.Auto, options, guarded, default);
+    Check(result.Source.EndsWith("/html-outer") && result.Candidates.Count == 2, "Candidate list or page identity lost.");
+    Check(result.Candidates[0].Video == fixture.BaseUrl + "/clips/video.webm?a=1&b=2" &&
+        result.Candidates[1].Video.EndsWith("/clips/alternative.mp4") &&
+        result.Candidates[0].Subtitles?.Single() is { Language: "en" } track && track.Url.EndsWith("/clips/en.vtt"),
+        "Incorrect relative sources/subtitles or executed inert markup.");
+    var limited = await simple.ResolveAsync(fixture.BaseUrl + "/html-inner", VideoQuality.P1080, options, guarded, default);
+    Check(limited.Candidates[0].Height == 1080 && limited.Candidates[0].Video.EndsWith("/clips/alternative.mp4"),
+        "Declared HTML variant heights ignored the explicit source-quality cap.");
+});
+
+AddAsync("HTML5 frame depth is bounded and private media destinations are refused", async () =>
+{
+    var simple = new UniversalLinkResolver(policy, executableLookup: (_, _) => null);
+    await ExpectReason(ResolveError.MissingDependency, () => simple.ResolveAsync(fixture.BaseUrl + "/html-loop",
+        VideoQuality.Auto, options, guarded, default));
+    Check(fixture.Requests["/html-loop"] <= 3, "Recursive HTML traversal.");
+    await ExpectReason(ResolveError.UnsafeAddress, () => simple.ResolveAsync(fixture.BaseUrl + "/html-private",
+        VideoQuality.Auto, options, guarded, default));
+});
 
 AddAsync("Missing extractor reports a dependency error for a page", async () =>
 {
@@ -388,7 +471,7 @@ sealed class LocalFixture : IDisposable
                     "/stream.mpd" => "application/dash+xml",
                     "/without-extension" => "video/webm",
                     "/binary-file" => "application/octet-stream",
-                    "/video-page" => "text/html",
+                    "/video-page" or "/html-outer" or "/html-inner" or "/html-loop" or "/html-private" => "text/html",
                     _ => "video/mp4"
                 };
                 if (path == "/redirect.mp4")
@@ -405,7 +488,27 @@ sealed class LocalFixture : IDisposable
                     code = 405;
                 if (path.StartsWith("/status-", StringComparison.Ordinal))
                     code = int.Parse(path[8..^4]);
-                var body = path == "/binary-file" ? "1234ftypisom" : "MP4";
+                if (path.StartsWith("/limited.mp4", StringComparison.Ordinal))
+                {
+                    code = 429;
+                    headers = "Retry-After: 60\r\n";
+                }
+                var body = path switch
+                {
+                    "/binary-file" => "1234ftypisom",
+                    "/html-outer" => """<iframe src="/html-inner" allowfullscreen></iframe>""",
+                    "/html-loop" => """<iframe src="/html-loop"></iframe>""",
+                    "/html-private" => """<video src="http://127.0.0.2/private.mp4"></video>""",
+                    "/html-inner" => """
+                        <!doctype html><base href="/clips/"><script>let s="<video src='bad.mp4'>";</script>
+                        <!-- <video src="comment.mp4"/> --><div title="<video src='attr.mp4'>">Fixture</div>
+                        <video poster="not-a-video.png"><source src="audio.opus" type="audio/opus">
+                        <source src="video.webm?a=1&amp;b=2" width="3840" height="1600">
+                        <source src="alternative.mp4" data-res="1080p"><track kind="captions" srclang="en" src="en.vtt"></video>
+                        <video src="unrelated.mp4"></video>
+                        """,
+                    _ => "MP4"
+                };
                 var wire = $"HTTP/1.1 {code} Fixture\r\n{headers}Content-Type: {media}\r\nContent-Length: {body.Length}\r\nConnection: close\r\n\r\n";
                 await stream.WriteAsync(Encoding.ASCII.GetBytes(wire + (parts[0] == "HEAD" ? "" : body)), ct);
             }

@@ -23,6 +23,7 @@ internal sealed partial class PlayerSession : IDisposable
     private readonly PlaybackMode mode;
     private readonly int? animeSlot;
     private bool cinemaAvailable;
+    private AdaptiveCinemaSession? adaptiveCinema;
 
     public PlayerSession(PlayerSettings settings) : this(settings, null) { }
 
@@ -135,6 +136,7 @@ internal sealed partial class PlayerSession : IDisposable
                         ["slot"] = slot.Value.ToString(CultureInfo.InvariantCulture)
                     }
                 };
+                adaptiveCinema = new AdaptiveCinemaSession(sessionRoot, slot.Value);
                 cinemaAvailable = true;
             }
         }

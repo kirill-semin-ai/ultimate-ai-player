@@ -29,6 +29,25 @@ Check(fullHd, PlaybackMode.Anime, ActiveProfile.Anime, null, null, null);
 Check(fullHd, PlaybackMode.Anime, original, 1920, 1080, 24, animeReady: false);
 Check(fullHd with { Color = VideoColor.Hdr }, PlaybackMode.Anime, original, 1920, 1080, 24);
 Check(new(3840, 2160, 24, VideoColor.Sdr), PlaybackMode.Anime, original, 3840, 2160, 24);
+var fullChain = PlaybackPolicy.Select(PlaybackMode.Cinema, fullHd, true, true);
+CheckPlan(fullChain, AiTargetResolution.Maximum, new(1920, 1080), 3840, 2160, false);
+CheckPlan(fullChain, AiTargetResolution.FullHd, null, 1920, 1080, true);
+CheckPlan(fullChain, AiTargetResolution.Qhd, null, 2560, 1440, true);
+CheckPlan(fullChain, AiTargetResolution.Uhd, null, 3840, 2160, false);
+CheckPlan(fullChain, AiTargetResolution.Auto, new(1920, 1080), 1920, 1080, true);
+CheckPlan(fullChain, AiTargetResolution.Auto, new(2560, 1440), 2560, 1440, true);
+CheckPlan(fullChain, AiTargetResolution.Auto, new(3440, 1440), 2560, 1440, true);
+CheckPlan(fullChain, AiTargetResolution.Auto, new(3840, 2160), 3840, 2160, false);
+CheckPlan(fullChain, AiTargetResolution.Auto, null, 3840, 2160, false);
+CheckPlan(fullChain, AiTargetResolution.Auto, new(0, 1440), 3840, 2160, false);
+var scope = PlaybackPolicy.Select(PlaybackMode.Cinema, fullHd with { Height = 800 }, true, true);
+CheckPlan(scope, AiTargetResolution.Auto, new(3440, 1440), 3440, 1432, true);
+var noRife = PlaybackPolicy.Select(PlaybackMode.Cinema, fullHd with { Fps = 30 }, true, true);
+CheckPlan(noRife, AiTargetResolution.FullHd, null, 3840, 2160, false);
+var native = PlaybackPolicy.Select(PlaybackMode.Auto, new(3840, 2160, 24, VideoColor.Hdr), true, true);
+CheckPlan(native, AiTargetResolution.FullHd, null, 3840, 2160, false);
+var anime = PlaybackPolicy.Select(PlaybackMode.Anime, fullHd, true, true);
+CheckPlan(anime, AiTargetResolution.FullHd, null, null, null, false);
 Console.WriteLine($"{checks} playback policy checks passed.");
 
 void Check(VideoSource video, PlaybackMode mode, ActiveProfile profile, int? width, int? height, double? fps,
@@ -38,5 +57,18 @@ void Check(VideoSource video, PlaybackMode mode, ActiveProfile profile, int? wid
     if (result.Profile != profile || result.Width != width || result.Height != height ||
         ((result.Fps is null || fps is null) ? result.Fps != fps : Math.Abs(result.Fps.Value - fps.Value) > 0.000001))
         throw new InvalidOperationException($"{mode} {video} -> {result}, expected {profile} {width}×{height} {fps}.");
+    checks++;
+}
+
+
+void CheckPlan(PlaybackDecision approved, AiTargetResolution target, VideoRaster? display,
+    int? width, int? height, bool resized)
+{
+    var plan = AdaptiveRendering.Plan(target, approved, display);
+    if (plan.Decision.Width != width || plan.Decision.Height != height ||
+        plan.Decision.Fps != approved.Fps || plan.Decision.Profile != approved.Profile ||
+        (plan.ResizePercent < 100) != resized || (approved.Profile == cinema &&
+        (plan.SpanOutput?.Width != approved.Width || plan.SpanOutput?.Height != approved.Height)))
+        throw new InvalidOperationException($"Render plan for {target}/{display} failed: {plan}.");
     checks++;
 }

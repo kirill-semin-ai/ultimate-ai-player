@@ -24,12 +24,14 @@ public sealed record ResolvedMedia(string Source, string Title, IReadOnlyList<Me
 
 public sealed record PlayerSettings(string PlayerRoot, PlaybackMode Mode = PlaybackMode.Auto,
     VideoQuality Quality = VideoQuality.Auto, bool HistoryEnabled = true, string? Proxy = null,
-    string? PreferredAudioLanguage = null, string? PreferredSubtitleLanguage = null, bool? SubtitlesEnabled = null);
+    string? PreferredAudioLanguage = null, string? PreferredSubtitleLanguage = null, bool? SubtitlesEnabled = null,
+    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
+    AiTargetResolution AiTarget = AiTargetResolution.Maximum);
 public sealed record PlaybackRequest(string Source, PlayerSettings Settings, double ResumeSeconds = 0);
 public sealed record PlaybackUpdate(string Status, string? Title = null, string? SelectedQuality = null,
     string? Actual = null, string? Expected = null, double? PositionSeconds = null,
     bool Started = false, PlaybackFailure? Notice = null, double? DurationSeconds = null,
-    IReadOnlyList<PlaybackTrack>? Tracks = null);
+    IReadOnlyList<PlaybackTrack>? Tracks = null, string? RenderingDetails = null);
 
 public enum PlaybackEndKind { NaturalEnd, Stopped }
 public sealed record PlaybackCompletion(PlaybackEndKind Kind, double PositionSeconds, double? DurationSeconds);

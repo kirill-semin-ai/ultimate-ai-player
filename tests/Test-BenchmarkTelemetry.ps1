@@ -21,7 +21,15 @@ function Reject-Trace([double]$End) {
 
 try {
     [IO.File]::WriteAllLines($trace,@(
+        '985000000 start video-draw',
         '990000000 end video-flip',
+        '1000000000 end video-draw',
+        '1002000000 start video-draw',
+        '1005000000 end video-draw',
+        '1105000000 start video-draw',
+        '1109000000 end video-draw',
+        '1199500000 start video-draw',
+        '1210000000 end video-draw',
         '1000000000 end video-flip',
         '1040000000 end video-flip',
         '1090000000 end decoder',
@@ -32,6 +40,7 @@ try {
     ))
     $m = Measure-OutputTrace -Path $trace -Start 1 -End 1.2
     Check ($m.intervals -eq 4 -and [math]::Abs($m.fps - 4/0.19) -lt 0.01 -and $m.p95Ms -eq 60) 'VO throughput and frame intervals'
+    Check ($m.voDrawSamples -eq 2 -and $m.voDrawP95Ms -eq 4) 'Frame draw time uses only complete measured start/end pairs'
     [IO.File]::AppendAllText($trace,'1060000000 end video-flip' + [Environment]::NewLine)
     Check (Reject-Trace 1.2) 'Nonmonotonic trace'
     [IO.File]::Move($trace, "$trace.rejected")
@@ -136,6 +145,20 @@ target-peak=900
     $baseline = Get-ModelBackendEvidence '' @() $source
     Check ($null -eq $baseline.Observed -and !$baseline.NativeVerified -and $baseline.Steps.Count -eq 0) 'Baseline has no model backend'
 
+    $qhdSteps = @'
+1. Applied Model: 2xLiveActionV1_SPAN_490000;    New Video Resolution: 3840x2160
+   native kernels: fp16
+2. Applied Resize Factor Before Upscale: 66.6667%;    New Video Resolution: 2560x1440
+3. Padded to 2560x1472, applied RIFE v4262 Interpolation 2.000x, cropped back to 2560x1440;    New Video FPS: 47.952
+   native kernels: 5 blocks
+'@
+    $evidence = Get-CinemaRasterEvidence $qhdSteps
+    Check ($evidence.srOutputRaster -eq '3840x2160' -and $evidence.rifeInputRaster -eq '2560x1440' -and
+        $evidence.rifePaddedRaster -eq '2560x1472') 'SR and RIFE rasters are inferred only from applied steps, including RIFE padding'
+    $noResize = Get-CinemaRasterEvidence ($qhdSteps.Replace('New Video Resolution: 2560x1440', ''))
+    Check ($null -eq $noResize.rifeInputRaster) 'Inconsistent RIFE crop and observed raster are rejected'
+    $noRife = Get-CinemaRasterEvidence ($qhdSteps.Replace('v4262', 'v426'))
+    Check ($null -eq $noRife.rifeInputRaster) 'Another RIFE model is not evidence for CinemaBalanced'
     $stamp = [datetime]::Now
     $epoch = ([datetimeoffset]$stamp).ToUnixTimeSeconds()
     $ts = $stamp.ToString('yyyy/MM/dd HH:mm:ss.fff',[Globalization.CultureInfo]::InvariantCulture)
@@ -143,5 +166,12 @@ target-peak=900
     $gpu = Get-SampleGpu $samples ($epoch-1) ($epoch+1) -1
     Check ($gpu.utilization.average -eq 15 -and $gpu.powerW.max -eq 25 -and $gpu.samples -eq 2) 'GPU sample with partial N/A'
     Check ($null -eq (Get-SampleGpu ($samples + "`n1, NVIDIA RTX 5090, $ts, 25, 480, 46, 45") ($epoch-1) ($epoch+1) -1)) 'Ambiguous GPU selection'
+    $cards = "0, NVIDIA GeForce RTX 3060, $ts, 10, 200, 45, 25.0, 580.10"
+    $card = Get-SampleGpu $cards ($epoch-1) ($epoch+1) -1
+    Check ($card.name -eq 'NVIDIA GeForce RTX 3060' -and $card.driver -eq '580.10') 'Single NVIDIA GPU records model and driver on every target tier'
+    $cards += "`n1, NVIDIA GeForce RTX 4070 Ti SUPER, $ts, 90, 8000, 76, N/A, 580.10"
+    Check ($null -eq (Get-SampleGpu $cards ($epoch-1) ($epoch+1) -1)) 'A heterogeneous multi-GPU system requires an explicit sampler index'
+    $card = Get-SampleGpu $cards ($epoch-1) ($epoch+1) 1
+    Check ($card.vramMiB.max -eq 8000 -and $null -eq $card.powerW) 'Explicit sampler index selects the requested card and leaves missing power unknown'
     Check ($null -eq (Get-SampleGpu $samples ($epoch-4) ($epoch-3) -1)) 'GPU sample outside measured window'
 } finally { [IO.Directory]::Delete($work,$true) }

@@ -1,4 +1,5 @@
 using System.Collections.Concurrent;
+using System.Diagnostics;
 using System.Globalization;
 using System.IO;
 using System.Net;
@@ -67,6 +68,118 @@ internal static class PlaybackConvenience
             stopped.DurationSeconds > stopped.PositionSeconds,
             "Manual quit must retain position without recording natural completion.");
         Console.WriteLine("PASS actual mpv quit preserves the position without reporting natural completion.");
+    }
+
+    internal static async Task VerifyWindowOrProcessExitAsync(string data, PlayerSettings settings,
+        string fixture, bool crash, Action<Process>? verifyDisplay = null)
+    {
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(35));
+        var connected = new TaskCompletionSource<MpvIpc>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var options = new PlaybackTestOptions(DataDirectory: data, Headless: crash,
+            Connected: ipc => connected.TrySetResult(ipc));
+        var app = new PlayerApplication(new UniversalLinkResolver(), GuardedMediaProxy.Start, options);
+        var updates = new ProgressLog();
+        var playing = app.PlayAsync(new PlaybackRequest(fixture, settings), updates, deadline.Token);
+        try
+        {
+            await updates.WaitForAsync(update => update.Started && update.PositionSeconds >= 0.35, playing, deadline.Token);
+            var ipc = await connected.Task.WaitAsync(deadline.Token);
+            var pid = (await ipc.PropertyAsync("pid", deadline.Token)).GetInt32();
+            using var player = Process.GetProcessById(pid);
+            Program.Check(string.Equals(player.MainModule?.FileName, Path.Combine(settings.PlayerRoot, "mpvnet.exe"),
+                StringComparison.OrdinalIgnoreCase), "The connected process must be the isolated mpv.net test fixture.");
+            if (crash)
+            {
+                player.Kill();
+                try { await playing; }
+                catch (PlaybackFailureException error) when (error.Failure.Code == "MPV_EXIT_ABNORMAL")
+                {
+                    await player.WaitForExitAsync(deadline.Token);
+                    Program.Check(player.ExitCode != 0, "The process terminated by this test returned zero.");
+                    Console.WriteLine("PASS unexpected player death reports a playback failure after the IPC connection closes.");
+                    return;
+                }
+                throw new InvalidOperationException("Unexpected process death was treated as normal completion.");
+            }
+
+            player.Refresh();
+            verifyDisplay?.Invoke(player);
+            Program.Check(player.MainWindowHandle != IntPtr.Zero && player.CloseMainWindow(),
+                "The real visible mpv.net window did not accept the Windows close request.");
+            var stopped = await playing;
+            Program.Check(stopped.Kind == PlaybackEndKind.Stopped && stopped.PositionSeconds > 0 &&
+                stopped.DurationSeconds > stopped.PositionSeconds &&
+                !updates.Snapshots().Any(update => update.Notice?.Code == "IPC_INTERRUPTED"),
+                "Closing the real player window must preserve progress without reporting interrupted IPC.");
+            Console.WriteLine("PASS normal close of the visible mpv.net HWND preserves progress without an IPC error.");
+        }
+        finally
+        {
+            await deadline.CancelAsync();
+            if (!playing.IsCompleted)
+                try { await playing; } catch (OperationCanceledException) { }
+        }
+    }
+
+    internal static async Task VerifyHttpSeeksAsync(string data, PlayerSettings settings, MediaFixtureServer server)
+    {
+        const string file = "seek-fixture.mp4";
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        var token = deadline.Token;
+        var connected = new TaskCompletionSource<MpvIpc>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var app = TestApp(data, new NetworkAddressPolicy(IPAddress.IsLoopback), connected: ipc =>
+        {
+            // Bound the real demuxer's cache so the final seek targets an uncached GOP.
+            ipc.SendAsync(token, "set_property", "cache", "yes").GetAwaiter().GetResult();
+            ipc.SendAsync(token, "set_property", "demuxer-max-bytes", "2MiB").GetAwaiter().GetResult();
+            ipc.SendAsync(token, "set_property", "cache-secs", 4).GetAwaiter().GetResult();
+            connected.TrySetResult(ipc);
+        });
+        var updates = new ProgressLog();
+        var playing = app.PlayAsync(new PlaybackRequest(server.Address(file), settings), updates, token);
+        try
+        {
+            await updates.WaitForAsync(update => update.Started && update.PositionSeconds >= 0.35, playing, token);
+            var ipc = await connected.Task.WaitAsync(token);
+            await ipc.SendAsync(token, "set_property", "pause", true);
+            double cachedEnd;
+            do
+            {
+                await Task.Delay(50, token);
+                var state = await ipc.PropertyAsync("demuxer-cache-state", token);
+                cachedEnd = state.TryGetProperty("seekable-ranges", out var ranges)
+                    ? ranges.EnumerateArray().Where(range => range.GetProperty("start").GetDouble() <= 1)
+                        .Select(range => range.GetProperty("end").GetDouble()).DefaultIfEmpty(0).Max() : 0;
+            } while (cachedEnd < 2.2);
+            Program.Check(cachedEnd < 35, "The long seek fixture unexpectedly fit in the demuxer cache.");
+
+            var getsBefore = server.Downloads(file);
+            await SeekToAsync(ipc, 2, token);
+            Program.Check(server.Downloads(file) == getsBefore, "An in-cache seek made an extra upstream GET.");
+            var rangesBefore = server.Downloads(file, rangesOnly: true);
+            await SeekToAsync(ipc, 36, token);
+            Program.Check(server.Downloads(file, rangesOnly: true) > rangesBefore,
+                "An out-of-cache seek did not load the new HTTP byte range.");
+            Console.WriteLine("PASS cached HTTP seek reused the demuxer buffer; uncached seek fetched the new range.");
+        }
+        finally
+        {
+            await deadline.CancelAsync();
+            try { await playing; } catch (OperationCanceledException) when (token.IsCancellationRequested) { }
+        }
+    }
+
+    private static async Task SeekToAsync(MpvIpc ipc, int seconds, CancellationToken ct)
+    {
+        await ipc.SendAsync(ct, "seek", seconds, "absolute+exact");
+        while (true)
+        {
+            var position = await ipc.PropertyAsync("time-pos", ct);
+            if (position.ValueKind == JsonValueKind.Number && Math.Abs(position.GetDouble() - seconds) < 0.2 &&
+                (await ipc.PropertyAsync("seeking", ct)).ValueKind == JsonValueKind.False)
+                return;
+            await Task.Delay(50, ct);
+        }
     }
 
     internal static async Task VerifyRecoveryAsync(string data, PlayerSettings settings, string fixture, bool cancelRecovery)

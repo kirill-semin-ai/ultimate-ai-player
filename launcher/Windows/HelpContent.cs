@@ -25,7 +25,7 @@ internal sealed record HelpSection(string Title, string[] Paragraphs, string[] D
 internal sealed record HelpWelcome(string Title, string Description, string[] Steps, string Start, string OpenHelp,
     string Skip, string Reopen);
 internal sealed record HelpTooltips(string SourceQuality, string ViewingMode, string Automatic, string Interpolation,
-    string Hdr, string Diagnostics);
+    string Hdr, string Diagnostics, string AiTarget);
 
 internal static class HelpPreferences
 {
