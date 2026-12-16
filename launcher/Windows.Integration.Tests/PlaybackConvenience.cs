@@ -94,8 +94,8 @@ internal static class PlaybackConvenience
                 try { await playing; }
                 catch (PlaybackFailureException error) when (error.Failure.Code == "MPV_EXIT_ABNORMAL")
                 {
-                    await player.WaitForExitAsync(deadline.Token);
-                    Program.Check(player.ExitCode != 0, "The process terminated by this test returned zero.");
+                    Program.Check(error.Failure.ExitCode is not null and not 0,
+                        "The launcher did not report the abnormal exit code of its own player process.");
                     Console.WriteLine("PASS unexpected player death reports a playback failure after the IPC connection closes.");
                     return;
                 }
