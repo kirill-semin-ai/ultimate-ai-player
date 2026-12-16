@@ -242,10 +242,55 @@ AddAsync("Nested lazy frames, media and redirects retain the public-address guar
             VideoQuality.Auto, options, guarded, default));
 });
 
+AddAsync("Missing frames and redirect targets preserve eligible siblings within the HTML request cap", async () =>
+{
+    using var origin = new LocalFixture();
+    using var localProxy = new GuardedMediaProxy(policy);
+    var simple = new UniversalLinkResolver(policy, executableLookup: (_, _) => null);
+    var root = origin.BaseUrl + "/episode-missing-root";
+    var result = await simple.ResolveAsync(root, VideoQuality.Auto, options, localProxy, default);
+    Check(result.Source == root && result.Candidates.Single().Video == origin.BaseUrl + "/clips/fallback.mp4",
+        "An absent frame prevented the eligible nested sibling from resolving.");
+    Check(origin.Requests.Values.Sum() == 7 && origin.Requests["/episode-missing-root"] == 2 &&
+        new[] { "/episode-missing-404", "/episode-missing-middle", "/episode-missing-redirect",
+            "/episode-missing-410", "/episode-public-fallback" }.All(path => origin.Requests.GetValueOrDefault(path) == 1),
+        "Missing frames or their redirects changed traversal or caused repeat requests.");
+});
+
+AddAsync("An exhausted HTML traversal preserves the first missing frame status", async () =>
+{
+    using var origin = new LocalFixture();
+    using var localProxy = new GuardedMediaProxy(policy);
+    var simple = new UniversalLinkResolver(policy, executableLookup: (_, _) => null);
+    try
+    {
+        await simple.ResolveAsync(origin.BaseUrl + "/episode-missing-all", VideoQuality.Auto, options, localProxy, default);
+        throw new Exception("Expected a missing frame error.");
+    }
+    catch (ResolveException error) when (error.Reason == ResolveError.HttpNotFound)
+    {
+        Check(error.Message.Contains("HTTP 410", StringComparison.Ordinal), "The first missing frame status was lost.");
+    }
+    Check(origin.Requests["/episode-missing-410"] == 1 && origin.Requests["/episode-missing-404"] == 1,
+        "Expected both missing siblings to be checked once.");
+});
+
+foreach (var status in new[] { 404, 410 })
+    AddAsync($"Top-level HTML GET preserves HTTP {status}", async () =>
+    {
+        var simple = new UniversalLinkResolver(policy, executableLookup: (_, _) => null);
+        var path = $"/episode-missing-{status}";
+        await ExpectReason(ResolveError.HttpNotFound, () => simple.ResolveAsync(fixture.BaseUrl + path,
+            VideoQuality.Auto, options, guarded, default));
+        Check(fixture.Requests[path] == 2, "Expected a successful HEAD probe and one failed HTML GET.");
+    });
+
 AddAsync("Nested player HTTP refusal and quota cooldown are not bypassed via a second frame", async () =>
 {
     foreach (var (path, reason) in new[] { ("/episode-denied-root", ResolveError.AccessDenied),
-        ("/episode-limited-root", ResolveError.RateLimited) })
+        ("/episode-limited-root", ResolveError.RateLimited),
+        ("/episode-missing-denied-root", ResolveError.AccessDenied),
+        ("/episode-missing-limited-root", ResolveError.RateLimited) })
     {
         using var origin = new LocalFixture();
         using var localProxy = new GuardedMediaProxy(policy);
@@ -624,7 +669,8 @@ sealed class LocalFixture : IDisposable
                     code = 302;
                     headers = "Location: http://127.0.0.2/file.mp4\r\n";
                 }
-                if (path is "/episode-redirect-a" or "/episode-redirect-b" or "/episode-budget-a" or "/episode-private-redirect")
+                if (path is "/episode-redirect-a" or "/episode-redirect-b" or "/episode-budget-a" or
+                    "/episode-missing-redirect" or "/episode-private-redirect")
                 {
                     code = 302;
                     headers = path switch
@@ -632,9 +678,12 @@ sealed class LocalFixture : IDisposable
                         "/episode-redirect-a" => "Location: /episode-redirect-b\r\n",
                         "/episode-redirect-b" => "Location: /episode-redirect-a#again\r\n",
                         "/episode-budget-a" => "Location: /episode-budget-a-final\r\n",
+                        "/episode-missing-redirect" => "Location: /episode-missing-410\r\n",
                         _ => "Location: http://127.0.0.2/private.mp4\r\n"
                     };
                 }
+                if (parts[0] == "GET" && path is ("/episode-missing-404" or "/episode-missing-410"))
+                    code = int.Parse(path[^3..]);
                 if (path == "/episode-denied-frame")
                     code = 403;
                 if (path == "/episode-limited-frame")
@@ -713,6 +762,11 @@ sealed class LocalFixture : IDisposable
                     "/episode-private-media" => """<iframe data-src="/episode-private-media-child"></iframe>""",
                     "/episode-private-media-child" => """<video data-src="http://127.0.0.2/private.mp4"></video>""",
                     "/episode-private-redirect-root" => """<iframe data-src="/episode-private-redirect"></iframe>""",
+                    "/episode-missing-root" => """<iframe src="/episode-missing-404"></iframe><iframe src="/episode-missing-middle"></iframe>""",
+                    "/episode-missing-middle" => """<iframe src="/episode-missing-redirect"></iframe><iframe src="/episode-public-fallback"></iframe>""",
+                    "/episode-missing-all" => """<iframe src="/episode-missing-410"></iframe><iframe src="/episode-missing-404"></iframe>""",
+                    "/episode-missing-denied-root" => """<iframe src="/episode-missing-404"></iframe><iframe src="/episode-denied-frame"></iframe>""",
+                    "/episode-missing-limited-root" => """<iframe src="/episode-missing-404"></iframe><iframe src="/episode-limited-frame"></iframe>""",
                     "/episode-denied-root" => """<iframe data-src="/episode-denied-frame"></iframe><iframe src="/episode-public-fallback"></iframe>""",
                     "/episode-limited-root" => """<iframe data-src="/episode-limited-frame"></iframe><iframe src="/episode-public-fallback"></iframe>""",
                     "/episode-public-fallback" => """<video src="/clips/fallback.mp4"></video>""",

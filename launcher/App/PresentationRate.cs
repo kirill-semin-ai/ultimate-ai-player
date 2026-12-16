@@ -1,98 +1,137 @@
 using System.Buffers.Text;
 using System.Diagnostics;
-using System.IO.Pipes;
-using System.Runtime.InteropServices;
-using Microsoft.Win32.SafeHandles;
 
 namespace UltimateAiPlayer.App;
 
-// mpv emits one "end video-flip" record after a completed VO flip. Keep only
-// numeric timestamps in memory. No trace files or per-frame IPC messages.
-internal sealed class PresentationRate : IAsyncDisposable
+// mpv's --dump-stats writes to a file. Read only new bytes while it is open,
+// and keep the traces in the private playback directory recycled at session end.
+internal sealed class PresentationRate
 {
-    private readonly NamedPipeServerStream pipe;
-    private readonly CancellationTokenSource stop = new();
+    private const long TraceFileLimit = 16 * 1024 * 1024;
+    private const int ReadLimit = 512 * 1024;
+    private const long WindowNanoseconds = 2_000_000_000;
     private readonly Queue<long> timestamps = new();
+    private readonly byte[] buffer = new byte[16384];
+    private readonly byte[] line = new byte[48];
+    private long position;
     private long lastArrival;
     private long lastFlip;
-    private Task reader = Task.CompletedTask;
-    public string PipePath { get; }
+    private int lineLength;
+    private bool rotationSupported = true;
+    private string alternatePath;
+    private long? rotationTimedOutAt;
+    public string TracePath { get; private set; }
 
-    private PresentationRate(string name)
+    public PresentationRate(string sessionRoot)
     {
-        pipe = new NamedPipeServerStream(name, PipeDirection.In, 1, PipeTransmissionMode.Byte,
-            PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly | PipeOptions.FirstPipeInstance, 65536, 0);
-        PipePath = @"\\.\pipe\" + name;
+        var prefix = Path.Combine(sessionRoot, $"vo-{Guid.NewGuid():N}");
+        TracePath = prefix + "-1.trace";
+        alternatePath = prefix + "-2.trace";
     }
 
-    public static PresentationRate? TryCreate(bool enabled)
+    public async Task<double?> SampleAsync(Func<string, CancellationToken, Task> setTracePath,
+        CancellationToken cancellationToken)
     {
-        if (!enabled || !OperatingSystem.IsWindows())
-            return null;
-        try { return new("UltimateAIPlayer-VO-" + Guid.NewGuid().ToString("N")); }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { return null; }
-    }
+        cancellationToken.ThrowIfCancellationRequested();
+        // A timed-out command can still have opened the new file. Wait for
+        // evidence of the switch before touching either path again.
+        if (rotationTimedOutAt is not null && File.Exists(alternatePath))
+            AdvanceTrace();
+        await ReadTraceAsync(cancellationToken);
+        if (position < TraceFileLimit || !rotationSupported ||
+            rotationTimedOutAt is { } timeout && Stopwatch.GetElapsedTime(timeout).TotalSeconds < 5)
+            return GetRate();
 
-    public void Start(int playerId) => reader = ReadAsync(playerId);
-
-    public double? FramesPerSecond()
-    {
-        lock (timestamps)
+        if (rotationTimedOutAt is null)
         {
-            if (timestamps.Count < 3 || Stopwatch.GetElapsedTime(lastArrival).TotalSeconds > 2)
-                return null;
-            var interval = lastFlip - timestamps.Peek();
-            return interval >= 500_000_000 ? (timestamps.Count - 1) * 1e9 / interval : null;
+            // Only the alternate path can be deleted. mpv closes the active
+            // file and opens the new path when the option is updated.
+            try { File.Delete(alternatePath); }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { return GetRate(); }
         }
+        try
+        {
+            await setTracePath(alternatePath, cancellationToken);
+            AdvanceTrace();
+        }
+        catch (MpvCommandException) { rotationSupported = false; }
+        catch (MpvLinkException ex) when (ex.TimedOut)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            rotationTimedOutAt = Stopwatch.GetTimestamp();
+        }
+        return GetRate();
     }
 
-    private async Task ReadAsync(int playerId)
+    private void AdvanceTrace()
+    {
+        (TracePath, alternatePath) = (alternatePath, TracePath);
+        position = 0;
+        lineLength = 0;
+        rotationTimedOutAt = null;
+    }
+
+    private async Task ReadTraceAsync(CancellationToken cancellationToken)
     {
         try
         {
-            while (true)
+            await using var stream = new FileStream(TracePath, FileMode.Open, FileAccess.Read,
+                FileShare.ReadWrite | FileShare.Delete, bufferSize: 1, FileOptions.Asynchronous);
+            var end = stream.Length;
+            if (end < position)
             {
-                await pipe.WaitForConnectionAsync(stop.Token);
-                if (GetNamedPipeClientProcessId(pipe.SafePipeHandle, out var peerId) && peerId == playerId)
-                    break;
-                pipe.Disconnect();
+                position = 0;
+                lineLength = 0;
+                timestamps.Clear();
             }
-            var buffer = new byte[16384];
-            var line = new byte[48];
-            var length = 0;
-            int count;
-            while ((count = await pipe.ReadAsync(buffer, stop.Token)) > 0)
+            if (end - position > ReadLimit)
             {
+                position = end - ReadLimit;
+                lineLength = line.Length; // Discard the possibly partial first record.
+                timestamps.Clear();
+            }
+            stream.Position = position;
+            while (position < end)
+            {
+                var count = await stream.ReadAsync(buffer.AsMemory(0, (int)Math.Min(buffer.Length, end - position)), cancellationToken);
+                if (count == 0)
+                    break;
+                position += count;
                 for (var i = 0; i < count; i++)
                 {
                     if (buffer[i] == '\n')
                     {
-                        if (length < line.Length)
-                            Observe(line.AsSpan(0, length));
-                        length = 0;
+                        if (lineLength < line.Length)
+                            Observe(line.AsSpan(0, lineLength));
+                        lineLength = 0;
                     }
-                    else if (length < line.Length)
-                        line[length++] = buffer[i];
+                    else if (lineLength < line.Length)
+                        line[lineLength++] = buffer[i];
                 }
             }
         }
-        catch (Exception ex) when (ex is IOException or OperationCanceledException or ObjectDisposedException) { }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
+    }
+
+    private double? GetRate()
+    {
+        if (timestamps.Count < 3 || Stopwatch.GetElapsedTime(lastArrival).TotalSeconds > 2)
+            return null;
+        var interval = lastFlip - timestamps.Peek();
+        return interval >= 500_000_000 ? (timestamps.Count - 1) * 1e9 / interval : null;
     }
 
     private void Observe(ReadOnlySpan<byte> line)
     {
         if (!TryReadFlip(line, out var stamp))
             return;
-        lock (timestamps)
-        {
-            if (stamp <= lastFlip || stamp - lastFlip > 2_000_000_000)
-                timestamps.Clear();
-            while (timestamps.TryPeek(out var first) && (stamp - first > 2_000_000_000 || timestamps.Count >= 1024))
-                timestamps.Dequeue();
-            timestamps.Enqueue(stamp);
-            lastFlip = stamp;
-            lastArrival = Stopwatch.GetTimestamp();
-        }
+        if (stamp <= lastFlip || stamp - lastFlip > WindowNanoseconds)
+            timestamps.Clear();
+        while (timestamps.TryPeek(out var first) && (stamp - first > WindowNanoseconds || timestamps.Count >= 1024))
+            timestamps.Dequeue();
+        timestamps.Enqueue(stamp);
+        lastFlip = stamp;
+        lastArrival = Stopwatch.GetTimestamp();
     }
 
     internal static bool TryReadFlip(ReadOnlySpan<byte> line, out long stamp)
@@ -105,15 +144,4 @@ internal sealed class PresentationRate : IAsyncDisposable
             Utf8Parser.TryParse(line[..^suffix.Length], out stamp, out var digits) &&
             digits == line.Length - suffix.Length && stamp > 0;
     }
-
-    public async ValueTask DisposeAsync()
-    {
-        await stop.CancelAsync();
-        pipe.Dispose();
-        try { await reader; }
-        finally { stop.Dispose(); }
-    }
-
-    [DllImport("kernel32.dll")]
-    private static extern bool GetNamedPipeClientProcessId(SafePipeHandle pipe, out int processId);
 }

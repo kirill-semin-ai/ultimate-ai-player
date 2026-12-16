@@ -25,12 +25,19 @@ internal sealed class HtmlVideoPage
         var visited = new HashSet<string>(StringComparer.Ordinal);
         var pending = new Queue<(Uri Uri, int Depth)>();
         pending.Enqueue((source, 0));
+        ResolveException? firstMissingFrame = null;
         // Breadth-first: retain the priority of the source and its immediate frames.
         while (pending.Count != 0 && visited.Count < MaxDocuments)
         {
             ct.ThrowIfCancellationRequested();
             var (uri, depth) = pending.Dequeue();
-            var page = await ReadAsync(uri, client, proxy, visited, ct);
+            HtmlVideoPage? page;
+            try { page = await ReadAsync(uri, client, proxy, visited, ct); }
+            catch (ResolveException error) when (depth > 0 && error.Reason == ResolveError.HttpNotFound)
+            {
+                firstMissingFrame ??= error;
+                continue;
+            }
             if (page is null)
                 continue;
             if (await page.MediaAsync(source, quality, proxy, ct) is { } found)
@@ -39,6 +46,8 @@ internal sealed class HtmlVideoPage
                 foreach (var frame in page.frames)
                     pending.Enqueue((frame, depth + 1));
         }
+        if (firstMissingFrame is not null)
+            throw firstMissingFrame;
         return null;
     }
 

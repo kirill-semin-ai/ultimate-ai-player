@@ -70,6 +70,75 @@ internal static class PlaybackConvenience
         Console.WriteLine("PASS actual mpv quit preserves the position without reporting natural completion.");
     }
 
+    internal static async Task VerifyPresentationTraceAsync()
+    {
+        var directory = Directory.CreateTempSubdirectory("ultimate-ai-player-vo-test-");
+        try
+        {
+            var rate = new PresentationRate(directory.FullName);
+            Task UnexpectedRotation(string _, CancellationToken __) => throw new InvalidOperationException("The trace rotated before reaching its limit.");
+            Program.Check(await rate.SampleAsync(UnexpectedRotation, default) is null,
+                "A trace that mpv has not created must have no measurement.");
+            const double expected = 24000.0 / 1001 * 1.5;
+            static string Flip(int i) => string.Create(CultureInfo.InvariantCulture,
+                $"{1_000_000_000 + (long)Math.Round(i * 1e9 / expected)} end video-flip");
+            static bool FractionalRate(double? value) => value is { } measured && Math.Abs(measured - expected) < 0.001;
+            var initialPath = rate.TracePath;
+            await using var trace = new FileStream(initialPath, FileMode.CreateNew, FileAccess.Write, FileShare.ReadWrite);
+            await trace.WriteAsync(Encoding.ASCII.GetBytes(string.Join("\r\n", Enumerable.Range(0, 19).Select(Flip))));
+            await trace.FlushAsync();
+            Program.Check(await rate.SampleAsync(UnexpectedRotation, default) is null,
+                "An unterminated flip must remain pending until mpv writes its newline.");
+            await trace.WriteAsync("\r\n"u8.ToArray());
+            await trace.FlushAsync();
+            Program.Check(FractionalRate(await rate.SampleAsync(UnexpectedRotation, default)),
+                "The growing shared trace must report the fractional VO rate while the writer is still open.");
+            var nextAttempt = new PresentationRate(directory.FullName);
+            Program.Check(nextAttempt.TracePath != initialPath && await nextAttempt.SampleAsync(UnexpectedRotation, default) is null,
+                "A new playback attempt must not read a predecessor's trace in the same session directory.");
+
+            trace.SetLength(16 * 1024 * 1024);
+            trace.Position = trace.Length;
+            await trace.WriteAsync(Encoding.ASCII.GetBytes("\n" + string.Join("\n", Enumerable.Range(19, 31).Select(Flip)) + "\n"));
+            await trace.FlushAsync();
+            string? notifiedPath = null;
+            await rate.SampleAsync((path, _) => { notifiedPath = path; return Task.CompletedTask; }, default);
+            Program.Check(notifiedPath == rate.TracePath && rate.TracePath != initialPath && File.Exists(initialPath),
+                "The collector must switch paths without truncating the current writer.");
+            await File.WriteAllLinesAsync(rate.TracePath, Enumerable.Range(50, 31).Select(Flip));
+            Program.Check(FractionalRate(await rate.SampleAsync(UnexpectedRotation, default)),
+                "FPS must continue from new records after trace rotation.");
+
+            await trace.DisposeAsync();
+            var currentPath = rate.TracePath;
+            await using (var current = new FileStream(currentPath, FileMode.Open, FileAccess.Write, FileShare.ReadWrite))
+            {
+                current.SetLength(16 * 1024 * 1024);
+                current.Position = current.Length;
+                await current.WriteAsync(Encoding.ASCII.GetBytes("\n" + string.Join("\n", Enumerable.Range(81, 31).Select(Flip)) + "\n"));
+            }
+            try
+            {
+                await rate.SampleAsync((_, _) => throw new MpvLinkException("set_property", timedOut: false), default);
+                throw new InvalidOperationException("A disconnected transport was hidden by the optional trace sampler.");
+            }
+            catch (MpvLinkException error) when (!error.TimedOut) { }
+
+            string? latePath = null;
+            Program.Check(FractionalRate(await rate.SampleAsync((path, _) =>
+            {
+                latePath = path;
+                throw new MpvLinkException("set_property", timedOut: true);
+            }, default)) && rate.TracePath == currentPath && latePath is not null,
+                "An optional rotation timeout must leave playback and the current measurement active.");
+            await File.WriteAllLinesAsync(latePath!, Enumerable.Range(112, 31).Select(Flip));
+            Program.Check(FractionalRate(await rate.SampleAsync(UnexpectedRotation, default)) && rate.TracePath == latePath,
+                "A late successful rotation must be recognized without deleting the newly opened file.");
+            Console.WriteLine("PASS live shared VO trace, fractional 35.964 FPS, split record, attempt isolation and rotation recovery.");
+        }
+        finally { directory.Delete(recursive: true); }
+    }
+
     internal static async Task VerifyWindowOrProcessExitAsync(string data, PlayerSettings settings,
         string fixture, bool crash, Action<Process>? verifyDisplay = null)
     {
@@ -103,9 +172,14 @@ internal static class PlaybackConvenience
             }
 
             var measured = await updates.WaitForAsync(update => update.PresentedFps is > 0 &&
-                update.RenderingDetails?.Contains("FPS", StringComparison.Ordinal) == true, playing, deadline.Token);
+                update.RenderingDetails?.Contains("Измеренная частота видеовывода (VO)", StringComparison.Ordinal) == true, playing, deadline.Token);
             Program.Check(measured.PresentedFps is <= 500,
                 "No credible presentation interval was measured in the opted-in visible-output session.");
+            var tracePath = (await ipc.PropertyAsync("options/dump-stats", deadline.Token)).GetString();
+            var configPath = (await ipc.PropertyAsync("options/config-dir", deadline.Token)).GetString();
+            Program.Check(tracePath is not null && configPath is not null && File.Exists(tracePath) &&
+                string.Equals(Path.GetDirectoryName(tracePath), Path.GetDirectoryName(configPath), StringComparison.OrdinalIgnoreCase),
+                "Real mpv must write VO statistics to a regular file under the isolated session directory.");
             var observation = await MpvObservation.ReadAsync(ipc, deadline.Token, adaptive: true);
             Program.Check(observation.CanMeasureLoad && observation.VideoOutput is "gpu" or "gpu-next" &&
                 observation.Speed == 1 && observation.DroppedByVo >= 0 && observation.DroppedByDecoder >= 0,

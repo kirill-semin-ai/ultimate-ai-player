@@ -96,11 +96,13 @@ async function until(label, read) {
     throw new Error(label + " did not appear");
 }
 
+const embedRoute = "/public/embed/42";
+const episodeFragment = "#/episode/42";
 const server = http.createServer((request, response) => {
     const port = server.address().port;
     const url = (label, route) => "http://" + label + ".uai.test:" + port + route;
     const video = (label, route = "/clip.mp4") => '<video src="' + url(label, route) + '"></video>';
-    const embed = label => '<iframe allowfullscreen src="' + url(label, "/public/embed/42") + '"></iframe>';
+    const embed = label => '<iframe allowfullscreen src="' + url(label, embedRoute + episodeFragment) + '"></iframe>';
     let html;
     if (request.url === "/fixture") {
         html = video("first") + video("second") + '<iframe src="/nested"></iframe>' + embed("provider") +
@@ -111,7 +113,7 @@ const server = http.createServer((request, response) => {
             'document.querySelector("#closedShadow").attachShadow({mode:"closed"}).innerHTML=' + JSON.stringify(video("closed-shadow")) + ';<\/script>';
     } else if (request.url === "/nested") html = '<iframe src="/inner"></iframe>';
     else if (request.url === "/inner") html = video("nested");
-    else if (request.url === "/public/embed/42") html = video("cross-private");
+    else if (request.url === embedRoute) html = video("cross-private");
     if (html) {
         response.writeHead(200, {"Content-Type": "text/html; charset=utf-8"}); response.end(html);
     } else { response.writeHead(404); response.end(); }
@@ -182,7 +184,7 @@ async function run() {
         assert.ok(await select("provider") >= 0);
         await click("open-embed");
         await until("separate public embed tab", async () => (await call("Target.getTargets")).targetInfos.some(
-            t => t.type === "page" && t.url === "http://provider.uai.test:" + port + "/public/embed/42"));
+            t => t.type === "page" && t.url === "http://provider.uai.test:" + port + embedRoute + episodeFragment));
         assert.equal(received().length, 2);
         console.log("PASS Chromium action, same-origin frames, open/closed shadow, refresh, stale source rejection, explicit native media/page and separate embed tab.");
     } finally {

@@ -115,6 +115,7 @@ internal static class Program
 
         await RunCase("Wrong-PID named pipe", VerifyWrongProcessPipeAsync);
         await RunCase("Live process disconnects an active IPC command", VerifyDisconnectedPipeAsync);
+        await RunCase("Live video-output statistics file", PlaybackConvenience.VerifyPresentationTraceAsync);
         var settings = new PlayerSettings(playerRoot, PlaybackMode.Original, HistoryEnabled: false);
         var local = new MediaCandidate(fixture, null, null, null, null, new Dictionary<string, string>());
         var media = new ResolvedMedia(fixture, "SDR fixture", [local], true);

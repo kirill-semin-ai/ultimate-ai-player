@@ -24,9 +24,9 @@ internal sealed partial class PlayerSession
             ? "UltimateAIPlayer-" + Guid.NewGuid().ToString("N")
             : Path.Combine(sessionRoot, "mpv-" + Guid.NewGuid().ToString("N")[..8] + ".sock");
         using var process = new Process { StartInfo = StartInfo(name, media.IsLocal, proxy, settings.Quality) };
-        await using var presentationRate = PresentationRate.TryCreate(settings.MeasureOutputFps || adaptivePlayback is not null);
+        var presentationRate = settings.MeasureOutputFps || adaptivePlayback is not null ? new PresentationRate(sessionRoot) : null;
         if (presentationRate is not null)
-            process.StartInfo.ArgumentList.Add("--dump-stats=" + presentationRate.PipePath);
+            process.StartInfo.ArgumentList.Add("--dump-stats=" + presentationRate.TracePath);
         var state = new RunState(resume, media.IsLocal);
         var stage = "process.start";
         MpvIpc? peer = null;
@@ -37,7 +37,6 @@ internal sealed partial class PlayerSession
         try
         {
             await StartPlayerAsync(process, cancellationToken);
-            presentationRate?.Start(process.Id);
             Trace("process.started");
             stage = "ipc.connect";
             await using var ipc = await ConnectPlayerAsync(process, name, cancellationToken);
@@ -331,6 +330,7 @@ internal sealed partial class PlayerSession
         (int Width, int Height) requestedInput = default;
         var aiDisabled = false;
         var externalAudioConfirmed = false;
+        Task ChangeTraceAsync(string path, CancellationToken token) => ipc.SendAsync(token, "set_property", "options/dump-stats", path);
         adaptivePlayback?.ResetWindow();
         var quality = candidate.Height is > 0 ? $"{candidate.Height}p" : "определяется плеером";
         while (true)
@@ -508,7 +508,8 @@ internal sealed partial class PlayerSession
                 double? presented = null;
                 if (settings.MeasureOutputFps || adaptivePlayback is not null)
                 {
-                    if (!observation.UserPaused && !observation.PausedForCache && presentationRate?.FramesPerSecond() is { } rate)
+                    var rate = presentationRate is null ? null : await presentationRate.SampleAsync(ChangeTraceAsync, cancellationToken);
+                    if (!observation.UserPaused && !observation.PausedForCache && rate is not null)
                     {
                         var driver = observation.VideoOutput;
                         if (adaptivePlayback is null)

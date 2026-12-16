@@ -34,7 +34,7 @@ function frame(attributes = {}, properties = {}) {
     };
 }
 function inspectPage(document) {
-    const world = vm.createContext({ URL, document });
+    const world = vm.createContext({ URL, URLSearchParams, document });
     load(world, "public-link.js");
     return load(world, "inspect-videos.js");
 }
@@ -195,6 +195,18 @@ test("visible fullscreen cross-origin embed declarations are separate, bounded a
     assert.equal(inspectPage(page([], [hiddenNested])).embeds.length, 0);
 });
 
+test("embed inspection preserves distinct hash routes on the same public page", () => {
+    const first = "https://embed.example/show?id=3#/episode/42?voice=original";
+    const second = "https://embed.example/show?id=3#/episode/43";
+    const frames = [frame({src:first, allowfullscreen:""}),
+        frame({"data-src":second, allowfullscreen:""}),
+        frame({src:first, allowfullscreen:""})];
+
+    const result = inspectPage(page([video("https://cdn.example/clip.mp4#t=9")], frames));
+    assert.deepEqual(Array.from(result.embeds, item => item.url), [first, second]);
+    assert.equal(result.videos[0].url, "https://cdn.example/clip.mp4");
+});
+
 test("sandbox and srcdoc ancestor chains cannot offer standalone embedded pages, but accessible video DOM stays usable", () => {
     for (const blockedAncestor of [{sandbox:"allow-same-origin"}, {srcdoc:"<iframe>"}]) {
         const child = page([video("https://cdn.example/accessible.mp4")], [
@@ -231,20 +243,29 @@ test("unsafe iframe declarations and opaque, private, numeric or credential-bear
         "https://private.local/a", "https://user:pass@embed.example/a", "https://embed.example/a?token=private",
         "https://embed.example/token/opaque/a", "https://embed.example/a?unknown=123",
         "https://embed.example/a?next=https%3A%2F%2Fprivate.local",
-        "https://embed.example\\@private.local/a", "https://embed.example/a?sig=private"
+        "https://embed.example\\@private.local/a", "https://embed.example/a?sig=private",
+        "https://embed.example/show#access_token=private",
+        "https://embed.example/show#/%2574oken%252Fprivate",
+        "https://embed.example/show#/episode/42?password=private",
+        "https://embed.example/show#/episode/42?next=https%3A%2F%2Fprivate.local",
+        "https://embed.example/show#password=private?voice=original",
+        "https://embed.example/show#code=private&state=/return?x=y",
+        "https://embed.example/show#password%3Dprivate",
+        "https://embed.example/show#/episode/42?%2570assword=private"
     ];
-    const frames = bad.map(src => frame({src, "data-src":valid, allowfullscreen:""}));
-    const result = inspectPage(page([], frames));
-    assert.equal(result.embeds.length, 0);
     // A nonempty src never falls back to data-src, even if it is blocked.
-    assert.equal(JSON.stringify(result).includes("private"), false);
+    for (const src of bad) {
+        const result = inspectPage(page([], [frame({src, "data-src":valid, allowfullscreen:""})]));
+        assert.equal(result.embeds.length, 0, src);
+        assert.equal(JSON.stringify(result).includes("private"), false);
+    }
     const world = vm.createContext({ URL });
     load(world, "public-link.js");
     assert.equal(world.uaiPublicEmbedUrl("https://0x08080808/embed"), null);
     assert.equal(world.uaiPublicEmbedUrl("https://134744072/embed"), null);
 });
 
-function chooser() {
+function chooser(tabUrl = "https://media.example/watch?v=1") {
     const sent = [], opened = [], elements = new Map();
     const element = id => {
         if (!elements.has(id)) elements.set(id, {
@@ -256,7 +277,7 @@ function chooser() {
         return elements.get(id);
     };
     const state = {
-        tab: { id: 8, url: "https://media.example/watch?v=1" },
+        tab: { id: 8, url: tabUrl },
         documentId: "doc1",
         pageUrl: "https://media.example/watch?v=1",
         videos: [{kind:"video",url:"https://cdn.example/a.mp4"},
@@ -286,7 +307,7 @@ function chooser() {
         }},
         action: { setBadgeText:async () => {}, setTitle:async () => {} }
     };
-    const world = vm.createContext({ URL, chrome, document: { getElementById:element }, Option: class {
+    const world = vm.createContext({ URL, URLSearchParams, chrome, document: { getElementById:element }, Option: class {
         constructor(text, value) { this.text = text; this.value = value; }
     } });
     for (const file of ["public-link.js", "handoff.js", "popup.js"]) load(world, file);
@@ -336,6 +357,32 @@ test("refresh preserves exact available selection and a declared page requires a
     await world.refreshEntries();
     assert.equal(element("videos").selectedIndex, 0);
     assert.equal(sent.length, 0);
+});
+
+test("only browser navigation keeps an embed fragment and a changed route requires reselection", async () => {
+    const { state, sent, opened, element, world, ready } = chooser("https://media.example/watch?v=1#/episode/42");
+    await ready;
+    await world.openSelection("page");
+    assert.deepEqual(sent, [{url:"https://media.example/watch?v=1"}]);
+
+    const embed = "https://embed.example/show?id=3";
+    const first = embed + "#/episode/42";
+    const second = embed + "#/episode/43";
+    state.embeds[0].url = first;
+    await world.refreshEntries();
+    element("videos").selectedIndex = 2;
+    await world.openSelection("embed");
+    assert.deepEqual(opened, [{url:first, active:true}]);
+
+    state.embeds[0].url = second;
+    await world.openSelection("embed");
+    assert.equal(opened.length, 1);
+    assert.match(element("status").textContent, /Источник изменился/u);
+    await world.refreshEntries();
+    element("videos").selectedIndex = 2;
+    await world.openSelection("embed");
+    assert.deepEqual(opened, [{url:first, active:true}, {url:second, active:true}]);
+    assert.deepEqual(sent, [{url:"https://media.example/watch?v=1"}]);
 });
 
 test("tab switch while inspecting, same-tab episode changes and document replacement prevent dispatch", async () => {
