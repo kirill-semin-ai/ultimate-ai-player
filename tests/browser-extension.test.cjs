@@ -41,6 +41,26 @@ test("public pages preserve video identifiers and omit fragments, sensitive URLs
         assert.equal(check(url), null);
 });
 
+test("recognized CDN credentials in literal and escaped paths never leave the tab", () => {
+    const world = vm.createContext({ URL });
+    load(world, "public-link.js");
+    for (const path of ["/s--abcdef12--/asset.m3u8", "/cdn/hdnea=expiry~hmac=value/file.mp4",
+        "/token/opaque/clip.mp4", "/session_id/opaque/clip.mp4", "/jwt%2Fopaque/clip.mp4",
+        "/cdn/%2574oken%252fhidden/clip.mp4", "/cache/part%3Bsig%3Dhidden/file",
+        "/eyJhbGciOiJIUzI1NiJ9.eyJleHAiOjF9.signature/v.mp4"]) {
+        const url = "https://video.example" + path;
+        assert.equal(world.uaiPublicUrl(url, true), null);
+        assert.equal(world.uaiPublicUrl(url), null);
+    }
+    const independentPage = "https://video.example/watch?id=543";
+    assert.equal(world.uaiPublicUrl(independentPage), independentPage);
+    for (const path of ["/films/token-history.mp4", "/series/a%20new%20day.webm",
+        "/cdn/92e943ab7e2b5658ab5d30d7d94bf288/out.m3u8"]) {
+        const url = "https://video.example" + path;
+        assert.equal(world.uaiPublicUrl(url, true), url);
+    }
+});
+
 test("inspection returns selected public sources in accessible frames and explains blocked players", () => {
     const available = "https://cdn.example/clip.webm";
     const document = page([video(available), video("blob:movie"), video(available, {mediaKeys:{}}),

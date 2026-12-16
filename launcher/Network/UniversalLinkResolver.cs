@@ -260,7 +260,7 @@ public sealed class UniversalLinkResolver
                 }
 
                 var mediaType = response.Content.Headers.ContentType?.MediaType?.ToLowerInvariant();
-                if (!expectMedia && mediaType is null or "application/octet-stream")
+                if (!expectMedia && mediaType is null or "application/octet-stream" or "text/plain" or "text/xml" or "application/xml")
                 {
                     if (method == HttpMethod.Head)
                     {
@@ -290,11 +290,15 @@ public sealed class UniversalLinkResolver
         try { length = await body.ReadAtLeastAsync(buffer, buffer.Length, false, ct); }
         catch (IOException) { throw new ResolveException(ResolveError.Network, "Видеосервер прервал передачу."); }
         var bytes = buffer.AsSpan(0, length);
-        return bytes.StartsWith("#EXTM3U"u8) ||
+        var text = bytes.StartsWith(new byte[] { 0xef, 0xbb, 0xbf }) ? bytes[3..] : bytes;
+        while (!text.IsEmpty && text[0] is 9 or 10 or 13 or 32)
+            text = text[1..];
+        return text.StartsWith("#EXTM3U"u8) || bytes.StartsWith("OggS"u8) || bytes.StartsWith("FLV"u8) ||
+               (bytes.Length >= 12 && bytes.StartsWith("RIFF"u8) && bytes.Slice(8, 4).SequenceEqual("AVI "u8)) ||
                bytes.StartsWith(new byte[] { 0x1a, 0x45, 0xdf, 0xa3 }) ||
                (bytes.Length >= 8 && bytes.Slice(4, 4).SequenceEqual("ftyp"u8)) ||
-               (bytes.StartsWith("<?xml"u8) && bytes.IndexOf("<MPD"u8) >= 0) ||
-               bytes.StartsWith("<MPD"u8);
+               (text.StartsWith("<?xml"u8) && text.IndexOf("<MPD"u8) >= 0) ||
+               text.StartsWith("<MPD"u8);
     }
 
     internal static bool IsMediaExtension(Uri uri) =>
@@ -349,7 +353,8 @@ public sealed class UniversalLinkResolver
         var httpCode = Regex.Match(error, @"(?:http(?: error| status(?: code)?)?[: ]+)([45][0-9]{2})\b");
         if (httpCode.Success && int.TryParse(httpCode.Groups[1].Value, out var code))
             return HttpError((HttpStatusCode)code);
-        if (error.Contains("drm") || error.Contains("sign in") || error.Contains("login") ||
+        if (error.Contains("drm") || error.Contains("sign in") || error.Contains("sign-in") || error.Contains("login") ||
+            error.Contains("captcha") || error.Contains("confirm you") && error.Contains("bot") || error.Contains("paywall") ||
             error.Contains("private video") || error.Contains("not available in your country") || error.Contains("members-only"))
             return new ResolveException(ResolveError.AccessDenied, "Видео требует входа, подписки или ограничено сайтом.");
         if (error.Contains("timed out") || error.Contains("timeout"))

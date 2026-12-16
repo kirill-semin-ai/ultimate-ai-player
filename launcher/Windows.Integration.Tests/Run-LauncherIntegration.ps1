@@ -46,6 +46,19 @@ $players = @(Get-ChildItem -LiteralPath $playerDirectory -Recurse -File -Filter 
 })
 if ($players.Count -ne 1) { throw 'Could not identify one exact 3.13.0 test installation containing both executables.' }
 
+$guardProbe = Start-Process -FilePath (Join-Path $players[0].Directory.FullName 'mpv.exe') `
+    -WorkingDirectory (Join-Path $PSScriptRoot '../..') -NoNewWindow -PassThru `
+    -ArgumentList '--no-config', '--idle=yes', '--ao=null', '--vo=null', '--script=tests/Test-AdaptiveGuard.lua'
+try {
+    if (!$guardProbe.WaitForExit(20000)) {
+        $guardProbe.Kill($true)
+        throw 'The adaptive filter lifecycle regression timed out in the pinned mpv runtime.'
+    }
+    if ($guardProbe.ExitCode -ne 0) { throw 'Adaptive filter lifecycle regression failed.' }
+} finally {
+    $guardProbe.Dispose()
+}
+
 $ffmpeg = @(Get-ChildItem -LiteralPath $ffmpegDirectory -Recurse -File -Filter ffmpeg.exe)
 if ($ffmpeg.Count -ne 1) { throw 'Could not identify one verified FFmpeg executable.' }
 $assets = [IO.Directory]::CreateDirectory((Join-Path $root 'media')).FullName

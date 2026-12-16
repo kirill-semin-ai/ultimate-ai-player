@@ -24,6 +24,9 @@ internal sealed partial class PlayerSession
             ? "UltimateAIPlayer-" + Guid.NewGuid().ToString("N")
             : Path.Combine(sessionRoot, "mpv-" + Guid.NewGuid().ToString("N")[..8] + ".sock");
         using var process = new Process { StartInfo = StartInfo(name, media.IsLocal, proxy, settings.Quality) };
+        await using var presentationRate = PresentationRate.TryCreate(settings.MeasureOutputFps);
+        if (presentationRate is not null)
+            process.StartInfo.ArgumentList.Add("--dump-stats=" + presentationRate.PipePath);
         var state = new RunState(resume, media.IsLocal);
         var stage = "process.start";
         MpvIpc? peer = null;
@@ -34,6 +37,7 @@ internal sealed partial class PlayerSession
         try
         {
             process.Start();
+            presentationRate?.Start(process.Id);
             Trace("process.started");
             stage = "ipc.connect";
             await using var ipc = await ConnectPlayerAsync(process, name, cancellationToken);
@@ -83,7 +87,7 @@ internal sealed partial class PlayerSession
             try
             {
                 return await MonitorAsync(ipc, media, candidate, hasAnime, process, state, settings, progress,
-                    controller, tracksLifetime.Token);
+                    controller, presentationRate, tracksLifetime.Token);
             }
             finally
             {
@@ -319,7 +323,7 @@ internal sealed partial class PlayerSession
 
     private async Task<PlaybackResult> MonitorAsync(MpvIpc ipc, ResolvedMedia media, MediaCandidate candidate,
         bool hasAnime, Process process, RunState state, PlayerSettings settings, IProgress<PlaybackUpdate> progress,
-        PlaybackController? controller, CancellationToken cancellationToken)
+        PlaybackController? controller, PresentationRate? presentationRate, CancellationToken cancellationToken)
     {
         var timer = Stopwatch.StartNew();
         var requested = ActiveProfile.Original;
@@ -335,7 +339,11 @@ internal sealed partial class PlayerSession
             {
                 switch (MpvObservation.String(message, "event"))
                 {
+                    case "seek":
+                        adaptiveCinema?.InvalidateObservation();
+                        break;
                     case "start-file":
+                        adaptiveCinema?.InvalidateObservation();
                         Trace("media.start-file");
                         break;
                     case "shutdown":
@@ -446,7 +454,10 @@ internal sealed partial class PlayerSession
                 var approved = PlaybackPolicy.Select(aiDisabled ? PlaybackMode.Original : mode, observation.Source, cinemaAvailable, hasAnime);
                 var display = settings.AiTarget == AiTargetResolution.Auto ? PlaybackDisplay.ForProcess(process) : null;
                 var renderPlan = AdaptiveRendering.Plan(settings.AiTarget, approved, display);
-                var variant = adaptiveCinema?.Configuration(renderPlan) ?? 0;
+                var variant = observation.AdaptiveFailed ? 0 : adaptiveCinema?.Configuration(renderPlan) ?? 0;
+                if (variant != 0 && variant == requestedVariant && requestedInput == (observation.Source.Width, observation.Source.Height) &&
+                    adaptiveCinema!.RejectMismatchedOutput(observation, renderPlan, Environment.TickCount64))
+                    variant = 0;
                 if (variant == 0 && renderPlan.ResizePercent < 100)
                     renderPlan = AdaptiveRendering.Plan(AiTargetResolution.Maximum, approved, null) with { Target = renderPlan.Target };
                 var decision = renderPlan.Decision;
@@ -454,6 +465,7 @@ internal sealed partial class PlayerSession
                 if (decision.Profile != requested || requestedVariant != variant || requestedInput != input)
                 {
                     requested = decision.Profile;
+                    adaptiveCinema?.InvalidateObservation();
                     requestedVariant = variant;
                     requestedInput = input;
                     await ipc.SendAsync(cancellationToken, "script-message-to", "ultimate_ai_session", "profile",
@@ -475,9 +487,25 @@ internal sealed partial class PlayerSession
                     status = "Оригинал · пользовательский профиль аниме недоступен";
                 if (state.Buffering is not null)
                     status = "Буферизация интернет-потока";
+                var rendering = observation.DescribeRendering(renderPlan, settings.AiTarget, aiDisabled);
+                if (adaptiveCinema?.ObservedStages(variant, observation, renderPlan) is { } stages)
+                    rendering += Environment.NewLine + stages;
+                double? presented = null;
+                if (settings.MeasureOutputFps)
+                {
+                    if (!observation.UserPaused && !observation.PausedForCache && presentationRate?.FramesPerSecond() is { } rate)
+                    {
+                        var driver = await ipc.PropertyAsync("current-vo", cancellationToken);
+                        if (driver.ValueKind == JsonValueKind.String && driver.GetString() is "gpu" or "gpu-next" or "direct3d" or "sdl")
+                            presented = rate;
+                    }
+                    rendering += Environment.NewLine + (presented is { } fps
+                        ? $"Измеренная частота видеовывода (VO) · {fps:0.##} FPS"
+                        : "Частота видеовывода (VO) · пока нет измерения.");
+                }
                 progress.Report(new PlaybackUpdate(status, media.Title, quality, observation.Actual,
                     decision.Expected, state.Position, Started: true, DurationSeconds: state.Duration, Tracks: observation.Tracks,
-                    RenderingDetails: observation.DescribeRendering(renderPlan, settings.AiTarget, aiDisabled)));
+                    RenderingDetails: rendering, PresentedFps: presented));
             }
             await Task.Delay(state.Loaded ? 400 : 100, cancellationToken);
         }

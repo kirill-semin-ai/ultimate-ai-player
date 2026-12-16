@@ -12,6 +12,7 @@ local original = 'Original'
 local requested = original
 local cinema_filter = config.cinemaFilter
 local adaptive_width, adaptive_height
+local adaptive_failed = false
 local active = original
 local disabled = false
 local started_file = false
@@ -56,7 +57,14 @@ local function reset()
     return true
 end
 
-local function disable_ai()
+local function disable_ai(retry_full)
+    if retry_full and adaptive_width and not adaptive_failed then
+        adaptive_failed = true
+        mp.set_property_bool('user-data/ultimate-ai/adaptive-failed', true)
+        cinema_filter, adaptive_width, adaptive_height = config.cinemaFilter, nil, nil
+        reset()
+        return
+    end
     disabled = true
     mp.set_property_bool(ai_failed_property, true)
     reset()
@@ -101,7 +109,7 @@ local function refresh()
     end
     if active == requested and #filters == 1 and same_filter(filters[1], expected) then return end
     if active == requested or #filters ~= 0 then
-        disable_ai()
+        disable_ai(#filters == 0)
         return
     end
     if not reset() then return end
@@ -116,7 +124,7 @@ local function refresh()
         end
     end
     if not mp.set_property_native('vf', { expected }) then
-        disable_ai()
+        disable_ai(true)
         return
     end
     active = requested
@@ -144,7 +152,7 @@ mp.register_script_message('profile', function(value, variant, width, height)
     if value == 'CinemaBalanced' and config.cinemaFilter then
         local current = config.cinemaFilter
         local w, h
-        if variant and variant ~= '0' then
+        if variant and variant ~= '0' and not adaptive_failed then
             if not variant:match('^[1-9]%d?$') or tonumber(variant) > 32 or
                 type(current.params.conf) ~= 'string' then return end
             w, h = tonumber(width), tonumber(height)
@@ -153,6 +161,7 @@ mp.register_script_message('profile', function(value, variant, width, height)
             for k, v in pairs(current.params) do params[k] = v end
             -- Only numbered variants of this session's verified configuration.
             params.conf = params.conf .. '.' .. variant
+            params.stats = params.stats .. '.' .. variant
             current = {name=current.name, label=current.label, enabled=true, params=params}
         end
         if active == value and cinema_filter.params.conf ~= current.params.conf then
@@ -167,6 +176,7 @@ mp.register_script_message('profile', function(value, variant, width, height)
     end
 end)
 
+mp.set_property_bool('user-data/ultimate-ai/adaptive-failed', false)
 mp.set_property_bool(ai_failed_property, false)
 mp.set_property_bool(guard_fatal_property, false)
 if reset() then

@@ -190,16 +190,7 @@ public sealed class GuardedMediaProxy : IDisposable
                     // origin that disconnects without ever sending a response.
                     await serverStream.WriteAsync(Encoding.Latin1.GetBytes(request.Header!), setup);
                     await CopyBodyAsync(clientStream, serverStream, request.BodyBytes, setup);
-                    var prefix = await ReadResponsePrefixAsync(serverStream, setup);
-                    var head = Encoding.Latin1.GetString(prefix.Span);
-                    var lines = head[..head.IndexOf("\r\n\r\n", StringComparison.Ordinal)].Split("\r\n");
-                    var status = lines[0].Split(' ', 3);
-                    if (status.Length > 1 && status[1] == "429")
-                    {
-                        var retry = lines.Skip(1).FirstOrDefault(line => line.StartsWith("Retry-After:", StringComparison.OrdinalIgnoreCase));
-                        RecordRateLimit(request.Target, retry?["Retry-After:".Length..].Trim(), TimeSpan.FromSeconds(1));
-                    }
-                    await clientStream.WriteAsync(prefix, ct);
+                    await RelayResponseHeadersAsync(serverStream, clientStream, request.Target, setup);
                     replied = true;
                     await serverStream.CopyToAsync(clientStream, ct);
                 }
@@ -316,22 +307,42 @@ public sealed class GuardedMediaProxy : IDisposable
 
     private static ResolveException InvalidRequest() => new(ResolveError.InvalidInput, "Некорректный запрос прокси.");
 
-    private static async Task<ReadOnlyMemory<byte>> ReadResponsePrefixAsync(Stream stream, CancellationToken ct)
+    private async Task RelayResponseHeadersAsync(Stream server, Stream client, Uri origin, CancellationToken ct)
     {
-        // Forward any body bytes read alongside the header exactly once.
         var bytes = new byte[MaxHeaders];
         var count = 0;
-        while (count < bytes.Length)
+        while (true)
         {
-            var read = await stream.ReadAsync(bytes.AsMemory(count, Math.Min(8192, bytes.Length - count)), ct);
-            if (read == 0)
-                break;
-            var start = Math.Max(0, count - 3);
-            count += read;
-            if (bytes.AsSpan(start, count - start).IndexOf("\r\n\r\n"u8) >= 0)
-                return bytes.AsMemory(0, count);
+            var end = bytes.AsSpan(0, count).IndexOf("\r\n\r\n"u8);
+            if (end < 0 && count < bytes.Length)
+            {
+                var read = await server.ReadAsync(bytes.AsMemory(count, Math.Min(8192, bytes.Length - count)), ct);
+                if (read == 0)
+                    throw new IOException("Incomplete origin response headers.");
+                count += read;
+                continue;
+            }
+
+            // A read may contain 103 + final headers + initial body bytes.
+            var headers = Encoding.Latin1.GetString(bytes, 0, end < 0 ? count : end).Split("\r\n");
+            var status = headers[0].Split(' ', 3, StringSplitOptions.RemoveEmptyEntries);
+            var code = status.Length > 1 && int.TryParse(status[1], out var parsed) ? parsed : 0;
+            if (code == 429)
+            {
+                var retry = headers.Skip(1).FirstOrDefault(line => line.StartsWith("Retry-After:", StringComparison.OrdinalIgnoreCase));
+                RecordRateLimit(origin, retry?["Retry-After:".Length..].Trim(), TimeSpan.FromSeconds(1));
+            }
+            if (end < 0 || code is < 100 or >= 200 or 101)
+            {
+                await client.WriteAsync(bytes.AsMemory(0, count), ct);
+                return;
+            }
+
+            var consumed = end + 4;
+            await client.WriteAsync(bytes.AsMemory(0, consumed), ct);
+            count -= consumed;
+            Buffer.BlockCopy(bytes, consumed, bytes, 0, count);
         }
-        throw new IOException("Incomplete origin response headers.");
     }
 
     private static async Task<string> ReadHeaderAsync(Stream stream, CancellationToken ct)

@@ -41,6 +41,11 @@ internal static class Program
                 "Use the verified installed mpv-AnimeJaNai 3.13.0 distribution.");
             Console.WriteLine("Player distribution: mpv-AnimeJaNai 3.13.0.");
             AdaptiveSessionCases.Verify();
+            Check(PresentationRate.TryReadFlip("123 end video-flip\r"u8, out var stamp) && stamp == 123 &&
+                PresentationRate.TryReadFlip("123 end video-flip"u8, out _) &&
+                !PresentationRate.TryReadFlip("123 start video-flip"u8, out _) &&
+                !PresentationRate.TryReadFlip("12345678901234567890 end video-flip"u8, out _),
+                "Presentation statistics must count valid completed flip timestamps only.");
             using var viewport = JsonDocument.Parse("""{"w":1920,"h":1080,"ml":0,"mr":0,"mt":140,"mb":140}""");
             Check(MpvObservation.ViewportRaster(viewport.RootElement) == new VideoRaster(1920, 800) &&
                 MpvObservation.ViewportRaster(default) is null,
@@ -163,12 +168,15 @@ internal static class Program
             settings, Path.Combine(Path.GetDirectoryName(fixture)!, "track-fixture.mkv")));
         await RunCase("Manual player quit", () => PlaybackConvenience.VerifyQuitAsync(sessions, settings, fixture));
         await RunCase("Close visible mpv.net window", () =>
-            PlaybackConvenience.VerifyWindowOrProcessExitAsync(sessions, settings, fixture, crash: false, VerifyPlayerDisplay));
+            PlaybackConvenience.VerifyWindowOrProcessExitAsync(sessions, settings,
+                Path.Combine(Path.GetDirectoryName(fixture)!, "seek-fixture.mp4"), crash: false, VerifyPlayerDisplay));
         await RunCase("Unexpected mpv process death", () =>
             PlaybackConvenience.VerifyWindowOrProcessExitAsync(sessions, settings, fixture, crash: true));
         await RunCase("Buffered and unbuffered HTTP seeks", () =>
             PlaybackConvenience.VerifyHttpSeeksAsync(sessions, settings, server));
         var recoveryFixture = Path.Combine(Path.GetDirectoryName(fixture)!, "recovery-fixture.mp4");
+        await RunCase("HTTP 429 during actual media GET", () =>
+            PlaybackConvenience.VerifyTransferLimitAsync(sessions, settings, recoveryFixture));
         await RunCase("Recovery after network interruption", () =>
             PlaybackConvenience.VerifyRecoveryAsync(sessions, settings, recoveryFixture, cancelRecovery: false));
         await RunCase("Cancellation during network recovery", () =>

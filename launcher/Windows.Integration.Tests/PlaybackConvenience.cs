@@ -79,7 +79,7 @@ internal static class PlaybackConvenience
             Connected: ipc => connected.TrySetResult(ipc));
         var app = new PlayerApplication(new UniversalLinkResolver(), GuardedMediaProxy.Start, options);
         var updates = new ProgressLog();
-        var playing = app.PlayAsync(new PlaybackRequest(fixture, settings), updates, deadline.Token);
+        var playing = app.PlayAsync(new PlaybackRequest(fixture, settings with { MeasureOutputFps = !crash }), updates, deadline.Token);
         try
         {
             await updates.WaitForAsync(update => update.Started && update.PositionSeconds >= 0.35, playing, deadline.Token);
@@ -102,6 +102,11 @@ internal static class PlaybackConvenience
                 throw new InvalidOperationException("Unexpected process death was treated as normal completion.");
             }
 
+            var measured = await updates.WaitForAsync(update => update.PresentedFps is > 0 &&
+                update.RenderingDetails?.Contains("FPS", StringComparison.Ordinal) == true, playing, deadline.Token);
+            Program.Check(measured.PresentedFps is <= 500,
+                "No credible presentation interval was measured in the opted-in visible-output session.");
+            Console.WriteLine($"PASS opt-in video output statistics observed real D3D WARP flips at {measured.PresentedFps:F2} FPS.");
             player.Refresh();
             verifyDisplay?.Invoke(player);
             Program.Check(player.MainWindowHandle != IntPtr.Zero && player.CloseMainWindow(),
@@ -218,6 +223,20 @@ internal static class PlaybackConvenience
         Program.Check(afterRecovery?.PositionSeconds >= recovery.PositionSeconds - 0.5,
             "The new mpv process started at the beginning of the interrupted video.");
         Console.WriteLine("PASS truncated HTTP stream re-resolves once, resumes from observed position, and finishes naturally.");
+    }
+
+    internal static async Task VerifyTransferLimitAsync(string data, PlayerSettings settings, string fixture)
+    {
+        var file = Path.GetFileName(fixture);
+        using var server = new MediaFixtureServer(Path.GetDirectoryName(fixture)!, rateLimitedMedia: file);
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(40));
+        var app = TestApp(data, new NetworkAddressPolicy(IPAddress.IsLoopback));
+        var progress = new ProgressLog();
+        var complete = await app.PlayAsync(new PlaybackRequest(server.Address(file), settings), progress, timeout.Token);
+        Program.Check(complete.Kind == PlaybackEndKind.NaturalEnd && server.ObservedRetryAfter && server.Downloads(file) > 0 &&
+            progress.Snapshots().Any(snapshot => snapshot.Started && snapshot.PositionSeconds >= 0.5),
+            "A native media GET failed to recover from HTTP 429 or repeated a request before Retry-After.");
+        Console.WriteLine("PASS native mpv received a transfer-time HTTP 429 and playback recovered without early origin requests.");
     }
 
     internal static async Task VerifySignedRefreshAsync(string data, PlayerSettings settings, string fixture)

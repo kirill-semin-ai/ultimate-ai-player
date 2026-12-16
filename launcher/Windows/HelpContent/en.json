@@ -96,7 +96,7 @@
           "details": [
             "Auto reads the current physical pixel mode of the display containing the mpv video window and follows it across monitors. Full processing is retained until Windows reports the display.",
             "For 23.976–24 FPS cinema, SPAN scales 2× first. If the result exceeds the selected bounds, the experimental chain resizes it before RIFE 4.26 Heavy. Cadence stays at 2:1. Eligible 25/30 FPS cinema retains source cadence and full SPAN upscaling. Anime uses your installed slot.",
-            "Technical details on Home show source size and FPS, planned stage sizes, observed filter output and the visible video area in the window. mpv estimates filter FPS from frame timestamps. To measure actual VO presentation rate on your GPU, run the local Benchmark.ps1 comparison with -CompareCinemaQhd."
+            "Technical details on Home show source size and FPS, planned stage sizes, observed filter output and the visible video area in the window. mpv estimates filter FPS from frame timestamps. Enable Measure actual FPS (Измерять фактические FPS) before playback to see a two-second rolling rate of completed video output flips. The rate is unavailable while paused or when the output supplies no events. For a longer comparison, run the local Benchmark.ps1 comparison with -CompareCinemaQhd."
           ]
         }
       ]

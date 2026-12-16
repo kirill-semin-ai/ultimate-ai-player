@@ -24,13 +24,18 @@ internal sealed class OriginRateLimits
     {
         var now = DateTimeOffset.UtcNow;
         var until = now + minimum;
-        if (RetryConditionHeaderValue.TryParse(retryAfter, out var header))
+        if (!string.IsNullOrEmpty(retryAfter) && retryAfter.All(char.IsAsciiDigit))
         {
-            var proposed = header.Date ?? (header.Delta > DateTimeOffset.MaxValue - now
-                ? DateTimeOffset.MaxValue : now + header.Delta!.Value);
-            if (proposed > until)
-                until = proposed;
+            // Retry-After delta-seconds has no upper bound in HTTP.
+            var latest = DateTimeOffset.MaxValue - now;
+            if (!long.TryParse(retryAfter, NumberStyles.None, CultureInfo.InvariantCulture, out var seconds) ||
+                seconds >= latest.TotalSeconds)
+                until = DateTimeOffset.MaxValue;
+            else if (seconds > minimum.TotalSeconds)
+                until = now.AddSeconds(seconds);
         }
+        else if (RetryConditionHeaderValue.TryParse(retryAfter, out var header) && header.Date > until)
+            until = header.Date.Value;
         var key = target.GetLeftPart(UriPartial.Authority);
         lock (deadlines)
         {

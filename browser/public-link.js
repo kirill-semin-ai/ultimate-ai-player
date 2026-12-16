@@ -1,5 +1,18 @@
 "use strict";
 
+function uaiCredentialPath(rawPath) {
+    let path = rawPath;
+    // Only inspect a decoded copy. Keep the selected public URL byte-for-byte intact.
+    for (let i = 0; i < 3 && /%[0-9a-f]{2}/iu.test(path); i++) {
+        path = path.replace(/%([0-9a-f]{2})/giu, (_, hex) => String.fromCharCode(parseInt(hex, 16)));
+    }
+    if (/%[0-9a-f]{2}/iu.test(path)) return true;
+    const named = /(?:^|[/?#;&~])(?:auth(?:orization)?|(?:access[-_]?|refresh[-_]?)?token|session(?:[-_]?id)?|jwt|sig(?:nature)?|hmac|hdnea|hdnts|api[-_]?key|policy)(?:[=:/])[^/?#;&~]+/iu;
+    const cdnSignature = /(?:^|\/)s--[a-z0-9_-]+--(?:\/|$)/iu;
+    const jwt = /(?:^|[/?#;&~=])eyJ[\w-]+\.[\w-]+\.[\w-]+(?:$|[^\w-])/u;
+    return named.test(path) || cdnSignature.test(path) || jwt.test(path);
+}
+
 // Runs in the extension and in an isolated world for a single user gesture.
 // The launcher's DNS, redirect and connection checks still apply to each request.
 function uaiPublicUrl(value, media = false) {
@@ -7,7 +20,8 @@ function uaiPublicUrl(value, media = false) {
         /[\\\s\p{Cc}\p{Cf}]|%0[0ad]/iu.test(value)) return null;
     try {
         const url = new URL(value);
-        if (!/^https?:$/u.test(url.protocol) || url.username || url.password || url.port === "0") return null;
+        if (!/^https?:$/u.test(url.protocol) || url.username || url.password || url.port === "0" ||
+            uaiCredentialPath(url.pathname)) return null;
         const host = url.hostname.toLowerCase().replace(/\.$/u, "");
         if (host.startsWith("[")) {
             if (!/^\[[23]/u.test(host)) return null;

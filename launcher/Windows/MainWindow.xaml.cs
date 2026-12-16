@@ -324,6 +324,7 @@ public partial class MainWindow : Window
                 var settings = _state.Settings with
                 {
                     Mode = episode is not null ? _queue.Mode : ModeInput.SelectedValue is PlaybackMode mode ? mode : _state.Settings.Mode,
+                    MeasureOutputFps = MeasureOutputFpsInput.IsChecked == true,
                     AiTarget = AiTargetInput.SelectedValue is AiTargetResolution target ? target : _state.Settings.AiTarget,
                     Quality = episode is not null ? _queue.Quality : QualityInput.SelectedValue is VideoQuality quality ? quality : _state.Settings.Quality
                 };
@@ -552,6 +553,7 @@ public partial class MainWindow : Window
     private void SetBusyButtons()
     {
         var busy = _playbackCancellation is not null || _diagnosticCancellation is not null || _queueCancellation is not null;
+        MeasureOutputFpsInput.IsEnabled = _playbackCancellation is null && !_closing;
         WatchButton.IsEnabled = !busy && !_closing && !string.IsNullOrWhiteSpace(SourceInput.Text);
         CancelButton.IsEnabled = _playbackCancellation is { IsCancellationRequested: false };
         OpenBrowserButton.IsEnabled = PlayerApplication.BrowserUri(SourceInput.Text.Trim()) is not null;

@@ -15,14 +15,24 @@ internal sealed class MediaFixtureServer : IDisposable
     private readonly ConcurrentDictionary<string, byte> _requested = new();
     private readonly ConcurrentQueue<(string Path, bool Range)> _downloads = new();
     private readonly Task _accepting;
+    private readonly string? _rateLimitedMedia;
+    private readonly object _rateLock = new();
+    private DateTimeOffset? _retryAt;
+    private int _earlyRequests;
+
+    public bool ObservedRetryAfter
+    {
+        get { lock (_rateLock) return _retryAt is not null && _earlyRequests == 0; }
+    }
 
     public IEnumerable<string> RequestedFiles => _requested.Keys;
 
     public int Downloads(string file, bool rangesOnly = false) =>
         _downloads.Count(item => item.Path == "/" + file && (!rangesOnly || item.Range));
 
-    public MediaFixtureServer(string assets)
+    public MediaFixtureServer(string assets, string? rateLimitedMedia = null)
     {
+        _rateLimitedMedia = rateLimitedMedia is null ? null : "/" + rateLimitedMedia;
         _files = Directory.EnumerateFiles(assets, "*", SearchOption.AllDirectories)
             .ToDictionary(file => "/" + Path.GetRelativePath(assets, file).Replace('\\', '/'), File.ReadAllBytes);
         _files["/watch.html"] = "<!doctype html><iframe src='/embed/player.html'></iframe>"u8.ToArray();
@@ -66,6 +76,12 @@ internal sealed class MediaFixtureServer : IDisposable
                     if (header.StartsWith("Range: bytes=", StringComparison.OrdinalIgnoreCase))
                         range = header[13..].Trim();
 
+                if (path == _rateLimitedMedia && LimitFirstDownload(method))
+                {
+                    await stream.WriteAsync("HTTP/1.1 429 Too Many Requests\r\nRetry-After: 2\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"u8.ToArray(), cancellationToken);
+                    return;
+                }
+
                 if (method == "GET")
                 {
                     _requested.TryAdd(path, 0);
@@ -100,6 +116,22 @@ internal sealed class MediaFixtureServer : IDisposable
             }
             catch (IOException) { }
             catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { }
+        }
+    }
+
+    private bool LimitFirstDownload(string method)
+    {
+        lock (_rateLock)
+        {
+            if (_retryAt.HasValue)
+            {
+                if (DateTimeOffset.UtcNow >= _retryAt.Value) return false;
+                _earlyRequests++;
+                return true;
+            }
+            if (method != "GET") return false;
+            _retryAt = DateTimeOffset.UtcNow.AddSeconds(2);
+            return true;
         }
     }
 

@@ -10,6 +10,8 @@ internal sealed record MpvObservation(
     IReadOnlyList<PlaybackTrack>? Tracks = null, bool UserPaused = false, VideoRaster? Viewport = null,
     int? DroppedByVo = null, int? DroppedByDecoder = null)
 {
+    public bool AdaptiveFailed { get; init; }
+
     public string Actual => PlaybackDecision.Describe(OutputWidth, OutputHeight, OutputFps);
 
     public bool Confirms(PlaybackDecision decision) => decision.Profile == Profile &&
@@ -25,7 +27,7 @@ internal sealed record MpvObservation(
         string[] names = ["video-dec-params", "video-params", "track-list", "container-fps",
             "video-out-params", "estimated-vf-fps", "time-pos", "user-data/ultimate-ai/profile",
             "user-data/ultimate-ai/ai-failed", "user-data/ultimate-ai/guard-fatal", "duration", "seekable", "paused-for-cache", "pause",
-            "osd-dimensions", "frame-drop-count", "decoder-frame-drop-count"];
+            "osd-dimensions", "frame-drop-count", "decoder-frame-drop-count", "user-data/ultimate-ai/adaptive-failed"];
         var values = await Task.WhenAll(names.Select(name => ipc.PropertyAsync(name, cancellationToken)));
         var raw = values[0];
         var resolved = values[1];
@@ -43,7 +45,7 @@ internal sealed record MpvObservation(
                 Get(track, "external").ValueKind == JsonValueKind.True),
             Number(values[10]) is { } duration && duration > 0 ? duration : null, Boolean(values[11]),
             Boolean(values[12]) == true, PlaybackTracks.Parse(tracks), Boolean(values[13]) == true,
-            ViewportRaster(values[14]), Counter(values[15]), Counter(values[16]));
+            ViewportRaster(values[14]), Counter(values[15]), Counter(values[16])) { AdaptiveFailed = Boolean(values[17]) == true };
     }
 
     private static int? Counter(JsonElement value) =>
@@ -87,7 +89,6 @@ internal sealed record MpvObservation(
         details.Add($"После фильтров mpv (оценка FPS) · {Actual}");
         details.Add($"Видимое видео в окне вывода · {Viewport?.ToString() ?? "неизвестно"}");
         details.Add($"Пропуски · видеовывод {DroppedByVo?.ToString() ?? "—"} · декодер {DroppedByDecoder?.ToString() ?? "—"}");
-        details.Add("Фактическая частота вывода на экран · нет замера. Частоту VO измеряет локальный бенчмарк.");
         return string.Join(Environment.NewLine, details);
     }
 

@@ -32,6 +32,24 @@ internal static class AdaptiveSessionCases
             }
             if (session.Configuration(AdaptiveRendering.Plan(AiTargetResolution.Maximum, approved, null)) != 0)
                 throw new InvalidDataException("Maximum quality must use the complete approved profile.");
+            const string stats = "Original Video Resolution: 1920x1080;    Original Video FPS: 24.000\n" +
+                "1. Applied Model: 2xLiveActionV1_SPAN_490000;    New Video Resolution: 3840x2160\n" +
+                "2. Applied Resize Factor Before Upscale: 66.6667%;    New Video Resolution: 2560x1440\n" +
+                "3. Padded to 2560x1472, applied RIFE v4262 Interpolation 2.000x, cropped back to 2560x1440;    New Video FPS: 48.000\n";
+            var source = new VideoSource(1920, 1080, 24, VideoColor.Sdr);
+            var observed = AdaptiveCinemaSession.ParseStages(stats, source, qhd);
+            if (observed is null || !observed.Contains("2560×1472", StringComparison.Ordinal) ||
+                AdaptiveCinemaSession.ParseStages(stats, source, fullHd) is not null ||
+                AdaptiveCinemaSession.ParseStages(stats, source with { Width = 1280 }, qhd) is not null)
+                throw new InvalidDataException("libaji evidence must agree with the active source and configured stages.");
+            var mismatched = new MpvObservation(source, 3840, 2160, 48, 1, ActiveProfile.CinemaBalanced);
+            if (session.RejectMismatchedOutput(mismatched, qhd, 1000) ||
+                session.RejectMismatchedOutput(mismatched, qhd, 10000) ||
+                session.RejectMismatchedOutput(mismatched with { UserPaused = true }, qhd, 11000) ||
+                session.RejectMismatchedOutput(mismatched with { Position = 3 }, qhd, 12000) ||
+                !session.RejectMismatchedOutput(mismatched with { Position = 6 }, qhd, 20100) ||
+                session.Configuration(qhd) != 0)
+                throw new InvalidDataException("Only persistent mismatched output on advancing frames should disable the adaptive configuration.");
             Console.WriteLine("PASS immutable QHD/FHD session slots contain only a pre-RIFE resize. Maximum and owner slots preserved.");
         }
         finally

@@ -20,7 +20,7 @@ Automatic enables CinemaBalanced for suitable SDR sources. Select Anime AI for y
 
 Source quality selects a format offered by the site. Auto prefers the highest available resolution. The resolver can also read public HTML video sources and embedded players. The optional browser extension lets you choose a video on the active page or send the page itself. DRM, access restrictions and browser-only media URLs limit which sources can be opened. [Browser integration](docs/BROWSER.md)
 
-AI target resolution is independent of source quality and playback mode. Maximum quality uses the full chain. Auto follows the physical display containing the playback window. For eligible cinema interpolation, Full HD and QHD can reduce the raster between SPAN 2× and RIFE Heavy. SPAN still produces a 4K frame from 1080p video. The experimental path preserves the aspect ratio. Hardware performance and visual quality require local measurements. [Hardware comparison](benchmarks/README.md)
+AI target resolution is independent of source quality and playback mode. Maximum quality uses the full chain. Auto follows the physical display containing the playback window. For eligible cinema interpolation, Full HD and QHD can reduce the raster between SPAN 2× and RIFE Heavy. SPAN still produces a 4K frame from 1080p video. The experimental path preserves the aspect ratio. Enable «Измерять фактические FPS» before playback to sample completed video output flips. Hardware performance and visual quality require local measurements. [Hardware comparison](benchmarks/README.md)
 
 ## Playback and updates
 

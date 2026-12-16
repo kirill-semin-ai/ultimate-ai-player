@@ -7,7 +7,7 @@ namespace UltimateAiPlayer.Network;
 internal static class MediaFormats
 {
     private sealed record Format(string Url, int? Width, int? Height, double? Fps, double? Bitrate,
-        double? AudioBitrate, bool HasVideo, bool HasAudio, IReadOnlyDictionary<string, string> Headers, int Index)
+        double? AudioBitrate, bool HasVideo, bool HasAudio, bool HasHdr, IReadOnlyDictionary<string, string> Headers, int Index)
     {
         public int Tier => ResolutionTier(Width, Height);
     }
@@ -56,6 +56,7 @@ internal static class MediaFormats
 
         var video = ByQuality(items.Where(item => item.HasVideo && (item.HasAudio || audio.Length != 0)),
                 quality, item => item.Tier)
+            .ThenByDescending(item => quality == VideoQuality.Auto && item.HasHdr)
             .ThenByDescending(item => item.Fps ?? 0)
             .ThenByDescending(item => item.Bitrate ?? 0).ThenByDescending(item => item.Index);
 
@@ -99,8 +100,12 @@ internal static class MediaFormats
         if (!hasVideo && !hasAudio)
             return null;
         return new Format(url, width, height, Positive(item, "fps"), Positive(item, "tbr"), Positive(item, "abr"),
-            hasVideo, hasAudio, Headers(rootHeaders, Get(item, "http_headers")), index);
+            hasVideo, hasAudio, IsHdr(String(item, "dynamic_range")), Headers(rootHeaders, Get(item, "http_headers")), index);
     }
+
+    // Recognized yt-dlp dynamic_range values. Resolution and the existing stream compatibility checks apply first.
+    private static bool IsHdr(string? range) => range?.ToUpperInvariant() is
+        "HDR" or "HDR10" or "HDR10+" or "HDR12" or "HLG" or "DV" or "PQ";
 
     private static IReadOnlyDictionary<string, string> Headers(JsonElement common, JsonElement stream)
     {
