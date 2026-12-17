@@ -277,4 +277,4 @@ async function main() {
 }
 
 if (require.main === module) main().catch(error => { console.error(error.message); process.exitCode = 1; });
-module.exports = { avcMime, byteRange, createFixtureServer, indexFragments, timeFragments };
+module.exports = { avcMime, byteRange, createFixtureServer, fileChunks, indexFragments, prepareClip, timeFragments };

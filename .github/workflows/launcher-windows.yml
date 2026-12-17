@@ -2,7 +2,7 @@ name: Windows x64 launcher
 
 on:
   push:
-    branches: [main, feature/universal-mode-0.5.0, feature/universal-mode-adaptive]
+    branches: [main, feature/universal-mode-0.5.0, feature/universal-mode-adaptive, feature/universal-native-mirror]
     paths:
       - 'launcher/**'
       - 'browser/**'
@@ -28,7 +28,7 @@ permissions:
   contents: read
 
 env:
-  UAI_CI_VERSION: ${{ (github.ref_name == 'feature/universal-mode-0.5.0' || github.ref_name == 'feature/universal-mode-adaptive') && '0.5.0' || '0.4.1' }}
+  UAI_CI_VERSION: ${{ (github.ref_name == 'feature/universal-mode-0.5.0' || github.ref_name == 'feature/universal-mode-adaptive' || github.ref_name == 'feature/universal-native-mirror') && '0.5.0' || '0.4.1' }}
 
 jobs:
   build:
@@ -45,7 +45,7 @@ jobs:
       - name: Test the Chromium and Firefox source chooser
         run: node --test tests/browser-extension.test.cjs
       - name: Test the local MediaSource experiment fixture
-        run: node --test benchmarks/mse-probe/fixture.test.cjs benchmarks/mse-probe/native-fixture.test.cjs benchmarks/mse-model/webgpu-cinema.test.cjs
+        run: node --test benchmarks/mse-probe/fixture.test.cjs benchmarks/mse-probe/native-fixture.test.cjs benchmarks/mse-model/webgpu-cinema.test.cjs benchmarks/mse-mirror/server.test.cjs
       - name: Test benchmark telemetry on native Windows PowerShell 5.1
         shell: powershell
         run: |

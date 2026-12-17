@@ -23,6 +23,9 @@ internal static class Program
         if (args.Contains("--dump-single-json", StringComparer.Ordinal))
             return PlaybackConvenience.RunSyntheticExtractorAsync(args).GetAwaiter().GetResult();
 
+        if (args is ["--native-relay", ..])
+            return NativeRelayBenchmark.RunAsync(args[1..]).GetAwaiter().GetResult();
+
         var adaptiveOnly = args is ["--adaptive-playback-only", ..];
         if (adaptiveOnly)
             args = args[1..];
