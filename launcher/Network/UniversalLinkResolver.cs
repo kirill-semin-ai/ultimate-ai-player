@@ -203,7 +203,7 @@ public sealed class UniversalLinkResolver
         timer.CancelAfter(TimeSpan.FromSeconds(3));
         try
         {
-            var html = await HtmlVideoPage.FindAsync(source, quality, proxy, timer.Token, caller);
+            var html = await HtmlVideoPage.FindAsync(source, quality, proxy, timer.Token, caller, allowOpenGraph: false);
             if (html is { SourceChoices.Count: > 1 } && html.SourceChoices.Any(choice => choice.Candidates
                 .Any(option => extracted.Candidates.Any(candidate => candidate.Video == option.Video))))
                 return extracted with { SourceChoices = html.SourceChoices };

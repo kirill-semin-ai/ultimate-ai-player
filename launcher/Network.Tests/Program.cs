@@ -685,6 +685,7 @@ Add("Update checksum parser accepts only a single official asset hash", () =>
     ExpectReasonSync(ResolveError.Unsupported, () => DependencyManager.ReadChecksum($"{hash}  yt-dlp.exe\n{hash}  yt-dlp.exe\n"));
 });
 
+AddAsync("Open Graph is a confirmed anonymous HTTPS fallback for pages without players", OpenGraphChecks.RunAsync);
 tests.AddRange(PlaylistChecks.Tests());
 tests.AddRange(TransportChecks.Tests());
 var failures = 0;
