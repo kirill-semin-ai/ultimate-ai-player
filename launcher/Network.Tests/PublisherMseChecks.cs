@@ -21,10 +21,65 @@ internal static class PublisherMseChecks
     internal static IEnumerable<(string Name, Func<Task> Run)> Tests()
     {
         yield return ("Authored MediaSource plan offers a seekable and isolated anonymous lease", Ranges);
+        yield return ("Overlapping native seek ranges wait for an available bounded reader", ReaderTurnover);
         yield return ("HTML5 only offers an authored MediaSource plan declared on its own video", PageDeclaration);
         yield return ("Authored MediaSource plan rejects cross-origin, credentialed and malformed documents", RefusePlans);
         yield return ("Authored MediaSource plan and segment redirects are not followed", Redirects);
         yield return ("Authored MediaSource lease exposes no invalid, protected or mismatched part", RefuseParts);
+    }
+
+    private static async Task ReaderTurnover()
+    {
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        using var guard = new GuardedMediaProxy(Policy);
+        var token = timeout.Token;
+        var plan = PublisherMseManifest.Parse(new Uri("https://media.example" + Manifest), Plan().Bytes);
+        var tracks = PublisherMp4.ValidateInitialization(Parts[0]);
+        var lease = new PublisherMp4Lease(plan, guard, tracks, Parts[0], Parts[1], PublisherMp4.ValidateFragment(Parts[1], tracks));
+        var held = Enumerable.Range(0, 4).Select(_ => new RangeWriter()).ToArray();
+        var ranges = held.Select(writer => lease.ServeAsync("GET", "bytes=0-7", writer, token, () => { })).ToArray();
+        try
+        {
+            await Task.WhenAll(held.Select(writer => writer.Entered.Task)).WaitAsync(token);
+            using var abandoned = CancellationTokenSource.CreateLinkedTokenSource(token);
+            var cancelled = lease.ServeAsync("GET", "bytes=8-15", Stream.Null, abandoned.Token, () => { });
+            using var replacementBytes = new MemoryStream();
+            var replacement = lease.ServeAsync("GET", "bytes=8-15", replacementBytes, token, () => { });
+            Check(!replacement.IsCompleted && !cancelled.IsCompleted,
+                "A replacement seek must wait for an available reader.");
+            await abandoned.CancelAsync();
+            try { await cancelled; }
+            catch (OperationCanceledException) when (abandoned.IsCancellationRequested) { }
+            Check(cancelled.IsCanceled && !replacement.IsCompleted,
+                "A cancelled waiter must not release an occupied reader.");
+            held[0].Release.TrySetResult();
+            await replacement;
+            var reply = replacementBytes.ToArray();
+            Check(reply.AsSpan().StartsWith("HTTP/1.1 206 "u8) && reply.AsSpan()[^8..].SequenceEqual(Parts[0].AsSpan(8, 8)),
+                "The queued seek did not receive the exact verified byte range.");
+        }
+        finally
+        {
+            foreach (var writer in held)
+                writer.Release.TrySetResult();
+            await Task.WhenAll(ranges);
+            foreach (var writer in held)
+                writer.Dispose();
+            lease.Revoke();
+        }
+    }
+
+    private sealed class RangeWriter : MemoryStream
+    {
+        internal TaskCompletionSource Entered { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        internal TaskCompletionSource Release { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public override async ValueTask WriteAsync(ReadOnlyMemory<byte> buffer, CancellationToken cancellationToken = default)
+        {
+            Entered.TrySetResult();
+            await Release.Task.WaitAsync(cancellationToken);
+            await base.WriteAsync(buffer, cancellationToken);
+        }
     }
 
     private static async Task PageDeclaration()
@@ -84,7 +139,10 @@ internal static class PublisherMseChecks
 
         await ExpectRange(client, lease, new RangeHeaderValue(Parts[0].Length - 3, Parts[0].Length + 7),
             Parts[0].Length - 3, Parts[0].Length + 7, token);
+        Check(!guard.ReachedPublisherEnd(3), "Playback completion was accepted before the last fragment was validated.");
         await ExpectRange(client, lease, new RangeHeaderValue(Clip.Length - 9, null), Clip.Length - 9, Clip.Length - 1, token);
+        Check(!guard.ReachedPublisherEnd(0.1) && guard.ReachedPublisherEnd(3),
+            "A tail probe must not turn a short playback position into a natural end.");
         await ExpectRange(client, lease, new RangeHeaderValue(null, 13), Clip.Length - 13, Clip.Length - 1, token);
         await ExpectRange(client, lease, new RangeHeaderValue(1, 9), 1, 9, token);
 

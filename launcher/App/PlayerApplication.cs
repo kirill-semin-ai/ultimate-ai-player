@@ -194,9 +194,9 @@ public sealed class PlayerApplication
                 cancellationToken.ThrowIfCancellationRequested();
                 position = result.Position;
                 var published = candidate.Adaptive?.Kind == AdaptiveManifestKind.Mse;
-                if (published && (result.Failed || result.EndKind == PlaybackEndKind.NaturalEnd) &&
-                    proxy?.PublisherStreamFailure is { } publisherFailure)
+                if (published && PublishedInterruption(proxy!, result) is { } publisherFailure)
                 {
+                    position = result.LastObservedPosition ?? position;
                     interruption = publisherFailure;
                     break;
                 }
@@ -250,15 +250,19 @@ public sealed class PlayerApplication
                         var fallback = await session.RunOriginalFallbackAsync(resolved, playable, proxy?.ProxyUrl,
                             playbackSettings, result, progress, cancellationToken);
                         cancellationToken.ThrowIfCancellationRequested();
-                        if (published && (fallback.Failed || fallback.EndKind == PlaybackEndKind.NaturalEnd) &&
-                            proxy?.PublisherStreamFailure is { } fallbackPublisherFailure)
+                        if (published && PublishedInterruption(proxy!, fallback) is { } fallbackPublisherFailure)
                         {
-                            position = fallback.Position;
+                            position = fallback.LastObservedPosition ?? fallback.Position;
                             interruption = fallbackPublisherFailure;
                             break;
                         }
                         if (!fallback.Failed)
+                        {
+                            if (published && fallback.EndKind == PlaybackEndKind.NaturalEnd)
+                                progress.Report(new PlaybackUpdate("Просмотр завершён", resolved.Title,
+                                    PositionSeconds: fallback.Position, Started: true, DurationSeconds: fallback.Duration));
                             return new PlaybackCompletion(fallback.EndKind, fallback.Position, fallback.Duration);
+                        }
                         lastFailure = fallback.Failure ?? lastFailure;
                     }
                     if (lastFailure is not null)
@@ -335,6 +339,16 @@ public sealed class PlayerApplication
 
     private static ResolveException MissingSelectedSource() => new(ResolveError.NoFormats,
         "Выбранный видеоплеер на странице изменился. Запустите поиск снова и выберите источник.");
+
+    private static ResolveException? PublishedInterruption(GuardedMediaProxy proxy, PlaybackResult result)
+    {
+        if (!result.Failed && result.EndKind != PlaybackEndKind.NaturalEnd)
+            return null;
+        return proxy.PublisherStreamFailure ?? (result.EndKind == PlaybackEndKind.NaturalEnd &&
+            !proxy.ReachedPublisherEnd(result.LastObservedPosition ?? double.NaN)
+                ? new ResolveException(ResolveError.StreamInterrupted, "Опубликованный поток завершился до подтверждённого конца видео.")
+                : null);
+    }
 
     private static ResolveException? TransportFailure(GuardedMediaProxy proxy, PlaybackResult result, int nativeStatus)
     {

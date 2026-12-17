@@ -444,7 +444,8 @@ internal sealed partial class PlayerSession
                                 return state.Failed(Failure("MPV_REMOTE_EOF", "media.playback", "PrematureEndOfStream",
                                     "Интернет-поток завершился раньше известной длительности.", TrySource), canRecover: true);
                             // An unbounded live session gives no proof that a queued item finished.
-                            if (!media.IsLocal && !state.Seekable && !state.Duration.HasValue)
+                            if (!media.IsLocal && !state.Seekable && !state.Duration.HasValue &&
+                                candidate.Adaptive?.Kind != AdaptiveManifestKind.Mse)
                                 return state.Completed();
                             var completion = state.Completed(PlaybackEndKind.NaturalEnd);
                             if (candidate.Adaptive?.Kind != AdaptiveManifestKind.Mse)
@@ -667,7 +668,7 @@ internal sealed partial class PlayerSession
 
         public PlaybackResult Completed(PlaybackEndKind kind = PlaybackEndKind.Stopped) =>
             new(false, kind == PlaybackEndKind.NaturalEnd ? Duration ?? Position : Position,
-                EndKind: kind, Duration: Duration, Seekable: Seekable);
+                EndKind: kind, Duration: Duration, Seekable: Seekable, LastObservedPosition: Position);
 
         public PlaybackResult Failed(PlaybackFailure failure, bool canRecover) =>
             new(true, Position, failure, Duration: Duration, Seekable: Seekable, CanRecover: canRecover);
@@ -675,4 +676,5 @@ internal sealed partial class PlayerSession
 }
 
 internal sealed record PlaybackResult(bool Failed, double Position, PlaybackFailure? Failure = null, bool TryOriginal = false,
-    PlaybackEndKind EndKind = PlaybackEndKind.Stopped, double? Duration = null, bool Seekable = false, bool CanRecover = false);
+    PlaybackEndKind EndKind = PlaybackEndKind.Stopped, double? Duration = null, bool Seekable = false, bool CanRecover = false,
+    double? LastObservedPosition = null);

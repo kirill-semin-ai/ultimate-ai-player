@@ -119,7 +119,9 @@ internal static partial class NativeRelayBenchmark
         using var session = new PlayerSession(settings, new PlaybackTestOptions(DataDirectory: data, Connected: peer => connected.TrySetResult(peer)));
         var dependencies = new DependencyManager();
         await session.PrepareAsync(dependencies.FindExecutable("pwsh", settings.PlayerRoot), token);
-        var playback = session.RunAsync(media, candidate, proxy?.ProxyUrl, settings, 0, progress, token);
+        var httpFailures = new ConcurrentQueue<int>();
+        var playback = session.RunAsync(media, candidate, proxy?.ProxyUrl, settings, 0, progress, token,
+            onHttpFailure: proxy is null ? null : httpFailures.Enqueue);
         var samples = new List<Sample>();
         var trace = new FlipTrace();
         double? started = null;
@@ -196,6 +198,7 @@ internal static partial class NativeRelayBenchmark
             catch (OperationCanceledException) when (token.IsCancellationRequested) { }
         }
 
+        failure ??= proxy?.PublisherStreamFailure?.Reason.ToString();
         var span = samples.Count > 1 ? samples[^1].WallSeconds - samples[0].WallSeconds : 0;
         var success = failure is null && (stoppedAtWindowBoundary || completion is { Failed: false }) && span >= seconds * .98 &&
             samples.Count > 1 && samples[^1].Position - samples[0].Position >= seconds * .9 &&
@@ -207,6 +210,12 @@ internal static partial class NativeRelayBenchmark
             Success = success,
             Mode = publisherControl ? "publisher-control" : localControl ? "local-control" : "relay",
             Failure = failure ?? completion?.Failure?.Code ?? (success ? null : "window-incomplete"),
+            Completion = completion?.EndKind.ToString(),
+            CompletionPosition = completion?.Position,
+            CompletionDuration = completion?.Duration,
+            HttpFailures = httpFailures.ToArray(),
+            LastNetworkFailure = proxy?.LastNetworkFailure?.Reason.ToString(),
+            PublisherPartReads = origin?.RequestedFiles.Count(path => path.StartsWith("/publisher/part-", StringComparison.Ordinal)),
             Profile = active.ToString(),
             ClockStartUtc = clockStartUtc,
             StartSeconds = started,

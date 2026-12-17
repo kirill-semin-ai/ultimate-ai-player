@@ -7,7 +7,7 @@ namespace UltimateAiPlayer.Network;
 // Validate only complete hashed segments before any bytes are sent to mpv.
 internal static class PublisherMp4
 {
-    internal sealed record Track(bool Video, uint SampleDuration, uint SampleSize, uint SampleFlags);
+    internal sealed record Track(bool Video, uint Timescale, uint SampleDuration, uint SampleSize, uint SampleFlags);
     internal readonly record struct DecodeRange(ulong Start, ulong End);
     internal sealed record FragmentTiming(uint Sequence, IReadOnlyDictionary<uint, DecodeRange> Times);
     private readonly record struct Box(string Type, int Offset, int Data, int End)
@@ -27,13 +27,13 @@ internal static class PublisherMp4
         foreach (var metadata in movie.Where(box => box.Type == "udta"))
             ValidateMetadata(init, metadata);
 
-        var tracks = new Dictionary<uint, bool>();
+        var tracks = new Dictionary<uint, (bool Video, uint Timescale)>();
         foreach (var track in movie.Where(box => box.Type == "trak"))
         {
-            var (id, video) = ValidateTrack(init, track);
-            Require(tracks.TryAdd(id, video));
+            var (id, video, timescale) = ValidateTrack(init, track);
+            Require(tracks.TryAdd(id, (video, timescale)));
         }
-        Require(tracks.Count == 2 && tracks.Values.Count(video => video) == 1);
+        Require(tracks.Count == 2 && tracks.Values.Count(track => track.Video) == 1);
         var extension = Children(init, One(movie, "mvex"));
         RequireTypes(extension, "mehd", "trex");
         var definitions = new Dictionary<uint, Track>();
@@ -42,31 +42,28 @@ internal static class PublisherMp4
             var data = box.Payload(init);
             Require(data.Length == 24 && U32(data, 0) == 0 && U32(data, 8) == 1);
             var id = U32(data, 4);
-            Require(tracks.TryGetValue(id, out var video) &&
-                definitions.TryAdd(id, new Track(video, U32(data, 12), U32(data, 16), U32(data, 20))));
+            Require(tracks.TryGetValue(id, out var track) &&
+                definitions.TryAdd(id, new Track(track.Video, track.Timescale, U32(data, 12), U32(data, 16), U32(data, 20))));
         }
         Require(definitions.Count == tracks.Count);
         return definitions;
     }
 
-    private static (uint Id, bool Video) ValidateTrack(ReadOnlySpan<byte> init, Box track)
+    private static (uint Id, bool Video, uint Timescale) ValidateTrack(ReadOnlySpan<byte> init, Box track)
     {
         var header = Children(init, track);
-        RequireTypes(header, "tkhd", "mdia", "edts");
+        RequireTypes(header, "tkhd", "mdia");
         var trackHeader = One(header, "tkhd").Payload(init);
         Require(trackHeader.Length >= 24 && trackHeader[0] is 0 or 1);
         var id = U32(trackHeader, trackHeader[0] == 0 ? 12 : 20);
         Require(id != 0);
-        foreach (var edit in header.Where(box => box.Type == "edts"))
-        {
-            var editBoxes = Children(init, edit);
-            RequireTypes(editBoxes, "elst");
-            ValidateEdits(One(editBoxes, "elst").Payload(init));
-        }
-
         var media = Children(init, One(header, "mdia"));
         RequireTypes(media, "mdhd", "hdlr", "minf");
-        _ = One(media, "mdhd");
+        var clock = One(media, "mdhd").Payload(init);
+        var clockHeader = U32(clock, 0);
+        Require(clockHeader == 0 && clock.Length == 24 || clockHeader == 0x01000000 && clock.Length == 36);
+        var timescale = U32(clock, clockHeader == 0 ? 12 : 20);
+        Require(timescale is > 0 and <= int.MaxValue);
         var handler = One(media, "hdlr").Payload(init);
         Require(handler.Length >= 12 && U32(handler, 0) == 0);
         var video = handler[8..12].SequenceEqual("vide"u8);
@@ -106,22 +103,7 @@ internal static class PublisherMp4
             RequireTypes(options, "esds", "btrt");
             ValidateAudio(One(options, "esds").Payload(init));
         }
-        return (id, video);
-    }
-
-    private static void ValidateEdits(ReadOnlySpan<byte> data)
-    {
-        var header = U32(data, 0);
-        var count = U32(data, 4);
-        Require(header is 0 or 0x01000000 && count is >= 1 and <= 4);
-        var size = header == 0 ? 12 : 20;
-        Require(data.Length == 8 + count * size);
-        for (var offset = 8; offset < data.Length; offset += size)
-        {
-            var time = header == 0 ? unchecked((int)U32(data, offset + 4)) :
-                BinaryPrimitives.ReadInt64BigEndian(data[(offset + 8)..]);
-            Require(time >= -1 && U32(data, offset + size - 4) == 0x00010000);
-        }
+        return (id, video, timescale);
     }
 
     private static void ValidateDataReferences(ReadOnlySpan<byte> init, Box info)
@@ -219,7 +201,7 @@ internal static class PublisherMp4
                 ranges.Add(run);
                 length += run.Duration;
             }
-            Require(ulong.MaxValue - start >= length);
+            Require(start <= long.MaxValue && (ulong)long.MaxValue - start >= length);
             times.Add(id, new DecodeRange(start, start + length));
         }
         Require(times.Count == tracks.Count);

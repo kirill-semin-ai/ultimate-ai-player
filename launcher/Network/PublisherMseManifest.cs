@@ -214,17 +214,29 @@ internal sealed class PublisherMp4Lease(PublisherMseManifest manifest, GuardedMe
     PublisherMp4.FragmentTiming timeline)
 {
     private sealed record PartFailure(int Index, ResolveException Error);
-    private readonly SemaphoreSlim readers = new(2);
+    private readonly SemaphoreSlim readers = new(4);
     private readonly SemaphoreSlim fetch = new(1);
     private readonly CancellationTokenSource expiration = new();
     private readonly SortedDictionary<int, PublisherMp4.FragmentTiming> decoded = new() { [1] = timeline };
     private (int Index, byte[] Bytes) cached = (1, first);
     private ResolveException? invalidContent;
     private PartFailure? failedRead;
+    private PublisherMp4.FragmentTiming? finalTiming = manifest.Parts.Count == 2 ? timeline : null;
 
     internal string Path { get; } = "/" + Convert.ToHexString(RandomNumberGenerator.GetBytes(24)).ToLowerInvariant() + ".mp4";
     internal ResolveException? Failure => Volatile.Read(ref invalidContent) ?? Volatile.Read(ref failedRead)?.Error;
     internal void Revoke() => expiration.Cancel();
+
+    internal bool ReachedEnd(double position)
+    {
+        var last = Volatile.Read(ref finalTiming);
+        if (last is null || !double.IsFinite(position))
+            return false;
+        var video = tracks.Single(entry => entry.Value.Video);
+        var endpoint = (last.Times[video.Key].End - timeline.Times[video.Key].Start) / (double)video.Value.Timescale;
+        // Leave room for sample polling and timestamp reordering at EOF.
+        return position >= endpoint - Math.Min(1, endpoint / 4);
+    }
 
     internal async Task ServeAsync(string method, string? range, Stream output, CancellationToken ct, Action markReplied)
     {
@@ -245,10 +257,14 @@ internal sealed class PublisherMp4Lease(PublisherMseManifest manifest, GuardedMe
             await WriteHeadersAsync(output, metadata, markReplied, token);
             return;
         }
-        if (!readers.Wait(0))
+        // A demuxer can open replacement and tail-probe ranges before the
+        // abandoned readers finish unwinding. Keep those reads bounded while
+        // letting the new request wait for departures instead of truncating playback.
+        if (!await readers.WaitAsync(TimeSpan.FromSeconds(8), token))
         {
-            await WriteHeadersAsync(output, "503 Service Unavailable\r\nContent-Length: 0\r\n", markReplied, token);
-            return;
+            var error = NetworkFault.Error(ResolveError.Timeout);
+            Volatile.Write(ref failedRead, new PartFailure(FindPart(selection.Start), error));
+            throw error;
         }
         try
         {
@@ -268,6 +284,7 @@ internal sealed class PublisherMp4Lease(PublisherMseManifest manifest, GuardedMe
                 using var writeBudget = CancellationTokenSource.CreateLinkedTokenSource(token);
                 writeBudget.CancelAfter(TimeSpan.FromSeconds(15));
                 await output.WriteAsync(data.AsMemory(from, to - from), writeBudget.Token);
+                ClearFailure(index);
             }
         }
         finally { readers.Release(); }
@@ -311,8 +328,9 @@ internal sealed class PublisherMp4Lease(PublisherMseManifest manifest, GuardedMe
                 decoded.Add(index, current);
             }
             cached = (index, bytes);
-            if (Volatile.Read(ref failedRead) is { } previous && previous.Index == index)
-                Volatile.Write(ref failedRead, null);
+            if (index == manifest.Parts.Count - 1)
+                Volatile.Write(ref finalTiming, current);
+            ClearFailure(index);
             return bytes;
         }
         catch (ResolveException error) when (error.Reason is ResolveError.AccessDenied or ResolveError.Unsupported)
@@ -326,6 +344,12 @@ internal sealed class PublisherMp4Lease(PublisherMseManifest manifest, GuardedMe
             throw;
         }
         finally { fetch.Release(); }
+    }
+
+    private void ClearFailure(int index)
+    {
+        if (Volatile.Read(ref failedRead) is { } previous && previous.Index == index)
+            Interlocked.CompareExchange(ref failedRead, null, previous);
     }
 
     private void ThrowIfInvalid()
@@ -355,6 +379,8 @@ public sealed partial class GuardedMediaProxy
     // Native demuxing may report EOF after an interrupted HTTP response.
     // Expose origin/validation failures independently of the player's EOF.
     public ResolveException? PublisherStreamFailure => Volatile.Read(ref publisherMp4)?.Failure;
+
+    public bool ReachedPublisherEnd(double position) => Volatile.Read(ref publisherMp4)?.ReachedEnd(position) == true;
 
     private async Task<bool> TryServePublisherAsync(ProxyRequest request, Stream stream, CancellationToken token, Action markReplied)
     {
