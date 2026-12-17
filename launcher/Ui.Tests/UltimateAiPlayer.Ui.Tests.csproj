@@ -10,6 +10,7 @@
     <ProjectReference Include="../Updates/UltimateAiPlayer.Updates.csproj"/>
     <Compile Include="../Windows/LocalState.cs" Link="LocalState.cs"/>
     <Compile Include="../Windows/DiagnosticPrivacy.cs" Link="DiagnosticPrivacy.cs"/>
+    <Compile Include="../Windows/AdaptiveStart.cs" Link="AdaptiveStart.cs"/>
     <Compile Include="../Windows/PlaybackQueue.cs" Link="PlaybackQueue.cs"/>
     <Compile Include="../BrowserHost/BrowserWire.cs" Link="BrowserWire.cs"/>
   </ItemGroup>

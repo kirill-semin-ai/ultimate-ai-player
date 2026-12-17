@@ -1,0 +1,16 @@
+<!doctype html>
+<html lang="ru">
+<meta charset="utf-8">
+<title>Передача MediaSource в mpv</title>
+<main>
+    <h1>Передача MediaSource в mpv</h1>
+    <p>Локальная проверенная копия публикует те же фрагменты, которые получает её SourceBuffer. Звук выводит mpv.</p>
+    <video id="video" width="640" height="360" muted playsinline></video>
+    <p>
+        <button id="start" disabled>Запустить передачу</button>
+        <button id="stop" disabled>Остановить</button>
+    </p>
+    <p id="status" role="status">Проверка сеанса…</p>
+</main>
+<script src="/publisher.js" defer></script>
+</html>

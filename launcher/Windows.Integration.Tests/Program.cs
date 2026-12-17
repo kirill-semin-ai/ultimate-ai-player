@@ -23,9 +23,20 @@ internal static class Program
         if (args.Contains("--dump-single-json", StringComparer.Ordinal))
             return PlaybackConvenience.RunSyntheticExtractorAsync(args).GetAwaiter().GetResult();
 
+        if (args is ["--native-relay", ..])
+            return NativeRelayBenchmark.RunAsync(args[1..]).GetAwaiter().GetResult();
+        if (args is ["--native-local-control", ..])
+            return NativeRelayBenchmark.RunAsync(args[1..], localControl: true).GetAwaiter().GetResult();
+        if (args is ["--native-publisher-control", ..])
+            return NativeRelayBenchmark.RunAsync(args[1..], publisherControl: true).GetAwaiter().GetResult();
+
+        var adaptiveOnly = args is ["--adaptive-playback-only", ..];
+        var publisherOnly = args is ["--publisher-mse-playback-only", ..];
+        if (adaptiveOnly || publisherOnly)
+            args = args[1..];
         if (args is not [var installedApp, var playerRoot, var fixture, var evidence])
         {
-            Console.Error.WriteLine("Usage: UltimateAiPlayer.Playback.Tests <installed app folder> <mpv-AnimeJaNai root> <synthetic mp4> <evidence folder>");
+            Console.Error.WriteLine("Usage: UltimateAiPlayer.Playback.Tests [--adaptive-playback-only | --publisher-mse-playback-only] <installed app folder> <mpv-AnimeJaNai root> <synthetic mp4> <evidence folder>");
             return 2;
         }
 
@@ -40,6 +51,30 @@ internal static class Program
             Check(File.ReadAllText(Path.Combine(playerRoot, "version.txt")).Trim() == "3.13.0",
                 "Use the verified installed mpv-AnimeJaNai 3.13.0 distribution.");
             Console.WriteLine("Player distribution: mpv-AnimeJaNai 3.13.0.");
+            if (publisherOnly)
+            {
+                var settings = new PlayerSettings(playerRoot, PlaybackMode.Original, HistoryEnabled: false);
+                Task.Run(async () =>
+                {
+                    var data = Path.Combine(installedApp, "Session");
+                    var assets = Path.GetDirectoryName(fixture)!;
+                    await PlaybackConvenience.VerifyPublisherMseAsync(data, settings, assets);
+                    await PlaybackConvenience.VerifyPublisherMseCorruptionAsync(data, settings, assets);
+                }).GetAwaiter().GetResult();
+                return 0;
+            }
+            if (adaptiveOnly)
+            {
+                Task.Run(async () =>
+                {
+                    using var server = new MediaFixtureServer(Path.GetDirectoryName(fixture)!);
+                    var settings = new PlayerSettings(playerRoot, PlaybackMode.Original, HistoryEnabled: false);
+                    await PlaybackConvenience.VerifyAdaptiveChoiceAsync(Path.Combine(installedApp, "Session"), settings, server, AdaptiveManifestKind.Hls);
+                    await PlaybackConvenience.VerifyAdaptiveChoiceAsync(Path.Combine(installedApp, "Session"), settings, server, AdaptiveManifestKind.Dash);
+                    await PlaybackConvenience.VerifyDeferredSubtitlePlaybackAsync(Path.Combine(installedApp, "Session"), settings, server);
+                }).GetAwaiter().GetResult();
+                return 0;
+            }
             AdaptiveSessionCases.Verify();
             Check(MpvIpc.HttpFailureStatus("https: HTTP error 403 Forbidden") == 403 &&
                 MpvIpc.HttpFailureStatus("HTTP error 404 Not Found") == 404 &&
@@ -115,6 +150,17 @@ internal static class Program
 
         await RunCase("Wrong-PID named pipe", VerifyWrongProcessPipeAsync);
         await RunCase("Live process disconnects an active IPC command", VerifyDisconnectedPipeAsync);
+        await RunCase("Live video-output statistics file", PlaybackConvenience.VerifyPresentationTraceAsync);
+        await RunCase("Deferred DASH subtitles and indexed startup", () =>
+        {
+            PlaybackConvenience.VerifyDeferredDashPolicy();
+            return Task.CompletedTask;
+        });
+        await RunCase("Source identity on re-resolution", () =>
+        {
+            PlaybackConvenience.VerifySourceIdentity();
+            return Task.CompletedTask;
+        });
         var settings = new PlayerSettings(playerRoot, PlaybackMode.Original, HistoryEnabled: false);
         var local = new MediaCandidate(fixture, null, null, null, null, new Dictionary<string, string>());
         var media = new ResolvedMedia(fixture, "SDR fixture", [local], true);
@@ -132,6 +178,10 @@ internal static class Program
         var policy = new NetworkAddressPolicy(IPAddress.IsLoopback);
         using var proxy = new GuardedMediaProxy(policy);
         var resolver = new UniversalLinkResolver(policy);
+        await RunCase("Cancel while choosing an HTML5 source", () =>
+            PlaybackConvenience.VerifySourceChoiceCancellationAsync(sessions, settings, server));
+        await RunCase("Play the second HTML5 source", () =>
+            PlaybackConvenience.VerifySourceChoiceAsync(sessions, settings, server));
         await RunCase("Nested public HTML5", async () =>
         {
             var htmlOnly = new UniversalLinkResolver(policy, executableLookup: (_, _) => null);
@@ -169,6 +219,16 @@ internal static class Program
                     .Where(file => file.StartsWith("/dash/", StringComparison.Ordinal)).Order()));
             }
         });
+        await RunCase("Local HLS explicit quality and audio", () =>
+            PlaybackConvenience.VerifyAdaptiveChoiceAsync(sessions, settings, server, AdaptiveManifestKind.Hls));
+        await RunCase("Local DASH explicit quality and audio", () =>
+            PlaybackConvenience.VerifyAdaptiveChoiceAsync(sessions, settings, server, AdaptiveManifestKind.Dash));
+        await RunCase("Deferred DASH subtitles", () =>
+            PlaybackConvenience.VerifyDeferredSubtitlePlaybackAsync(sessions, settings, server));
+        await RunCase("Publisher MediaSource plan pause and seek", () =>
+            PlaybackConvenience.VerifyPublisherMseAsync(sessions, settings, Path.GetDirectoryName(fixture)!));
+        await RunCase("Publisher MediaSource final fragment fails playback", () =>
+            PlaybackConvenience.VerifyPublisherMseCorruptionAsync(sessions, settings, Path.GetDirectoryName(fixture)!));
         await RunCase("Separate HTTP audio and video", () => VerifySplitAsync(server, proxy, sessions, settings));
         await RunCase("Direct HTTPS MP4 (MDN CC0)", () => VerifyPublicStreamAsync(sessions, playerRoot, settings));
         await RunCase("Track selection and natural completion", () => PlaybackConvenience.VerifyTracksAsync(sessions,

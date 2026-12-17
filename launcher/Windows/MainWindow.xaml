@@ -123,9 +123,12 @@
                                 <WrapPanel Margin="0,14,0,0">
                                     <Button x:Name="WatchButton" Content="_Смотреть" IsDefault="True" Click="WatchClicked"
                                             MinWidth="118" Margin="0,0,8,6" Style="{StaticResource PrimaryButton}"/>
+                                    <Button x:Name="WatchAdaptiveButton" Content="Качество и звук…" Click="WatchAdaptiveClicked"
+                                            ToolTip="Выбрать параметры потока перед запуском, если источник предлагает варианты"
+                                            Margin="0,0,8,6"/>
                                     <Button x:Name="CancelButton" Content="Отменить анализ" IsEnabled="False"
                                             Click="CancelClicked" Margin="0,0,8,6"/>
-                                    <Button x:Name="OpenBrowserButton" Content="Открыть страницу" IsEnabled="False"
+                                    <Button x:Name="OpenBrowserButton" Content="Открыть в браузере" IsEnabled="False"
                                             Click="OpenBrowserClicked" Margin="0,0,0,6"/>
                                 </WrapPanel>
                             </StackPanel>
@@ -140,6 +143,37 @@
                                 <ProgressBar x:Name="WorkProgress" Height="3" IsIndeterminate="True" Visibility="Collapsed"
                                              Margin="0,9,0,0" Foreground="{StaticResource Accent}"
                                              Background="{StaticResource Field}"/>
+                                <StackPanel x:Name="SourceChoicePanel" Visibility="Collapsed" Margin="0,10,0,4">
+                                    <Label Content="Найденные _источники видео" Target="{Binding ElementName=SourceChoiceInput}"
+                                           Style="{StaticResource FieldLabel}"/>
+                                    <ComboBox x:Name="SourceChoiceInput" DisplayMemberPath="Label" SelectionChanged="PlaybackSourceChanged"
+                                              AutomationProperties.Name="Найденные источники видео"/>
+                                    <TextBlock x:Name="SourceChoiceResumeHint" Text="Выбранное видео начнётся с начала. Сохранённая позиция относится к странице."
+                                               Style="{StaticResource Hint}" TextWrapping="Wrap" Margin="0,5,0,0" Visibility="Collapsed"/>
+                                    <Button x:Name="PlaySourceButton" Content="Смотреть выбранный источник" Click="PlaySourceClicked"
+                                            IsEnabled="False" IsDefault="True" HorizontalAlignment="Left" Margin="0,8,0,0"
+                                            Style="{StaticResource PrimaryButton}"/>
+                                </StackPanel>
+                                <StackPanel x:Name="AdaptiveChoicePanel" Visibility="Collapsed" Margin="0,10,0,4">
+                                    <TextBlock x:Name="AdaptiveChoiceTitle" FontWeight="SemiBold"/>
+                                    <Grid Margin="0,5,0,0">
+                                        <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="13"/><ColumnDefinition/></Grid.ColumnDefinitions>
+                                        <StackPanel>
+                                            <Label Content="_Качество потока" Target="{Binding ElementName=AdaptiveQualityInput}"
+                                                   Style="{StaticResource FieldLabel}"/>
+                                            <ComboBox x:Name="AdaptiveQualityInput" DisplayMemberPath="Label" SelectionChanged="AdaptiveQualityChanged"
+                                                      AutomationProperties.Name="Качество потока"/>
+                                        </StackPanel>
+                                        <StackPanel Grid.Column="2">
+                                            <Label Content="_Аудиодорожка потока" Target="{Binding ElementName=AdaptiveAudioInput}"
+                                                   Style="{StaticResource FieldLabel}"/>
+                                            <ComboBox x:Name="AdaptiveAudioInput" DisplayMemberPath="Label"
+                                                      AutomationProperties.Name="Аудиодорожка потока"/>
+                                        </StackPanel>
+                                    </Grid>
+                                    <Button x:Name="PlayAdaptiveButton" Content="Запустить поток" Click="PlayAdaptiveClicked" IsDefault="True"
+                                            HorizontalAlignment="Left" Margin="0,8,0,0" Style="{StaticResource PrimaryButton}"/>
+                                </StackPanel>
                                 <Grid Margin="0,10,0,0">
                                     <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition/><ColumnDefinition/></Grid.ColumnDefinitions>
                                     <StackPanel Margin="0,0,12,0">
@@ -177,6 +211,8 @@
                                     <TextBlock x:Name="IssueDetail" TextWrapping="Wrap" Margin="0,4,0,0" Visibility="Collapsed"/>
                                     <TextBlock x:Name="IssueRecommendation" TextWrapping="Wrap" Margin="0,4,0,9"/>
                                     <WrapPanel>
+                                        <Button x:Name="IssueBrowserButton" Content="Открыть исходную ссылку в браузере"
+                                                Visibility="Collapsed" Click="OpenIssueBrowserClicked" Margin="0,0,8,4"/>
                                         <Button x:Name="PlaybackProxyButton" Content="Открыть настройки прокси"
                                                 Visibility="Collapsed" Click="OpenProxySettingsClicked" Margin="0,0,8,4"/>
                                         <Button x:Name="RecoverPlaybackButton" Content="Диагностика и восстановление"

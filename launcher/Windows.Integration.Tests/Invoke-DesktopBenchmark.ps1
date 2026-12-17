@@ -18,6 +18,44 @@ $before = @(Get-ChildItem -LiteralPath $reports -Directory -Filter 'benchmark-*'
 $config = Join-Path $PlayerRoot 'portable_config/mpv.conf'
 $slot = Join-Path $PlayerRoot 'animejanai/animejanai.conf'
 $bytes = [IO.File]::ReadAllBytes($config)
+$hostedRunner = $env:GITHUB_ACTIONS -ceq 'true' -and $env:RUNNER_ENVIRONMENT -ceq 'github-hosted'
+$previousWarp = $env:UAI_DESKTOP_BENCHMARK_WARP
+$path = $null
+
+function Save-BenchmarkFailure([string]$Report, [string]$Destination) {
+    [void][IO.Directory]::CreateDirectory($Destination)
+    $files = [ordered]@{
+        'results.json' = 'results.json'
+        'staged-mpv.conf' = 'Original-InstalledColor/config/mpv.conf'
+        'mpv.log' = 'Original-InstalledColor/1-clocked/mpv.log'
+        'stderr.txt' = 'Original-InstalledColor/1-clocked/stderr.txt'
+        'player.json' = 'Original-InstalledColor/1-clocked/player.json'
+    }
+    foreach ($entry in $files.GetEnumerator()) {
+        $source = Join-Path $Report $entry.Value
+        if (![IO.File]::Exists($source)) { continue }
+        $target = Join-Path $Destination $entry.Key
+        $reader = [IO.BinaryReader]::new([IO.File]::Open($source, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::ReadWrite))
+        try {
+            $length = $reader.BaseStream.Length
+            if ($length -le 1MB) {
+                [IO.File]::WriteAllBytes($target, $reader.ReadBytes([int]$length))
+                continue
+            }
+            $first = $reader.ReadBytes(512KB)
+            [void]$reader.BaseStream.Seek($length - 512KB, [IO.SeekOrigin]::Begin)
+            $last = $reader.ReadBytes(512KB)
+            $omitted = [Text.Encoding]::UTF8.GetBytes("`n[Middle of oversized diagnostic omitted]`n")
+            $outputStream = [IO.File]::Create($target)
+            try {
+                $outputStream.Write($first, 0, $first.Length)
+                $outputStream.Write($omitted, 0, $omitted.Length)
+                $outputStream.Write($last, 0, $last.Length)
+            } finally { $outputStream.Dispose() }
+        } finally { $reader.Dispose() }
+    }
+}
+
 try {
     # Configure the disposable extracted Windows software-rendering fixture only.
     # These settings are read through the benchmark's normal InstalledColor path.
@@ -28,6 +66,7 @@ try {
     $slotHash = (Get-FileHash -LiteralPath $slot).Hash
 
     $shell = Join-Path $PSHOME 'powershell.exe'
+    if ($hostedRunner) { $env:UAI_DESKTOP_BENCHMARK_WARP = '1' }
     & $shell -NoLogo -NoProfile -NonInteractive -File (Join-Path $project 'Benchmark.ps1') `
         -PlayerRoot $PlayerRoot -VideoPath $VideoPath -Profiles Original -ColorMode InstalledColor `
         -WarmupSeconds 2 -MeasureSeconds 5 -Repeats 1
@@ -63,10 +102,18 @@ try {
     $summary = [ordered]@{
         powerShellEdition = $PSVersionTable.PSEdition; powerShellVersion = $PSVersionTable.PSVersion.ToString()
         player = 'mpv-AnimeJaNai 3.13.0'; media = 'synthetic 640x360 video, 24 fps'
+        rendering = $(if ($hostedRunner) { 'gpu-next / software D3D11 WARP' } else { 'gpu-next / installed configuration' })
         measurement = ($run | Select-Object profile,mode,status,sourceFps,voFps,voIntervals,clockedQuality,traceSeconds,drop,decoderDrop,hasAudio)
     }
     [IO.File]::WriteAllText((Join-Path $Evidence 'desktop-benchmark.json'), ($summary | ConvertTo-Json -Depth 4))
     Write-Host "PASS native Windows PowerShell $($PSVersionTable.PSVersion), real clocked mpv output, JSON/CSV/Markdown and intact configuration."
+} catch {
+    if ($path) {
+        try { Save-BenchmarkFailure $path (Join-Path $Evidence 'desktop-benchmark-failure') }
+        catch { Write-Warning ('Failed to retain benchmark diagnostics. ' + $_.Exception.Message) }
+    }
+    throw
 } finally {
+    $env:UAI_DESKTOP_BENCHMARK_WARP = $previousWarp
     [IO.File]::WriteAllBytes($config, $bytes)
 }

@@ -3,31 +3,167 @@
 (() => {
     // The activeTab grant covers the top page. DOM access to a child requires
     // the browser's same-origin check. Never inject into third-party frames.
-    const documents = [document];
+    const documents = [{ doc: document, visible: true, embedNavigationAllowed: true }];
+    const visited = new Set([document]);
     const videos = [];
+    const embeds = [];
+    const embedUrls = new Set();
     let hiddenFrames = false;
-    for (let i = 0; i < documents.length && videos.length < 32; i++) {
-        const doc = documents[i];
-        for (const video of doc.getElementsByTagName("video")) {
-            if (videos.length === 32) break;
+    let remainingShadowElements = 8192;
+    let remainingShadowRoots = 16;
+
+    const htmlNamespace = "http://www.w3.org/1999/xhtml";
+
+    function mediaElements(doc) {
+        const videos = Array.prototype.slice.call(doc.getElementsByTagNameNS(htmlNamespace, "video"), 0, 32);
+        const frames = Array.prototype.slice.call(doc.getElementsByTagNameNS(htmlNamespace, "iframe"), 0, 16);
+        let remainingInDocument = 2048;
+
+        // TreeWalker stays within its root. Enter open roots when encountered so
+        // even an early shadow host on a large page gets its subtree inspected.
+        function scan(root, insideShadow) {
+            const walker = doc.createTreeWalker(root, 1); // NodeFilter.SHOW_ELEMENT
+            while (remainingInDocument && remainingShadowElements && (videos.length < 32 || frames.length < 16)) {
+                const element = walker.nextNode();
+                if (!element) break;
+                remainingInDocument--;
+                remainingShadowElements--;
+                if (insideShadow && element.namespaceURI === htmlNamespace) {
+                    if (element.localName === "video" && videos.length < 32) videos.push(element);
+                    else if (element.localName === "iframe" && frames.length < 16) frames.push(element);
+                }
+                if (element.shadowRoot && remainingShadowRoots > 0) {
+                    remainingShadowRoots--;
+                    scan(element.shadowRoot, true);
+                }
+            }
+        }
+
+        if (remainingShadowRoots && remainingShadowElements) scan(doc, false);
+        return { videos, frames };
+    }
+
+    function visibleFrame(frame, doc) {
+        try {
+            const rect = frame.getBoundingClientRect();
+            // Tiny/tracking frames are not useful player page candidates.
+            if (!(rect.width >= 160 && rect.height >= 90)) return false;
+            let node = frame;
+            for (let depth = 0; node && depth < 32; depth++, node = node.assignedSlot ?? node.parentElement ?? node.getRootNode().host) {
+                if (node.hidden) return false;
+                const style = doc.defaultView.getComputedStyle(node);
+                if (style.display === "none" || /^(hidden|collapse)$/u.test(style.visibility) ||
+                    style.opacity === "0" || style.contentVisibility === "hidden") return false;
+            }
+            return !node;
+        } catch {
+            return false;
+        }
+    }
+
+    function permitsFullscreen(frame, targetOrigin) {
+        const directives = (frame.getAttribute("allow") || "").split(";")
+            .map(directive => directive.trim().toLowerCase().split(/\s+/u))
+            .filter(parts => parts[0] === "fullscreen");
+        if (directives.length) {
+            if (directives.length !== 1) return false;
+            const [, ...origins] = directives[0];
+            return !origins.includes("'none'") && (!origins.length ||
+                origins.includes("'src'") || origins.includes("*") || origins.includes(targetOrigin));
+        }
+        return frame.hasAttribute("allowfullscreen");
+    }
+
+    function declaredEmbed(frame, doc) {
+        if (frame.hasAttribute("srcdoc") || frame.hasAttribute("sandbox")) return null;
+        const src = frame.getAttribute("src");
+        const raw = src?.trim() ? src : frame.getAttribute("data-src");
+        if (!raw || raw.length > 8192 || /[\\\s\p{Cc}\p{Cf}]|%0[0ad]/iu.test(raw)) return null;
+        try {
+            const url = uaiPublicEmbedUrl(new URL(raw, doc.baseURI).href);
+            if (!url) return null;
+            const origin = new URL(url).origin;
+            return origin !== new URL(doc.URL).origin && permitsFullscreen(frame, origin) ? url : null;
+        } catch {
+            return null;
+        }
+    }
+
+    function publishedMedia(video, doc, currentSrc) {
+        const raw = video.getAttribute("data-uap-public-source");
+        const assignedSrc = video.src;
+        if (!raw || raw.length > 8192 || /[\\\s\p{Cc}\p{Cf}?#]|%0[0ad]/iu.test(raw) ||
+            (assignedSrc && assignedSrc !== currentSrc) ||
+            !uaiPublicUrl(doc.URL) || !globalThis.crypto?.randomUUID) return null;
+        try {
+            const origin = new URL(doc.URL).origin;
+            const url = uaiPublishedMediaUrl(new URL(raw, doc.baseURI).href);
+            if (!url || new URL(url).origin !== origin || new URL(currentSrc).origin !== origin) return null;
+            // The isolated world survives re-inspection. Only an opaque binding
+            // leaves it. The object URL is never a candidate for transfer.
+            const bindings = globalThis.uaiPublishedMediaBindings ??= new WeakMap();
+            let binding = bindings.get(video);
+            if (binding?.doc !== doc || binding.currentSrc !== currentSrc || binding.url !== url) {
+                binding = { doc, currentSrc, url, revision: globalThis.crypto.randomUUID() };
+                bindings.set(video, binding);
+            }
+            return { kind: "published", url, revision: binding.revision };
+        } catch {
+            return null;
+        }
+    }
+
+    for (let i = 0; i < documents.length; i++) {
+        const { doc, visible, embedNavigationAllowed } = documents[i];
+        const { videos: elements, frames } = mediaElements(doc);
+        for (const video of elements) {
+            if (videos.length >= 32) break;
+            const currentSrc = video.currentSrc;
+            const shape = { width: video.videoWidth, height: video.videoHeight, playing: !video.paused && !video.ended };
             let reason = null;
             let url = null;
             if (video.mediaKeys) reason = "drm";
-            else if (video.srcObject || video.currentSrc.startsWith("blob:")) reason = "stream";
-            else if (!(url = uaiPublicUrl(video.currentSrc, true))) reason = "unavailable";
-            videos.push({ url, reason, width: video.videoWidth, height: video.videoHeight, playing: !video.paused && !video.ended });
+            else if (video.srcObject) reason = "stream";
+            else if (currentSrc.startsWith("blob:")) {
+                const published = embedNavigationAllowed && publishedMedia(video, doc, currentSrc);
+                if (published) {
+                    videos.push({ ...published, ...shape });
+                    continue;
+                }
+                reason = "stream";
+            } else if (!currentSrc) reason = "notStarted";
+            else if (!(url = uaiPublicUrl(currentSrc, true))) reason = "unavailable";
+            videos.push({ kind: "video", url, reason, ...shape });
         }
-        const frames = doc.getElementsByTagName("iframe");
-        for (let j = 0; j < Math.min(frames.length, 16); j++) {
-            if (documents.length >= 16) break;
+        for (const frame of frames) {
+            const frameVisible = visible && visibleFrame(frame, doc);
+            // Never propose a standalone browser navigation out of a sandboxed
+            // or inline srcdoc branch, even if its DOM is same-origin accessible.
+            const frameNavigationAllowed = embedNavigationAllowed &&
+                !frame.hasAttribute("sandbox") && !frame.hasAttribute("srcdoc");
+            let child = null;
             try {
-                const child = frames[j].contentDocument;
-                if (child) documents.push(child);
-                else hiddenFrames = true;
+                child = frame.contentDocument;
             } catch {
-                hiddenFrames = true;
+                // Inaccessible cross-origin documents are never inspected.
+            }
+            if (!child) hiddenFrames = true;
+            else if (documents.length < 16 && !visited.has(child)) {
+                visited.add(child);
+                documents.push({ doc: child, visible: frameVisible, embedNavigationAllowed: frameNavigationAllowed });
+            }
+
+            // Query only the declaration in the accessible parent document.
+            // Lazy frames may still expose an empty same-origin document; the
+            // declaration does not prove which page is currently loaded.
+            if (frameVisible && frameNavigationAllowed && embeds.length < 16) {
+                const url = declaredEmbed(frame, doc);
+                if (url && !embedUrls.has(url)) {
+                    embedUrls.add(url);
+                    embeds.push({ kind: "embed", url });
+                }
             }
         }
     }
-    return { videos, hiddenFrames };
+    return { pageUrl: uaiPublicUrl(document.URL), videos, embeds, hiddenFrames };
 })();

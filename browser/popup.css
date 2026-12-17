@@ -1,9 +1,11 @@
 :root { color-scheme: dark; font: 14px/1.45 "Segoe UI", sans-serif; color: #ecf0ff; background: #11151d; }
-body { box-sizing: border-box; width: 330px; margin: 0; padding: 16px; }
+body { box-sizing: border-box; width: 360px; margin: 0; padding: 16px; }
 h1 { font-size: 18px; margin: 0 0 12px; }
 label, select, button { display: block; width: 100%; box-sizing: border-box; }
 select, button { margin-top: 7px; padding: 8px; border: 1px solid #546177; border-radius: 5px; color: inherit; background: #202837; font: inherit; }
-#open-video { background: #4558a8; }
+#open-video, #open-published { background: #4558a8; }
+button[hidden] { display: none; }
+#continue-browser { margin-top: 12px; }
 button:enabled { cursor: pointer; }
 button:disabled, select:disabled { opacity: 0.6; }
 button:focus-visible, select:focus-visible { outline: 2px solid #bed5ff; }

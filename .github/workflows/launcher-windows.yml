@@ -2,7 +2,7 @@ name: Windows x64 launcher
 
 on:
   push:
-    branches: [main]
+    branches: [main, feature/universal-mode-0.5.0, feature/universal-mode-adaptive, feature/universal-native-mirror, feature/universal-install-candidate]
     paths:
       - 'launcher/**'
       - 'browser/**'
@@ -27,12 +27,13 @@ on:
 permissions:
   contents: read
 
+env:
+  UAI_CI_VERSION: '0.5.0'
+
 jobs:
   build:
     runs-on: windows-2025
     timeout-minutes: 30
-    env:
-      UAI_CI_VERSION: 0.4.1
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
@@ -43,6 +44,8 @@ jobs:
           dotnet-version: 10.0.405
       - name: Test the Chromium and Firefox source chooser
         run: node --test tests/browser-extension.test.cjs
+      - name: Test the local MediaSource experiment fixture
+        run: node --test benchmarks/mse-probe/fixture.test.cjs benchmarks/mse-probe/native-fixture.test.cjs benchmarks/mse-model/webgpu-cinema.test.cjs benchmarks/mse-mirror/server.test.cjs
       - name: Test benchmark telemetry on native Windows PowerShell 5.1
         shell: powershell
         run: |
@@ -91,6 +94,29 @@ jobs:
         if: ${{ !cancelled() && steps.package.outcome == 'success' }}
         shell: pwsh
         run: ./Build-GuiSetup.ps1 -Version $env:UAI_CI_VERSION
+      - name: Verify the packaged Chromium extension in Chrome for Testing
+        if: ${{ !cancelled() && steps.package.outcome == 'success' }}
+        shell: pwsh
+        env:
+          UAI_BROWSER_RUNNER: ${{ runner.environment }}
+        run: |
+          $work = Join-Path $env:RUNNER_TEMP ('uai-chromium-' + [guid]::NewGuid())
+          $null = New-Item -ItemType Directory -Path $work
+          $archive = Join-Path $work 'chrome.zip'
+          $extension = Join-Path $work 'extension'
+          try {
+            $uri = 'https://storage.googleapis.com/chrome-for-testing-public/159.0.8154.107/win64/chrome-win64.zip'
+            Invoke-WebRequest -Uri $uri -OutFile $archive -TimeoutSec 180 -MaximumRetryCount 2
+            if ((Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash -ine
+                '7eac7362d6c9208bcc0add657aa0ea3db41d04f053c8315fed47e0fd36503b99') {
+              throw 'Chrome for Testing package checksum mismatch.'
+            }
+            Expand-Archive -LiteralPath $archive -DestinationPath $work
+            $extensionVersion = (Get-Content -Raw -LiteralPath 'browser/chromium/manifest.json' | ConvertFrom-Json).version
+            Expand-Archive -LiteralPath "launcher/artifacts/Ultimate-AI-Player-$extensionVersion-chromium-extension.zip" -DestinationPath $extension
+            node ./tests/ChromiumAcceptance.cjs (Join-Path $work 'chrome-win64/chrome.exe') $extension
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          } finally { Remove-Item -LiteralPath $work -Recurse -Force }
       - name: Run package content audit
         if: ${{ !cancelled() && steps.package.outcome == 'success' }}
         shell: pwsh
@@ -172,10 +198,12 @@ jobs:
           } finally {
             git worktree remove $previousSource
           }
-      - name: Verify signed upgrades to 0.4.1, fallback downloads, and rollback
+      - name: Verify signed upgrades, fallback downloads, and rollback
         if: ${{ !cancelled() && steps.package.outcome == 'success' }}
         shell: pwsh
-        run: ./tests/Test-UpdateWorker.ps1 -TargetVersion $env:UAI_CI_VERSION
+        run: |
+          $universal = $env:UAI_CI_VERSION -eq '0.5.0'
+          ./tests/Test-UpdateWorker.ps1 -TargetVersion $env:UAI_CI_VERSION -IncludePR6Baseline:$universal
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: Ultimate-AI-Player-${{ env.UAI_CI_VERSION }}-win-x64
@@ -185,8 +213,6 @@ jobs:
   graphical-setup:
     runs-on: windows-2025
     timeout-minutes: 25
-    env:
-      UAI_CI_VERSION: 0.4.1
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:

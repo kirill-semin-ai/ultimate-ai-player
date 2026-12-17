@@ -160,6 +160,9 @@ public partial class MainWindow : Window
     {
         if (!_ready)
             return;
+        _sourceInputVersion++;
+        if (_sourceChoice is not null || _adaptiveChoice is not null)
+            CancelPlayback();
         if (!_explicitMode)
             ChooseModeForSource();
         SetBusyButtons();
@@ -241,6 +244,12 @@ public partial class MainWindow : Window
             _playbackWork = PlayAsync(0);
     }
 
+    private void WatchAdaptiveClicked(object sender, RoutedEventArgs e)
+    {
+        if (Navigation.SelectedItem == HomeTab)
+            _playbackWork = PlayAsync(0, chooseStream: true);
+    }
+
     private void CancelClicked(object sender, RoutedEventArgs e) => CancelPlayback();
 
     private void CancelPlayback()
@@ -252,9 +261,14 @@ public partial class MainWindow : Window
         SetBusyButtons();
     }
 
-    private void OpenBrowserClicked(object sender, RoutedEventArgs e)
+    private void OpenBrowserClicked(object sender, RoutedEventArgs e) =>
+        OpenBrowser(PlayerApplication.BrowserUri(SourceInput.Text));
+
+    private void OpenIssueBrowserClicked(object sender, RoutedEventArgs e) => OpenBrowser(_playbackBrowserUri);
+
+    private void OpenBrowser(Uri? uri)
     {
-        if (PlayerApplication.BrowserUri(SourceInput.Text.Trim()) is not { } uri)
+        if (uri is null)
             return;
         try
         {
@@ -287,7 +301,8 @@ public partial class MainWindow : Window
     private void RetryOriginalClicked(object sender, RoutedEventArgs e)
     {
         ModeInput.SelectedValue = PlaybackMode.Original;
-        _playbackWork = PlayAsync(_retrySource == SourceInput.Text.Trim() ? _retryPosition : 0);
+        var sameSource = _retrySource == SourceInput.Text.Trim();
+        _playbackWork = PlayAsync(sameSource ? _retryPosition : 0, chooseStream: sameSource && _retryChooseStream);
     }
 
     private void CopyIssueClicked(object sender, RoutedEventArgs e)
@@ -306,11 +321,12 @@ public partial class MainWindow : Window
         }
     }
 
-    private async Task PlayAsync(double resumeSeconds, QueueEpisode? episode = null)
+    private async Task PlayAsync(double resumeSeconds, QueueEpisode? episode = null, bool chooseStream = false)
     {
         var source = episode?.Source ?? SourceInput.Text.Trim();
         if (source.Length == 0 || _playbackCancellation is not null || _diagnosticCancellation is not null || _closing)
             return;
+        _playbackBrowserUri = PlayerApplication.BrowserUri(source);
         if (source.Any(char.IsControl))
         {
             ShowPlaybackIssue(ResolveFailure(new ResolveException(ResolveError.InvalidInput,
@@ -325,7 +341,7 @@ public partial class MainWindow : Window
         PlaybackVisit? activeVisit = null;
         var recoveryBudget = new RecoveryBudget();
         SetBusyButtons();
-        PreparePlaybackDisplay();
+        PreparePlaybackDisplay(source);
         try
         {
             if (episode is null && resumeSeconds == 0 && await WithComponentRepairAsync(
@@ -346,7 +362,8 @@ public partial class MainWindow : Window
                     ActivateQueueEpisode(episode);
                 var visit = new PlaybackVisit(source, resumeSeconds, episode is null && _explicitMode, settings.Mode, episode);
                 activeVisit = visit;
-                var ended = await WithComponentRepairAsync(() => PlayOneAsync(settings, visit, cancellation, recoveryBudget), settings, cancellation);
+                var ended = await WithComponentRepairAsync(
+                    () => PlayOneAsync(settings, visit, cancellation, recoveryBudget, chooseStream), settings, cancellation);
                 episode = episode is not null && !cancellation.IsCancellationRequested
                     ? _queue.AfterCompletion(episode.Id, ended == PlaybackEndKind.NaturalEnd)
                     : null;
@@ -357,7 +374,7 @@ public partial class MainWindow : Window
                     source = episode.Source;
                     recoveryBudget = new RecoveryBudget();
                     resumeSeconds = episode.PositionSeconds;
-                    PreparePlaybackDisplay();
+                    PreparePlaybackDisplay(source);
                 }
             } while (episode is not null);
         }
@@ -384,6 +401,7 @@ public partial class MainWindow : Window
                 _retrySource = source;
                 _retryPosition = activeVisit?.Position ?? resumeSeconds;
                 _retryEpisode = episode;
+                _retryChooseStream = chooseStream;
             }
             _playbackCancellation = null;
             _activeQueueId = null;
@@ -393,8 +411,9 @@ public partial class MainWindow : Window
         }
     }
 
-    private void PreparePlaybackDisplay()
+    private void PreparePlaybackDisplay(string source)
     {
+        _playbackBrowserUri = PlayerApplication.BrowserUri(source);
         WindowStatus.Text = "";
         PlaybackStatus.Text = "Анализ источника…";
         _playbackIssue = null;
@@ -410,14 +429,20 @@ public partial class MainWindow : Window
     }
 
     private async Task<PlaybackEndKind> PlayOneAsync(PlayerSettings settings, PlaybackVisit visit, CancellationTokenSource cancellation,
-        RecoveryBudget recoveryBudget)
+        RecoveryBudget recoveryBudget, bool chooseStream)
     {
         var progress = new PlaybackProgress(Dispatcher, update => OnPlaybackUpdate(cancellation, visit, update));
         _trackController = new PlaybackController();
+        var inputVersion = _sourceInputVersion;
+        var hasSavedPosition = visit.Position > 0;
         try
         {
             var result = await _app.PlayAsync(new PlaybackRequest(visit.Source, settings, visit.Position), progress,
-                cancellation.Token, _trackController, recoveryBudget);
+                cancellation.Token, _trackController, recoveryBudget,
+                (choices, token) => Dispatcher.InvokeAsync(() => ChoosePlaybackSourceAsync(choices, inputVersion, hasSavedPosition, token),
+                    DispatcherPriority.Normal, token).Task.Unwrap(),
+                (catalog, token) => Dispatcher.InvokeAsync(() => ChooseAdaptiveAsync(catalog, settings.Quality, chooseStream, inputVersion, token),
+                    DispatcherPriority.Normal, token).Task.Unwrap());
             await Dispatcher.Yield(DispatcherPriority.Background);
             visit.Duration = PlaybackQueue.SafeDuration(result.DurationSeconds) ?? visit.Duration;
             visit.Completed = result.Kind == PlaybackEndKind.NaturalEnd && !cancellation.IsCancellationRequested;
@@ -547,8 +572,16 @@ public partial class MainWindow : Window
         IssueIdentity.Text = $"{issue.Code} · {issue.Stage}";
         IssueDetail.Text = issue.Detail;
         IssueDetail.Visibility = terminal ? Visibility.Collapsed : Visibility.Visible;
-        IssueRecommendation.Text = issue.Recommendation;
+        var publishedPlan = terminal && Uri.TryCreate(SourceInput.Text.Trim(), UriKind.Absolute, out var input) &&
+            PlayerApplication.IsPublishedMediaSourceUri(input);
+        IssueRecommendation.Text = publishedPlan
+            ? $"{issue.Recommendation} Для просмотра в браузере вернитесь на страницу с исходным видео."
+            : issue.Recommendation;
         PlaybackIssue.Visibility = Visibility.Visible;
+        IssueBrowserButton.Visibility = terminal && _playbackBrowserUri is not null &&
+            (issue.Code.StartsWith("RESOLVE_", StringComparison.Ordinal) ||
+             issue.Code is "MPV_NO_FORMATS" or "MPV_MEDIA_ERROR" or "MPV_MEDIA_TIMEOUT")
+            ? Visibility.Visible : Visibility.Collapsed;
         PlaybackProxyButton.Visibility = IsProxyFailure(issue) ? Visibility.Visible : Visibility.Collapsed;
         UpdateOriginalRetry();
         RefreshDiagnostics();
@@ -567,6 +600,10 @@ public partial class MainWindow : Window
         var busy = _playbackCancellation is not null || _diagnosticCancellation is not null || _queueCancellation is not null;
         MeasureOutputFpsInput.IsEnabled = _playbackCancellation is null && !_closing;
         WatchButton.IsEnabled = !busy && !_closing && !string.IsNullOrWhiteSpace(SourceInput.Text);
+        var webSource = Uri.TryCreate(SourceInput.Text.Trim(), UriKind.Absolute, out var uri) &&
+            (uri.Scheme is "http" or "https") && !PlayerApplication.IsPublishedMediaSourceUri(uri);
+        WatchAdaptiveButton.Visibility = webSource ? Visibility.Visible : Visibility.Collapsed;
+        WatchAdaptiveButton.IsEnabled = WatchButton.IsEnabled && webSource;
         CancelButton.IsEnabled = _playbackCancellation is { IsCancellationRequested: false };
         OpenBrowserButton.IsEnabled = PlayerApplication.BrowserUri(SourceInput.Text.Trim()) is not null;
         CancelDiagnosticsButton.IsEnabled = _diagnosticCancellation is { IsCancellationRequested: false };

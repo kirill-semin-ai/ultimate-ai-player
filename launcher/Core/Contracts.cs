@@ -17,13 +17,36 @@ public sealed class ResolveException(ResolveError reason, string message) : Exce
 }
 
 public sealed record ResolverOptions(string PlayerRoot, string? Proxy = null);
-public sealed record MediaSubtitle(string Url, string Language);
+public sealed record MediaSubtitle(string Url, string Language)
+{
+    public string? PlaybackUrl { get; init; }
+}
+public enum AdaptiveManifestKind { Hls, Dash, Mse }
+public sealed record AdaptiveAudioOption(string Id, string Name, string? Language, bool IsDefault = false);
+public sealed record AdaptiveVideoOption(string Id, int? Width, int? Height, long? Bandwidth, string? Codecs,
+    IReadOnlyList<AdaptiveAudioOption> Audio, string? VideoRange = null);
+public sealed record AdaptiveMediaCatalog(AdaptiveManifestKind Kind, IReadOnlyList<AdaptiveVideoOption> Video)
+{
+    public bool RequiresSingleVideoStartup { get; init; }
+}
+public sealed record AdaptiveSelection(string? VideoId = null, string? AudioId = null)
+{
+    public bool KeepQualityPreference { get; init; }
+}
 public sealed record MediaCandidate(
     string Video, string? Audio, int? Width, int? Height, double? Fps,
     IReadOnlyDictionary<string, string> Headers, DateTimeOffset? ExpiresAt = null,
-    IReadOnlyList<MediaSubtitle>? Subtitles = null, IReadOnlyDictionary<string, string>? AudioHeaders = null);
+    IReadOnlyList<MediaSubtitle>? Subtitles = null, IReadOnlyDictionary<string, string>? AudioHeaders = null)
+{
+    public AdaptiveMediaCatalog? Adaptive { get; init; }
+    public IReadOnlyList<MediaSubtitle> DeferredSubtitles { get; init; } = [];
+}
+public sealed record MediaSourceChoice(string Document, int Number, IReadOnlyList<MediaCandidate> Candidates);
 public sealed record ResolvedMedia(string Source, string Title, IReadOnlyList<MediaCandidate> Candidates,
-    bool IsLocal);
+    bool IsLocal)
+{
+    public IReadOnlyList<MediaSourceChoice> SourceChoices { get; init; } = [];
+}
 
 public sealed record PlayerSettings(string PlayerRoot, PlaybackMode Mode = PlaybackMode.Auto,
     VideoQuality Quality = VideoQuality.Auto, bool HistoryEnabled = true, string? Proxy = null,
@@ -43,7 +66,10 @@ public sealed record PlaybackUpdate(string Status, string? Title = null, string?
 public enum PlaybackEndKind { NaturalEnd, Stopped }
 public sealed record PlaybackCompletion(PlaybackEndKind Kind, double PositionSeconds, double? DurationSeconds);
 public enum PlaybackTrackKind { Audio, Subtitle }
-public sealed record PlaybackTrack(int Id, PlaybackTrackKind Kind, string? Language, string? Title, bool Selected);
+public sealed record PlaybackTrack(int Id, PlaybackTrackKind Kind, string? Language, string? Title, bool Selected)
+{
+    public bool Deferred { get; init; }
+}
 
 public sealed record PlaylistEpisode(string Source, string Title, string? Series = null, int? SeasonNumber = null,
     int? EpisodeNumber = null, double? DurationSeconds = null);

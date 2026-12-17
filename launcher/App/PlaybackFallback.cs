@@ -90,14 +90,19 @@ internal sealed partial class PlayerSession
                 else if (status == "eof")
                 {
                     Trace("fallback.media.end-file");
-                    if (!media.IsLocal && !previous.Seekable && !previous.Duration.HasValue)
+                    var published = candidate.Adaptive?.Kind == AdaptiveManifestKind.Mse;
+                    if (!published && !media.IsLocal && !previous.Seekable && !previous.Duration.HasValue)
                         return new(false, position);
-                    if (!loaded)
-                        progress.Report(new PlaybackUpdate("Просмотр в Original завершён", media.Title, Started: true));
-                    var completedPosition = previous.Duration ?? position;
-                    progress.Report(new PlaybackUpdate("Просмотр завершён", media.Title,
-                        PositionSeconds: completedPosition, Started: true, DurationSeconds: previous.Duration));
-                    return new(false, completedPosition, EndKind: PlaybackEndKind.NaturalEnd, Duration: previous.Duration);
+                    var completedPosition = published ? position : previous.Duration ?? position;
+                    if (!published)
+                    {
+                        if (!loaded)
+                            progress.Report(new PlaybackUpdate("Просмотр в Original завершён", media.Title, Started: true));
+                        progress.Report(new PlaybackUpdate("Просмотр завершён", media.Title,
+                            PositionSeconds: completedPosition, Started: true, DurationSeconds: previous.Duration));
+                    }
+                    return new(false, completedPosition, EndKind: PlaybackEndKind.NaturalEnd, Duration: published ? null : previous.Duration,
+                        LastObservedPosition: position);
                 }
                 else if (status == "error")
                     return Failed("MpvEndFileError", "Резервный запуск не смог открыть или декодировать видео.");

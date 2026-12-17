@@ -1,6 +1,14 @@
-# Ultimate AI Player 0.4.1
+# Ultimate AI Player 0.5.0 · Universal Mode
 
 **[Download 0.4.1 Pre-release for Windows](https://github.com/kirill-semin-ai/ultimate-ai-player/releases/tag/v0.4.1)** · [Stable 0.4.0](https://github.com/kirill-semin-ai/ultimate-ai-player/releases/tag/v0.4.0) · [Русский](README.md)
+
+## 0.5.0 candidate
+
+On **Home**, paste a public video or page URL and select **Watch**. Automatic mode uses CinemaBalanced for eligible SDR video. Select the Anime AI profile for 3:2 anime playback. Episode and source choices appear when the player can discover them. **Quality and audio** opens the stream picker for supported HLS and DASH sources. You can change available tracks during playback.
+
+For a page that chooses its video in the browser, start the video in Brave and select it in the Ultimate AI Player extension. A cooperating MediaSource page can offer an anonymously accessible HTTPS manifest with clear fragments. If the page offers no usable source, continue playback in the original tab. [Candidate installation and verification](docs/INSTALL-CANDIDATE.md) · [MediaSource publishing contract](docs/PUBLISHED-MSE.md)
+
+The sections below describe the published versions and their hardware results.
 
 Ultimate AI Player is a Windows player for real-time AI upscaling and frame interpolation, built on mpv-AnimeJaNai. Version 0.4.1 is a high-end NVIDIA GPU preview. Install it manually; it is not distributed through the stable update channel.
 

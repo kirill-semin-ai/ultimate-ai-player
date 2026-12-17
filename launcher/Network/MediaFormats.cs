@@ -7,18 +7,11 @@ namespace UltimateAiPlayer.Network;
 internal static class MediaFormats
 {
     private sealed record Format(string Url, int? Width, int? Height, double? Fps, double? Bitrate,
-        double? AudioBitrate, bool HasVideo, bool HasAudio, bool HasHdr, IReadOnlyDictionary<string, string> Headers, int Index)
+        double? AudioBitrate, bool HasVideo, bool HasAudio, bool HasHdr, IReadOnlyDictionary<string, string> Headers, int Index,
+        AdaptiveManifestKind? Adaptive)
     {
-        public int Tier => ResolutionTier(Width, Height);
+        public int Tier => VideoQualityPolicy.ResolutionTier(Width, Height);
     }
-
-    internal static int ResolutionTier(int? width, int? height) => width switch
-    {
-        >= 3840 when height >= 900 => Math.Max(2160, height.Value),
-        >= 2560 when height >= 750 => Math.Max(1440, height.Value),
-        >= 1920 when height >= 600 => Math.Max(1080, height.Value),
-        _ => height ?? 0
-    };
 
     internal static IOrderedEnumerable<T> ByQuality<T>(IEnumerable<T> items, VideoQuality quality, Func<T, int> tier)
     {
@@ -51,7 +44,7 @@ internal static class MediaFormats
             ReadFormat(metadata, rootHeaders, 0, topLevel: true) is { } fallback)
             items.Add(fallback);
 
-        var audio = items.Where(item => !item.HasVideo && item.HasAudio)
+        var audio = items.Where(item => !item.HasVideo && item.HasAudio && item.Adaptive is null)
             .OrderByDescending(item => item.AudioBitrate ?? item.Bitrate ?? 0).ThenByDescending(item => item.Index).ToArray();
 
         var video = ByQuality(items.Where(item => item.HasVideo && (item.HasAudio || audio.Length != 0)),
@@ -68,11 +61,14 @@ internal static class MediaFormats
             IEnumerable<Format?> tracks = item.HasAudio ? new Format?[] { null } :
                 audio.Take(index == 0 ? 2 : 1).Select(track => (Format?)track);
             return tracks.Select(track => new MediaCandidate(item.Url, track?.Url, item.Width, item.Height, item.Fps,
-                item.Headers, Earlier(Expiry(item.Url), Expiry(track?.Url)), subtitles, track?.Headers));
+                item.Headers, Earlier(Expiry(item.Url), Expiry(track?.Url)), subtitles, track?.Headers)
+            {
+                Adaptive = item.Adaptive is { } kind ? new AdaptiveMediaCatalog(kind, []) : null
+            });
         }).DistinctBy(item => (item.Video, item.Audio)).Take(12).ToArray();
         if (candidates.Length == 0)
         {
-            var protectedFormats = inputs.ValueKind == JsonValueKind.Array && inputs.EnumerateArray().Any(HasDrm);
+            var protectedFormats = HasProtectedFormats(metadata);
             throw new ResolveException(protectedFormats ? ResolveError.AccessDenied : ResolveError.NoFormats,
                 protectedFormats ? "Доступные варианты требуют DRM." : "Источник не предоставил совместимые аудио и видео.");
         }
@@ -80,6 +76,12 @@ internal static class MediaFormats
         var title = String(metadata, "title");
         title = string.IsNullOrWhiteSpace(title) ? new Uri(source).IdnHost : new string(title.Where(c => !char.IsControl(c)).Take(240).ToArray()).Trim();
         return new ResolvedMedia(source, title, candidates, false);
+    }
+
+    internal static bool HasProtectedFormats(JsonElement metadata)
+    {
+        var formats = Get(metadata, "formats");
+        return formats.ValueKind == JsonValueKind.Array && formats.EnumerateArray().Any(HasDrm);
     }
 
     private static Format? ReadFormat(JsonElement item, JsonElement rootHeaders, int index, bool topLevel = false)
@@ -92,15 +94,21 @@ internal static class MediaFormats
 
         var width = PositiveInt(item, "width");
         var height = PositiveInt(item, "height");
+        var adaptive = protocol switch
+        {
+            "m3u8" or "m3u8_native" => AdaptiveManifestKind.Hls,
+            "dash" => AdaptiveManifestKind.Dash,
+            _ => AdaptiveManifest.Identify(new Uri(url))
+        };
         var videoCodec = String(item, "vcodec");
         var audioCodec = String(item, "acodec");
         var hasVideo = videoCodec != "none" && (videoCodec is not null || width.HasValue || height.HasValue || topLevel);
         var hasAudio = audioCodec != "none" && (audioCodec is not null || topLevel ||
-            (videoCodec is null && hasVideo && new Uri(url).AbsolutePath.EndsWith(".m3u8", StringComparison.OrdinalIgnoreCase)));
+            (videoCodec is null && hasVideo && adaptive == AdaptiveManifestKind.Hls));
         if (!hasVideo && !hasAudio)
             return null;
         return new Format(url, width, height, Positive(item, "fps"), Positive(item, "tbr"), Positive(item, "abr"),
-            hasVideo, hasAudio, IsHdr(String(item, "dynamic_range")), Headers(rootHeaders, Get(item, "http_headers")), index);
+            hasVideo, hasAudio, IsHdr(String(item, "dynamic_range")), Headers(rootHeaders, Get(item, "http_headers")), index, adaptive);
     }
 
     // Recognized yt-dlp dynamic_range values. Resolution and the existing stream compatibility checks apply first.

@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Ultimate AI Player",
-  "version": "0.4.1",
+  "version": "0.5.0",
   "description": "Открывает выбранное публичное видео, страницу или ссылку в Ultimate AI Player.",
   "permissions": ["contextMenus", "nativeMessaging", "activeTab", "scripting"],
   "action": {

@@ -90,6 +90,7 @@ if (!(Test-Path -LiteralPath (Join-Path $dash 'stream.mpd') -PathType Leaf) -or
     !(Get-ChildItem -LiteralPath $dash -File -Filter 'chunk-stream0-*.m4s' | Select-Object -First 1)) {
     throw 'The synthetic DASH manifest and its initialization and media fragments must be in the same directory.'
 }
+& (Join-Path $PSScriptRoot 'New-AdaptiveFixtures.ps1') -Ffmpeg $ffmpegPath -Assets $assets
 & $ffmpegPath -y -hide_banner -loglevel error -f lavfi -i 'sine=frequency=440:sample_rate=48000:duration=6' -c:a aac (Join-Path $assets 'external-audio.m4a')
 if ($LASTEXITCODE -ne 0) { throw 'Could not generate the split-stream audio fixture.' }
 
@@ -119,6 +120,13 @@ $seekFixture = Join-Path $assets 'seek-fixture.mp4'
     -c:v libx264 -preset ultrafast -threads 2 -g 24 -keyint_min 24 -sc_threshold 0 -bf 0 `
     -movflags +faststart $seekFixture
 if ($LASTEXITCODE -ne 0) { throw 'Could not generate the seekable progressive HTTP fixture.' }
+
+$publisherFixture = Join-Path $assets 'publisher-fixture.mp4'
+& $ffmpegPath -y -hide_banner -loglevel error -i $seekFixture `
+    -f lavfi -i 'sine=frequency=520:sample_rate=48000:duration=11' -t 11 `
+    -map 0:v:0 -map 1:a:0 -c:v copy -c:a aac `
+    -movflags +frag_keyframe+empty_moov+default_base_moof+skip_trailer -f mp4 $publisherFixture
+if ($LASTEXITCODE -ne 0) { throw 'Could not generate the authored MediaSource checkpoint fixture.' }
 
 $desktop = Join-Path ([Environment]::GetFolderPath('System')) 'WindowsPowerShell/v1.0/powershell.exe'
 $benchmarkClip = Join-Path $assets 'тест воспроизведения [24 fps].mp4'

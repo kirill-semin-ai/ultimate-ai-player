@@ -29,11 +29,13 @@ public sealed class PlayerApplication
             : Task.FromResult<PlaylistInfo?>(null);
 
     public async Task<PlaybackCompletion> PlayAsync(PlaybackRequest request, IProgress<PlaybackUpdate> progress,
-        CancellationToken cancellationToken, PlaybackController? controller = null, RecoveryBudget? budget = null)
+        CancellationToken cancellationToken, PlaybackController? controller = null, RecoveryBudget? budget = null,
+        Func<IReadOnlyList<MediaSourceChoice>, CancellationToken, Task<MediaSourceChoice>>? chooseSource = null,
+        Func<AdaptiveMediaCatalog, CancellationToken, Task<AdaptiveSelection>>? chooseAdaptive = null)
     {
         // Tool discovery and native player setup perform synchronous filesystem checks.
         // Keep them off the window dispatcher; IProgress marshals updates to its owner.
-        try { return await Task.Run(() => PlayCoreAsync(request, progress, cancellationToken, controller, budget),
+        try { return await Task.Run(() => PlayCoreAsync(request, progress, cancellationToken, controller, budget, chooseSource, chooseAdaptive),
             cancellationToken).ConfigureAwait(false); }
         catch (ResolveException ex)
         {
@@ -42,13 +44,20 @@ public sealed class PlayerApplication
     }
 
     private async Task<PlaybackCompletion> PlayCoreAsync(PlaybackRequest request, IProgress<PlaybackUpdate> progress,
-        CancellationToken cancellationToken, PlaybackController? controller, RecoveryBudget? budget)
+        CancellationToken cancellationToken, PlaybackController? controller, RecoveryBudget? budget,
+        Func<IReadOnlyList<MediaSourceChoice>, CancellationToken, Task<MediaSourceChoice>>? chooseSource,
+        Func<AdaptiveMediaCatalog, CancellationToken, Task<AdaptiveSelection>>? chooseAdaptive)
     {
         var requestOptions = Options(request.Settings);
         var source = request.Source.Trim();
         var position = request.ResumeSeconds;
         string? title = null;
         string? recoveryNote = null;
+        MediaSourceChoice? selectedSource = null;
+        string? selectedManifest = null;
+        string? manifestQualityOverride = null;
+        AdaptiveSelection adaptiveSelection = new();
+        var initialResolution = true;
         using var route = new PlaybackNetworkRoute(source, request.Settings.Quality, requestOptions, resolver, startProxy);
         var recovery = new RecoveryEngine(attempt =>
         {
@@ -65,7 +74,40 @@ public sealed class PlayerApplication
                 return route.ResolveAsync(token);
             }, cancellationToken);
             title = DisplayTitle(result.Title);
-            return result with { Title = title };
+            var offerChoices = initialResolution;
+            initialResolution = false;
+            if (offerChoices && chooseSource is not null && result.SourceChoices.Count > 1)
+            {
+                var choice = await chooseSource(result.SourceChoices, cancellationToken);
+                cancellationToken.ThrowIfCancellationRequested();
+                selectedSource = result.SourceChoices.FirstOrDefault(item => ReferenceEquals(item, choice));
+                if (selectedSource is null)
+                    throw MissingSelectedSource();
+                // Saved positions on a page do not identify its individual video elements.
+                position = 0;
+            }
+            var candidates = result.Candidates;
+            if (selectedSource is not null)
+                candidates = (MatchSource(selectedSource, result.SourceChoices) ?? throw MissingSelectedSource()).Candidates;
+            if (offerChoices && chooseAdaptive is not null &&
+                candidates.FirstOrDefault(PlayerSession.CompatibleAudioHeaders) is { Adaptive: { } catalog } adaptive &&
+                (catalog.Video.Count > 1 || catalog.Video.Any(video => video.Audio.Count > 1)))
+            {
+                adaptiveSelection = await chooseAdaptive(catalog, cancellationToken);
+                cancellationToken.ThrowIfCancellationRequested();
+                if (!adaptiveSelection.KeepQualityPreference)
+                    manifestQualityOverride = adaptive.Video;
+                if (adaptiveSelection is not { VideoId: null, AudioId: null })
+                    selectedManifest = adaptive.Video;
+            }
+            if (selectedManifest is not null)
+            {
+                var match = candidates.FirstOrDefault(candidate => candidate.Video == selectedManifest && candidate.Adaptive is not null);
+                if (match is null || !HasAdaptiveSelection(match.Adaptive!, adaptiveSelection))
+                    throw new ResolveException(ResolveError.NoFormats, "Выбранное качество или аудиодорожка исчезли. Повторите выбор потока.");
+                candidates = [match];
+            }
+            return result with { Title = title, Candidates = candidates };
         }
 
         progress.Report(new PlaybackUpdate(IsHttpSource(source) ? "Проверяем подключение" : "Анализ источника"));
@@ -84,8 +126,24 @@ public sealed class PlayerApplication
             ResolveException? interruption = null;
             recoveryNote = null;
             var proxy = route.Proxy;
+            var attempts = new Queue<(MediaCandidate Candidate, AdaptiveSelection Selection)>();
+            var excludedByQualityLimit = false;
             foreach (var candidate in resolved.Candidates.Where(PlayerSession.CompatibleAudioHeaders))
             {
+                var selections = candidate.Adaptive is { } catalog
+                    ? AdaptiveStartupSelections(catalog, adaptiveSelection,
+                        candidate.Video == manifestQualityOverride ? VideoQuality.Auto : request.Settings.Quality)
+                    : [new AdaptiveSelection()];
+                excludedByQualityLimit |= selections.Count == 0;
+                foreach (var selection in selections)
+                    attempts.Enqueue((candidate, selection));
+            }
+            if (attempts.Count == 0 && excludedByQualityLimit)
+                throw new ResolveException(ResolveError.NoFormats,
+                    "В DASH больше нет потока в пределах выбранного качества. Откройте «Качество и звук…» и выберите вариант.");
+            while (attempts.TryDequeue(out var attempt))
+            {
+                var (candidate, startupSelection) = attempt;
                 cancellationToken.ThrowIfCancellationRequested();
                 if (remaining == 0 || (remaining == 1 && needsRefresh && !refreshed))
                     break;
@@ -107,8 +165,21 @@ public sealed class PlayerApplication
                         break;
                 }
                 remaining--;
+                var playable = candidate;
+                var playbackSettings = request.Settings;
+                if (candidate.Adaptive is not null && proxy is not null)
+                {
+                    try { playable = await proxy.PrepareAdaptiveAsync(candidate, startupSelection, cancellationToken); }
+                    catch (ResolveException error)
+                    {
+                        interruption = error;
+                        break;
+                    }
+                    if (candidate.Video == manifestQualityOverride)
+                        playbackSettings = playbackSettings with { Quality = VideoQuality.Auto };
+                }
                 progress.Report(new PlaybackUpdate("Подключение к видеопотоку", resolved.Title,
-                    candidate.Height is > 0 ? $"{candidate.Height}p" : "определяется плеером", Tracks: []));
+                    playable.Height is > 0 ? $"{playable.Height}p" : "определяется плеером", Tracks: []));
                 var nativeStatus = 0;
                 void OnHttpFailure(int status)
                 {
@@ -116,14 +187,29 @@ public sealed class PlayerApplication
                     if (status == 429)
                         proxy!.NoteNativeRateLimit();
                 }
-                var result = await session.RunAsync(resolved, candidate, proxy?.ProxyUrl,
-                    request.Settings, position, progress, cancellationToken, controller,
-                    proxy is null ? null : OnHttpFailure);
+                var startPosition = position;
+                var result = await session.RunAsync(resolved, playable, proxy?.ProxyUrl,
+                    playbackSettings, position, progress, cancellationToken, controller,
+                    proxy is null ? null : OnHttpFailure, proxy is null ? null : proxy.PrefetchDeferredSubtitleAsync);
                 cancellationToken.ThrowIfCancellationRequested();
                 position = result.Position;
+                var published = candidate.Adaptive?.Kind == AdaptiveManifestKind.Mse;
+                if (published && PublishedInterruption(proxy!, result) is { } publisherFailure)
+                {
+                    position = result.LastObservedPosition ?? position;
+                    interruption = publisherFailure;
+                    break;
+                }
                 if (!result.Failed)
+                {
+                    if (published && result.EndKind == PlaybackEndKind.NaturalEnd)
+                        progress.Report(new PlaybackUpdate("Просмотр завершён", resolved.Title,
+                            PositionSeconds: position, Started: true, DurationSeconds: result.Duration));
                     return new PlaybackCompletion(result.EndKind, position, result.Duration);
+                }
                 lastFailure = result.Failure;
+                var startupFailure = !result.CanRecover && position <= startPosition + 0.5 &&
+                    lastFailure?.Code is "MPV_MEDIA_ERROR" or "MPV_MEDIA_TIMEOUT";
 
                 if (lastFailure?.Code is "MPV_EXIT_ABNORMAL" ||
                     lastFailure?.Code == "IPC_INTERRUPTED" && !result.TryOriginal)
@@ -142,6 +228,12 @@ public sealed class PlayerApplication
                     }
                     if (interruption is not null)
                     {
+                        if (interruption.Reason == ResolveError.HttpNotFound && startupFailure && remaining > 0 &&
+                            attempts.TryPeek(out var alternate) && ReferenceEquals(candidate, alternate.Candidate))
+                        {
+                            interruption = null;
+                            continue;
+                        }
                         if (result.CanRecover && !result.Seekable)
                         {
                             position = 0;
@@ -155,11 +247,22 @@ public sealed class PlayerApplication
                     if (!triedOriginal)
                     {
                         triedOriginal = true;
-                        var fallback = await session.RunOriginalFallbackAsync(resolved, candidate, proxy?.ProxyUrl,
-                            request.Settings, result, progress, cancellationToken);
+                        var fallback = await session.RunOriginalFallbackAsync(resolved, playable, proxy?.ProxyUrl,
+                            playbackSettings, result, progress, cancellationToken);
                         cancellationToken.ThrowIfCancellationRequested();
+                        if (published && PublishedInterruption(proxy!, fallback) is { } fallbackPublisherFailure)
+                        {
+                            position = fallback.LastObservedPosition ?? fallback.Position;
+                            interruption = fallbackPublisherFailure;
+                            break;
+                        }
                         if (!fallback.Failed)
+                        {
+                            if (published && fallback.EndKind == PlaybackEndKind.NaturalEnd)
+                                progress.Report(new PlaybackUpdate("Просмотр завершён", resolved.Title,
+                                    PositionSeconds: fallback.Position, Started: true, DurationSeconds: fallback.Duration));
                             return new PlaybackCompletion(fallback.EndKind, fallback.Position, fallback.Duration);
+                        }
                         lastFailure = fallback.Failure ?? lastFailure;
                     }
                     if (lastFailure is not null)
@@ -167,6 +270,11 @@ public sealed class PlayerApplication
                 }
                 if (!resolved.IsLocal && candidate.ExpiresAt.HasValue)
                     needsRefresh = true;
+                // Automatic alternatives share the same raster. Try another
+                // encoding only when the initial media never began playing.
+                if (!startupFailure)
+                    while (attempts.TryPeek(out var next) && ReferenceEquals(candidate, next.Candidate))
+                        attempts.Dequeue();
             }
 
             if (interruption is not null)
@@ -191,6 +299,55 @@ public sealed class PlayerApplication
 
         throw new PlaybackFailureException(lastFailure ?? new PlaybackFailure("MPV_NO_FORMATS", "media.selection", "NoPlayableFormat",
             "После анализа не осталось доступных совместимых вариантов.", "Проверьте доступность видео на исходной странице."));
+    }
+
+    internal static bool HasAdaptiveSelection(AdaptiveMediaCatalog catalog, AdaptiveSelection selection) =>
+        (selection.VideoId is null && selection.AudioId is null) ||
+        catalog.Video.Any(video => (selection.VideoId is null || video.Id == selection.VideoId) &&
+            (selection.AudioId is null || video.Audio.Any(audio => audio.Id == selection.AudioId)));
+
+    internal static IReadOnlyList<AdaptiveSelection> AdaptiveStartupSelections(AdaptiveMediaCatalog catalog, AdaptiveSelection selection,
+        VideoQuality quality)
+    {
+        if (!catalog.RequiresSingleVideoStartup || selection.VideoId is not null)
+            return [selection];
+        // FFmpeg opens every SegmentBase index before the first picture. Start
+        // one representation at a time, retaining alternative encodings of
+        // the best eligible raster if the first one is unavailable.
+        var eligible = catalog.Video.Where(video => video is { Width: > 0, Height: > 0 } &&
+                (selection.AudioId is null || video.Audio.Any(audio => audio.Id == selection.AudioId)))
+            .Select(video => (Video: video, Tier: VideoQualityPolicy.ResolutionTier(video.Width, video.Height)))
+            .Where(option => quality == VideoQuality.Auto || option.Tier <= (int)quality)
+            .OrderByDescending(option => option.Tier)
+            .ThenByDescending(option => (long)option.Video.Width!.Value * option.Video.Height!.Value)
+            .ThenByDescending(option => option.Video.Bandwidth)
+            .Select(option => option.Video).ToArray();
+        if (eligible.Length == 0)
+            return quality == VideoQuality.Auto ? [selection] : [];
+        var best = eligible[0];
+        return eligible.Where(video => video.Width == best.Width && video.Height == best.Height &&
+                video.VideoRange == best.VideoRange && (selection.AudioId is not null || video.Audio.SequenceEqual(best.Audio)))
+            .Select(video => selection with { VideoId = video.Id }).ToArray();
+    }
+
+    internal static MediaSourceChoice? MatchSource(MediaSourceChoice original, IReadOnlyList<MediaSourceChoice> choices)
+    {
+        var urls = original.Candidates.Select(candidate => candidate.Video).ToHashSet(StringComparer.Ordinal);
+        return choices.FirstOrDefault(choice => choice.Document == original.Document && choice.Number == original.Number &&
+            urls.SetEquals(choice.Candidates.Select(candidate => candidate.Video)));
+    }
+
+    private static ResolveException MissingSelectedSource() => new(ResolveError.NoFormats,
+        "Выбранный видеоплеер на странице изменился. Запустите поиск снова и выберите источник.");
+
+    private static ResolveException? PublishedInterruption(GuardedMediaProxy proxy, PlaybackResult result)
+    {
+        if (!result.Failed && result.EndKind != PlaybackEndKind.NaturalEnd)
+            return null;
+        return proxy.PublisherStreamFailure ?? (result.EndKind == PlaybackEndKind.NaturalEnd &&
+            !proxy.ReachedPublisherEnd(result.LastObservedPosition ?? double.NaN)
+                ? new ResolveException(ResolveError.StreamInterrupted, "Опубликованный поток завершился до подтверждённого конца видео.")
+                : null);
     }
 
     private static ResolveException? TransportFailure(GuardedMediaProxy proxy, PlaybackResult result, int nativeStatus)
@@ -246,7 +403,8 @@ public sealed class PlayerApplication
         var cleaned = source.Trim();
         if (cleaned.Length > 16_384 || cleaned.Contains('\\') || cleaned.Any(char.IsControl) ||
             !Uri.TryCreate(cleaned, UriKind.Absolute, out var uri) || uri.Scheme is not ("http" or "https") ||
-            uri.UserInfo.Length != 0 || !uri.IdnHost.Contains('.') || IPAddress.TryParse(uri.IdnHost, out _))
+            uri.UserInfo.Length != 0 || !uri.IdnHost.Contains('.') || IPAddress.TryParse(uri.IdnHost, out _) ||
+            IsPublishedMediaSourceUri(uri))
             return null;
         var host = uri.IdnHost.TrimEnd('.');
         return host.Equals("localhost", StringComparison.OrdinalIgnoreCase) ||
@@ -254,6 +412,9 @@ public sealed class PlayerApplication
                host.EndsWith(".localhost", StringComparison.OrdinalIgnoreCase) ||
                host.EndsWith(".internal", StringComparison.OrdinalIgnoreCase) ? null : uri;
     }
+
+    public static bool IsPublishedMediaSourceUri(Uri uri) =>
+        uri.Scheme == Uri.UriSchemeHttps && uri.AbsolutePath.EndsWith(".uap-mse.json", StringComparison.OrdinalIgnoreCase);
 
     private static ResolverOptions Options(PlayerSettings settings) =>
         new(PlayerSession.PlayerRoot(settings.PlayerRoot), settings.Proxy);

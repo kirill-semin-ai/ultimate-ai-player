@@ -15,6 +15,48 @@ namespace UltimateAiPlayer.Playback.Tests;
 
 internal static class PlaybackConvenience
 {
+    internal static void VerifyDeferredDashPolicy()
+    {
+        const string english = "https://public.example/en.vtt";
+        const string russian = "https://public.example/ru.vtt";
+        using var tracks = JsonDocument.Parse("""
+            [
+              {"type":"audio","id":1,"lang":"eng","selected":true},
+              {"type":"sub","id":2,"lang":"deu","title":"Embedded"},
+              {"type":"sub","id":3,"lang":"rus","selected":true,"external-filename":"https://public.example/ru.vtt"}
+            ]
+            """);
+        var offered = PlaybackTracks.Parse(tracks.RootElement, [new MediaSubtitle(english, "eng"), new MediaSubtitle(russian, "rus")]);
+        Program.Check(offered.Count == 4 && offered.Any(track => track is { Id: 2, Title: "Embedded", Deferred: false }) &&
+            offered.Any(track => track is { Id: 1, Language: "en", Kind: PlaybackTrackKind.Subtitle, Deferred: true, Selected: false }) &&
+            offered.Any(track => track is { Id: 2, Language: "ru", Kind: PlaybackTrackKind.Subtitle, Deferred: true, Selected: true }) &&
+            offered.All(track => track.Kind != PlaybackTrackKind.Subtitle || track.Id != 3),
+            "Deferred tracks must remain visible before download, preserve embedded tracks, and replace the loaded duplicate.");
+        Program.Check(PlaybackTracks.Preferred(offered, PlaybackTrackKind.Subtitle, "ru-RU") is { Deferred: true, Selected: true } &&
+            PlaybackTracks.Parse(tracks.RootElement).Count == 3,
+            "Deferred subtitles honor language preferences and keep the existing in-band behavior.");
+
+        var originalAudio = new AdaptiveAudioOption("en", "English", "en");
+        var alternativeAudio = new AdaptiveAudioOption("ru", "Russian", "ru");
+        var hd = new AdaptiveVideoOption("hd", 1920, 804, 2_200_000, "avc1", [originalAudio]);
+        var sd = new AdaptiveVideoOption("sd", 1280, 546, 1_000_000, "avc1", [originalAudio, alternativeAudio]);
+        var alternate = hd with { Id = "hd-alt", Codecs = "vp9", Bandwidth = 1_800_000 };
+        var hdr = alternate with { Id = "hd-pq", VideoRange = "PQ" };
+        var differentAudio = hd with { Id = "hd-another-audio", Audio = [alternativeAudio], Bandwidth = 900_000 };
+        var mpd = new AdaptiveMediaCatalog(AdaptiveManifestKind.Dash, [sd, alternate, hd, hdr, differentAudio])
+            { RequiresSingleVideoStartup = true };
+        var explicitChoice = new AdaptiveSelection("sd", "ru");
+        Program.Check(PlayerApplication.AdaptiveStartupSelections(mpd, new(), VideoQuality.Auto)
+                .Select(selection => selection.VideoId).SequenceEqual(["hd", "hd-alt"]) &&
+            PlayerApplication.AdaptiveStartupSelections(mpd, new(), VideoQuality.P720).Single().VideoId == "sd" &&
+            PlayerApplication.AdaptiveStartupSelections(mpd, new(), VideoQuality.P480).Count == 0 &&
+            PlayerApplication.AdaptiveStartupSelections(mpd, new(AudioId: "ru"), VideoQuality.P720).Single() == explicitChoice &&
+            PlayerApplication.AdaptiveStartupSelections(mpd, explicitChoice, VideoQuality.Auto).Single() == explicitChoice &&
+            PlayerApplication.AdaptiveStartupSelections(mpd with { RequiresSingleVideoStartup = false }, new(), VideoQuality.Auto)
+                .Single().VideoId is null,
+            "Indexed DASH startup should preserve the best eligible quality, selected audio, explicit choices, and ordinary adaptive playback.");
+    }
+
     internal static async Task VerifyTracksAsync(string data, PlayerSettings settings, string fixture)
     {
         using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(25));
@@ -70,6 +112,82 @@ internal static class PlaybackConvenience
         Console.WriteLine("PASS actual mpv quit preserves the position without reporting natural completion.");
     }
 
+    internal static async Task VerifyPresentationTraceAsync()
+    {
+        var directory = Directory.CreateTempSubdirectory("ultimate-ai-player-vo-test-");
+        try
+        {
+            var rate = new PresentationRate(directory.FullName);
+            Task UnexpectedRotation(string _, CancellationToken __) => throw new InvalidOperationException("The trace rotated before reaching its limit.");
+            Program.Check(await rate.SampleAsync(UnexpectedRotation, default) is null,
+                "A trace that mpv has not created must have no measurement.");
+            const double expected = 24000.0 / 1001 * 1.5;
+            static string Flip(int i) => string.Create(CultureInfo.InvariantCulture,
+                $"{1_000_000_000 + (long)Math.Round(i * 1e9 / expected)} end video-flip");
+            static bool FractionalRate(double? value) => value is { } measured && Math.Abs(measured - expected) < 0.001;
+            var initialPath = rate.TracePath;
+            await using var trace = new FileStream(initialPath, FileMode.CreateNew, FileAccess.Write, FileShare.ReadWrite);
+            await trace.WriteAsync(Encoding.ASCII.GetBytes(string.Join("\r\n", Enumerable.Range(0, 19).Select(Flip))));
+            await trace.FlushAsync();
+            Program.Check(await rate.SampleAsync(UnexpectedRotation, default) is null,
+                "An unterminated flip must remain pending until mpv writes its newline.");
+            await trace.WriteAsync("\r\n"u8.ToArray());
+            await trace.FlushAsync();
+            Program.Check(FractionalRate(await rate.SampleAsync(UnexpectedRotation, default)),
+                "The growing shared trace must report the fractional VO rate while the writer is still open.");
+            var nextAttempt = new PresentationRate(directory.FullName);
+            Program.Check(nextAttempt.TracePath != initialPath && await nextAttempt.SampleAsync(UnexpectedRotation, default) is null,
+                "A new playback attempt must not read a predecessor's trace in the same session directory.");
+
+            trace.SetLength(16 * 1024 * 1024);
+            trace.Position = trace.Length;
+            await trace.WriteAsync(Encoding.ASCII.GetBytes("\n" + string.Join("\n", Enumerable.Range(19, 31).Select(Flip)) + "\n"));
+            await trace.FlushAsync();
+            string? notifiedPath = null;
+            await rate.SampleAsync(async (path, token) =>
+            {
+                notifiedPath = path;
+                // mpv can complete a flip on the old file after the collector takes its length snapshot.
+                await trace.WriteAsync(Encoding.ASCII.GetBytes(Flip(50) + "\n"), token);
+                await trace.FlushAsync(token);
+                await File.WriteAllLinesAsync(path, Enumerable.Range(51, 31).Select(Flip), token);
+            }, default);
+            Program.Check(notifiedPath == rate.TracePath && rate.TracePath != initialPath && File.Exists(initialPath),
+                "The collector must switch paths without truncating the current writer.");
+            Program.Check(FractionalRate(await rate.SampleAsync(UnexpectedRotation, default)),
+                "Rotation lost a flip that the former writer completed during the IPC switch.");
+
+            await trace.DisposeAsync();
+            var currentPath = rate.TracePath;
+            await using (var current = new FileStream(currentPath, FileMode.Open, FileAccess.Write, FileShare.ReadWrite))
+            {
+                current.SetLength(16 * 1024 * 1024);
+                current.Position = current.Length;
+                await current.WriteAsync(Encoding.ASCII.GetBytes("\n" + string.Join("\n", Enumerable.Range(82, 31).Select(Flip)) + "\n"));
+            }
+            try
+            {
+                await rate.SampleAsync((_, _) => throw new MpvLinkException("set_property", timedOut: false), default);
+                throw new InvalidOperationException("A disconnected transport was hidden by the optional trace sampler.");
+            }
+            catch (MpvLinkException error) when (!error.TimedOut) { }
+
+            string? latePath = null;
+            Program.Check(FractionalRate(await rate.SampleAsync((path, _) =>
+            {
+                latePath = path;
+                throw new MpvLinkException("set_property", timedOut: true);
+            }, default)) && rate.TracePath == currentPath && latePath is not null,
+                "An optional rotation timeout must leave playback and the current measurement active.");
+            await File.AppendAllTextAsync(currentPath, Flip(113) + "\n");
+            await File.WriteAllLinesAsync(latePath!, Enumerable.Range(114, 31).Select(Flip));
+            Program.Check(FractionalRate(await rate.SampleAsync(UnexpectedRotation, default)) && rate.TracePath == latePath,
+                "An acknowledged-late rotation lost the last pending flip on its former trace.");
+            Console.WriteLine("PASS live shared VO trace, fractional 35.964 FPS, split record, attempt isolation and rotation recovery.");
+        }
+        finally { directory.Delete(recursive: true); }
+    }
+
     internal static async Task VerifyWindowOrProcessExitAsync(string data, PlayerSettings settings,
         string fixture, bool crash, Action<Process>? verifyDisplay = null)
     {
@@ -103,9 +221,14 @@ internal static class PlaybackConvenience
             }
 
             var measured = await updates.WaitForAsync(update => update.PresentedFps is > 0 &&
-                update.RenderingDetails?.Contains("FPS", StringComparison.Ordinal) == true, playing, deadline.Token);
+                update.RenderingDetails?.Contains("Измеренная частота видеовывода (VO)", StringComparison.Ordinal) == true, playing, deadline.Token);
             Program.Check(measured.PresentedFps is <= 500,
                 "No credible presentation interval was measured in the opted-in visible-output session.");
+            var tracePath = (await ipc.PropertyAsync("options/dump-stats", deadline.Token)).GetString();
+            var configPath = (await ipc.PropertyAsync("options/config-dir", deadline.Token)).GetString();
+            Program.Check(tracePath is not null && configPath is not null && File.Exists(tracePath) &&
+                string.Equals(Path.GetDirectoryName(tracePath), Path.GetDirectoryName(configPath), StringComparison.OrdinalIgnoreCase),
+                "Real mpv must write VO statistics to a regular file under the isolated session directory.");
             var observation = await MpvObservation.ReadAsync(ipc, deadline.Token, adaptive: true);
             Program.Check(observation.CanMeasureLoad && observation.VideoOutput is "gpu" or "gpu-next" &&
                 observation.Speed == 1 && observation.DroppedByVo >= 0 && observation.DroppedByDecoder >= 0,
@@ -130,6 +253,301 @@ internal static class PlaybackConvenience
             if (!playing.IsCompleted)
                 try { await playing; } catch (OperationCanceledException) { }
         }
+    }
+
+    internal static PlayerApplication SourceFixtureApp(string data)
+    {
+        var policy = new NetworkAddressPolicy(IPAddress.IsLoopback);
+        return TestApp(data, policy, resolver: new UniversalLinkResolver(policy, executableLookup: (_, _) => null));
+    }
+
+    internal static void VerifySourceIdentity()
+    {
+        MediaCandidate Candidate(string name) => new($"https://video.example/{name}.mp4", null, null, null, null,
+            new Dictionary<string, string>());
+        var first = Candidate("first");
+        var second = Candidate("second");
+        var source = new MediaSourceChoice("https://video.example/embedded.html", 2, [first, second]);
+        var reordered = source with { Candidates = [second, first] };
+        var differentDocument = source with { Document = "https://video.example/other.html" };
+        var differentPosition = source with { Number = 1 };
+        var differentUrl = source with { Candidates = [first, Candidate("third")] };
+
+        Program.Check(ReferenceEquals(PlayerApplication.MatchSource(source,
+                [differentDocument, differentPosition, differentUrl, reordered]), reordered),
+            "Re-resolution must match the same HTML5 source even when its candidates are reordered.");
+        Program.Check(PlayerApplication.MatchSource(source, [differentDocument, differentPosition, differentUrl]) is null,
+            "Re-resolution must reject the selected source when its document, position or URLs change.");
+        Console.WriteLine("PASS re-resolution retains HTML5 source identity across candidate order and rejects replacements.");
+    }
+
+    internal static async Task VerifySourceChoiceCancellationAsync(string data, PlayerSettings settings, MediaFixtureServer server)
+    {
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+        using var stop = CancellationTokenSource.CreateLinkedTokenSource(deadline.Token);
+        var offered = new TaskCompletionSource<int>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var selection = new TaskCompletionSource<MediaSourceChoice>(TaskCreationOptions.RunContinuationsAsynchronously);
+        // Source selection and cancellation must work before the player directory is accessed.
+        var withoutPlayer = settings with { PlayerRoot = Path.Combine(data, "source-choice-no-player") };
+        var updates = new ProgressLog();
+        var request = new PlaybackRequest(server.Address(MediaFixtureServer.SourceChoicePage), withoutPlayer);
+        var playing = SourceFixtureApp(data).PlayAsync(request, updates, stop.Token, chooseSource: (choices, token) =>
+        {
+            offered.TrySetResult(choices.Count);
+            return selection.Task.WaitAsync(token);
+        });
+        try
+        {
+            if (await Task.WhenAny(offered.Task, playing).WaitAsync(deadline.Token) == playing)
+            {
+                _ = await playing;
+                throw new InvalidOperationException("Playback ended before offering the HTML5 sources.");
+            }
+            Program.Check(await offered.Task.WaitAsync(deadline.Token) == 2 && !playing.IsCompleted,
+                "Playback did not wait for the user to choose between two HTML5 sources.");
+        }
+        finally
+        {
+            await stop.CancelAsync();
+            try { _ = await playing.WaitAsync(deadline.Token); }
+            catch (OperationCanceledException) when (playing.IsCanceled) { }
+        }
+        Program.Check(playing.IsCanceled && !updates.Snapshots().Any(update => update.Started) &&
+            !server.WasRequested(MediaFixtureServer.FirstChoiceMedia) && !server.WasRequested(MediaFixtureServer.SecondChoiceMedia),
+            "Source choice must observe cancellation without starting playback or requesting either video.");
+        Console.WriteLine("PASS cancelling HTML5 source choice stops before player preparation or media requests.");
+    }
+
+    internal static async Task VerifySourceChoiceAsync(string data, PlayerSettings settings, MediaFixtureServer server)
+    {
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        var updates = new ProgressLog();
+        var offered = 0;
+        var page = server.Address(MediaFixtureServer.SourceChoicePage);
+        var completion = await SourceFixtureApp(data).PlayAsync(new PlaybackRequest(page, settings, ResumeSeconds: 4.5),
+            updates, deadline.Token,
+            chooseSource: (choices, _) =>
+            {
+                offered++;
+                Program.Check(choices is [{ Number: 1 }, { Number: 2 }] && choices.All(choice => choice.Document == page) &&
+                    choices[0].Candidates.Single().Video == server.Address(MediaFixtureServer.FirstChoiceMedia) &&
+                    choices[1].Candidates.Single().Video == server.Address(MediaFixtureServer.SecondChoiceMedia),
+                    "The two declarative HTML5 videos were not offered in document order.");
+                return Task.FromResult(choices[1]);
+            });
+        var decoded = updates.Snapshots().Where(update => update.Started &&
+            update.Actual?.Contains("640×360", StringComparison.Ordinal) == true).ToArray();
+        Program.Check(offered == 1 && completion.Kind == PlaybackEndKind.NaturalEnd &&
+            decoded.Any(update => update.PositionSeconds < 2) && decoded.Any(update => update.PositionSeconds > 0.25),
+            "The selected second video must decode from the beginning rather than the page checkpoint and reach natural EOF.");
+        Program.Check(server.Downloads(MediaFixtureServer.SecondChoiceMedia) > 0 &&
+            !server.WasRequested(MediaFixtureServer.FirstChoiceMedia),
+            "Playback must GET the selected video without requesting the first video, including HEAD probes.");
+        Console.WriteLine("PASS real playback decoded the second HTML5 source and made no request to the first.");
+    }
+
+    internal static async Task VerifyAdaptiveChoiceAsync(string data, PlayerSettings settings, MediaFixtureServer server,
+        AdaptiveManifestKind kind)
+    {
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        var token = deadline.Token;
+        var connected = new TaskCompletionSource<MpvIpc>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var policy = new NetworkAddressPolicy(IPAddress.IsLoopback);
+        var app = TestApp(data, policy, connected: ipc => connected.TrySetResult(ipc),
+            resolver: new UniversalLinkResolver(policy, executableLookup: (_, _) => null));
+        var updates = new ProgressLog();
+        var offered = 0;
+        var hls = kind == AdaptiveManifestKind.Hls;
+        var address = server.Address(hls ? "hls-adaptive/master.m3u8" : "dash-adaptive/stream.mpd");
+        var playing = app.PlayAsync(new PlaybackRequest(address, settings with
+            { Quality = VideoQuality.P720, PreferredAudioLanguage = "en" }),
+            updates, token, chooseAdaptive: (catalog, _) =>
+            {
+                offered++;
+                Program.Check(catalog.Kind == kind && catalog.Video.Select(option => option.Height).Order().SequenceEqual([360, 720]),
+                    "Expected both resolutions of the explicit HLS or DASH video catalog.");
+                var low = catalog.Video.Single(option => option.Height == 360);
+                Program.Check(low.Audio.Select(option => PlaybackTracks.NormalizeLanguage(option.Language)).Order().SequenceEqual(["en", "ru"]),
+                    "Expected both audio languages on the 360p rendition.");
+                var russian = low.Audio.Single(option => PlaybackTracks.NormalizeLanguage(option.Language) == "ru");
+                return Task.FromResult(new AdaptiveSelection(low.Id, russian.Id));
+            });
+        try
+        {
+            await updates.WaitForAsync(update => update.Started && update.PositionSeconds >= 0.3, playing, token);
+            var ipc = await connected.Task.WaitAsync(token);
+            await ipc.SendAsync(token, "set_property", "pause", true);
+            await SeekToAsync(ipc, 5, token);
+            var video = await ipc.PropertyAsync("video-params", token);
+            var audio = await ipc.PropertyAsync("audio-params", token);
+            var tracks = PlaybackTracks.Parse(await ipc.PropertyAsync("track-list", token));
+            var activeAudio = tracks.SingleOrDefault(track => track is { Kind: PlaybackTrackKind.Audio, Selected: true });
+            // The alternate audio uses a distinguishable rate even if the demuxer omits its language tag.
+            Program.Check(offered == 1 && video.GetProperty("w").GetInt32() == 640 &&
+                video.GetProperty("h").GetInt32() == 360 && audio.GetProperty("samplerate").GetInt32() == 44100 &&
+                activeAudio is { Language: null or "ru" },
+                "Real mpv did not preserve the explicitly selected raster and audio after a seek.");
+
+            var expectedVideo = hls ? "/hls-adaptive/video-360-" : "/dash-adaptive/chunk-stream1-";
+            var expectedAudio = hls ? "/hls-adaptive/audio-ru-" : "/dash-adaptive/chunk-stream3-";
+            var excludedVideo = hls ? "/hls-adaptive/video-720-" : "/dash-adaptive/chunk-stream0-";
+            var excludedAudio = hls ? "/hls-adaptive/audio-en-" : "/dash-adaptive/chunk-stream2-";
+            var files = server.RequestedFiles.ToArray();
+            bool Fetched(string prefix) => files.Any(file => file.StartsWith(prefix, StringComparison.Ordinal));
+            Program.Check(Fetched(expectedVideo) && Fetched(expectedAudio) && !Fetched(excludedVideo) && !Fetched(excludedAudio),
+                "mpv must fetch segments of the explicit choices without fetching the alternative video or audio segments.");
+
+            await ipc.SendAsync(token, "set_property", "pause", false);
+            Program.Check((await playing).Kind == PlaybackEndKind.NaturalEnd, "Adaptive playback failed to reach normal EOF after the seek.");
+            Console.WriteLine($"PASS local {kind} 360p/Russian choice confirmed by real mpv properties, media requests, seek and EOF.");
+        }
+        catch (InvalidOperationException)
+        {
+            var actual = updates.Snapshots().LastOrDefault(update => update.Started);
+            var languages = actual?.Tracks?.Where(track => track.Kind == PlaybackTrackKind.Audio)
+                .Select(track => $"{track.Language ?? "?"}{(track.Selected ? "*" : "")}") ?? [];
+            Console.Error.WriteLine($"Adaptive {kind} fixture: choices={offered}, raster={actual?.Actual}, audio={string.Join(",", languages)}.");
+            Console.Error.WriteLine("Adaptive fixture GETs: " + string.Join(", ", server.RequestedFiles.Order()));
+            throw;
+        }
+        finally
+        {
+            await deadline.CancelAsync();
+            try { await playing; } catch (OperationCanceledException) when (token.IsCancellationRequested) { }
+        }
+    }
+
+    internal static async Task VerifyDeferredSubtitlePlaybackAsync(string data, PlayerSettings settings, MediaFixtureServer server)
+    {
+        const string caption = MediaFixtureServer.DeferredCaption;
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(25));
+        var token = deadline.Token;
+        var connected = new TaskCompletionSource<MpvIpc>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var policy = new NetworkAddressPolicy(IPAddress.IsLoopback);
+        var app = TestApp(data, policy, ipc => connected.TrySetResult(ipc),
+            new UniversalLinkResolver(policy, executableLookup: (_, _) => null));
+        var controller = new PlaybackController();
+        var updates = new ProgressLog();
+        var playing = app.PlayAsync(new PlaybackRequest(server.Address("dash-adaptive/stream-with-subtitles.mpd"),
+            settings with { SubtitlesEnabled = false }), updates, token, controller, chooseAdaptive: (catalog, _) =>
+            {
+                var video = catalog.Video.Single(option => option.Height == 360);
+                return Task.FromResult(new AdaptiveSelection(video.Id, video.Audio[0].Id));
+            });
+        try
+        {
+            var started = await updates.WaitForAsync(update => update.PositionSeconds > 0.25 &&
+                update.Tracks?.Any(track => track is { Deferred: true, Language: "fr" }) == true, playing, token);
+            var pending = started.Tracks!.Single(track => track is { Deferred: true, Language: "fr" });
+            Program.Check(!server.WasRequested(caption) && !pending.Selected,
+                "The DASH video must start and offer a detached subtitle before requesting it.");
+            var ipc = await connected.Task.WaitAsync(token);
+            await ipc.SendAsync(token, "set_property", "pause", true);
+
+            var superseded = controller.SelectDeferredSubtitleAsync(pending.Id, token);
+            while (server.Downloads(caption) == 0)
+                await Task.Delay(25, token);
+            var off = controller.SelectTrackAsync(PlaybackTrackKind.Subtitle, null, token);
+            var disabled = await off.WaitAsync(TimeSpan.FromSeconds(4), token);
+            var obsoleteSelected = await superseded;
+            Program.Check(disabled && !obsoleteSelected,
+                $"Disabling subtitles must not wait for the outstanding network response (off={disabled}, obsolete={obsoleteSelected}).");
+            server.ReleaseCaption();
+
+            while (!Loaded(await ipc.PropertyAsync("track-list", token)))
+                await Task.Delay(25, token);
+            Program.Check(!PlaybackTracks.Parse(await ipc.PropertyAsync("track-list", token))
+                    .Any(track => track is { Kind: PlaybackTrackKind.Subtitle, Selected: true }),
+                "A late subtitle download must not override the user's disabled selection.");
+            var downloads = server.Downloads(caption);
+            Program.Check(await controller.SelectDeferredSubtitleAsync(pending.Id, token) &&
+                IsLeasedCaption(await ipc.PropertyAsync("current-tracks/sub/external-filename", token)) &&
+                server.Downloads(caption) == downloads, "Selecting an already loaded DASH subtitle must use the existing track.");
+            Console.WriteLine("PASS DASH first frame, deferred subtitle, superseding a delayed response, and reuse.");
+
+            bool Loaded(JsonElement tracks) => tracks.ValueKind == JsonValueKind.Array && tracks.EnumerateArray()
+                .Any(track => track.TryGetProperty("external-filename", out var path) && IsLeasedCaption(path));
+            static bool IsLeasedCaption(JsonElement path) => path.ValueKind == JsonValueKind.String &&
+                Uri.TryCreate(path.GetString(), UriKind.Absolute, out var address) && GuardedMediaProxy.IsManifestHost(address) &&
+                address.AbsolutePath.EndsWith(".vtt", StringComparison.Ordinal);
+        }
+        finally
+        {
+            server.ReleaseCaption();
+            await deadline.CancelAsync();
+            try { await playing; } catch (OperationCanceledException) when (token.IsCancellationRequested) { }
+        }
+    }
+
+    internal static async Task VerifyPublisherMseAsync(string data, PlayerSettings settings, string assets)
+    {
+        using var server = new MediaFixtureServer(assets, publisherTls: true);
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(40));
+        var token = deadline.Token;
+        var connected = new TaskCompletionSource<MpvIpc>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var app = PublisherFixtureApp(data, server, ipc => connected.TrySetResult(ipc));
+        var updates = new ProgressLog();
+        var playing = app.PlayAsync(new PlaybackRequest(server.Address(MediaFixtureServer.PublisherPlan), settings), updates, token);
+        try
+        {
+            await updates.WaitForAsync(update => update.Started && update.PositionSeconds >= 0.35 &&
+                update.Tracks?.Any(track => track is { Kind: PlaybackTrackKind.Audio, Selected: true }) == true, playing, token);
+            var ipc = await connected.Task.WaitAsync(token);
+            await ipc.SendAsync(token, "set_property", "pause", true);
+            var position = (await ipc.PropertyAsync("time-pos", token)).GetDouble();
+            await Task.Delay(400, token);
+            var paused = (await ipc.PropertyAsync("time-pos", token)).GetDouble();
+            Program.Check(Math.Abs(paused - position) < 0.08, "mpv did not stay paused on the authored stream.");
+
+            await SeekToAsync(ipc, 8, token);
+            var video = await ipc.PropertyAsync("video-params", token);
+            var audio = await ipc.PropertyAsync("audio-params", token);
+            Program.Check(video.GetProperty("w").GetInt32() == 640 && video.GetProperty("h").GetInt32() == 360 &&
+                audio.GetProperty("samplerate").GetInt32() == 48000,
+                "The publisher checkpoint seek did not retain the decoded video and audio.");
+            await ipc.SendAsync(token, "set_property", "pause", false);
+            var end = await playing;
+            Program.Check(end.Kind == PlaybackEndKind.NaturalEnd && end.DurationSeconds >= 10.8 &&
+                server.RequestedFiles.Contains("/" + MediaFixtureServer.PublisherPlan) &&
+                server.RequestedFiles.Contains("/publisher/init.mp4") && server.RequestedFiles.Contains("/publisher/part-9.m4s"),
+                "The authored plan did not fetch the expected fragments and complete after pause and seek.");
+            Console.WriteLine("PASS real Windows mpv decoded authored MediaSource over an anonymous HTTPS origin, paused, sought and reached EOF.");
+        }
+        finally
+        {
+            await deadline.CancelAsync();
+            try { await playing; } catch (OperationCanceledException) when (token.IsCancellationRequested) { }
+        }
+    }
+
+    internal static async Task VerifyPublisherMseCorruptionAsync(string data, PlayerSettings settings, string assets)
+    {
+        const int lastVideoPart = 11;
+        using var server = new MediaFixtureServer(assets, publisherTls: true, corruptPublisherPart: lastVideoPart);
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(40));
+        var updates = new ProgressLog();
+        PlaybackFailure? failure = null;
+        try
+        {
+            var request = new PlaybackRequest(server.Address(MediaFixtureServer.PublisherPlan), settings);
+            _ = await PublisherFixtureApp(data, server).PlayAsync(request, updates, deadline.Token);
+        }
+        catch (PlaybackFailureException error) { failure = error.Failure; }
+        var activity = updates.Snapshots();
+        var began = activity.Any(update => update.Started && update.PositionSeconds > 0.35);
+        var finished = activity.Any(update => update.Status == "Просмотр завершён");
+        var requested = server.WasRequested($"publisher/part-{lastVideoPart}.m4s");
+        Program.Check(failure?.Code == "RESOLVE_UNSUPPORTED" && requested && !finished,
+            $"A damaged final publisher fragment must report the media-plan failure (code={failure?.Code}, began={began}, finished={finished}, requested={requested}).");
+        Console.WriteLine("PASS a tampered final publisher fragment was reported as a playback failure without a successful EOF.");
+    }
+
+    private static PlayerApplication PublisherFixtureApp(string data, MediaFixtureServer server, Action<MpvIpc>? connected = null)
+    {
+        var policy = new NetworkAddressPolicy(IPAddress.IsLoopback);
+        return new PlayerApplication(new UniversalLinkResolver(policy, executableLookup: (_, _) => null),
+            _ => new GuardedMediaProxy(policy, testTrust: server.PublisherTrust),
+            new PlaybackTestOptions(DataDirectory: data, Headless: true, Connected: connected));
     }
 
     internal static async Task VerifyHttpSeeksAsync(string data, PlayerSettings settings, MediaFixtureServer server)

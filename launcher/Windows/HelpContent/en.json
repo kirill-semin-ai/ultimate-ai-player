@@ -110,12 +110,13 @@
           "title": "Links and quality",
           "paragraphs": [
             "Paste a public video, HLS, DASH or page URL. If yt-dlp cannot find the stream, the player also checks static HTML5 video markup and a limited number of embedded players. Availability depends on the site.",
-            "Source video quality (Качество исходного видео) selects an online stream. Auto selects the best available compatible stream. 480p through 2160p request a preferred resolution. Local files retain their source resolution."
+            "Source video quality (Качество исходного видео) selects an online stream. Auto selects the best available compatible stream. 480p through 2160p request a preferred resolution. Local files retain their source resolution. Quality and audio (Качество и звук…) shows HLS or DASH options before playback when the source offers them."
           ],
           "details": [
             "YouTube playback can depend on current yt-dlp, a Deno or Node.js runtime, and the EJS component. Some streams deliver audio separately.",
             "Login requirements, geographic restrictions, site changes and missing streams can block a link. DRM video is unsupported. When Open page (Открыть страницу) is available, use it to open the source in your browser.",
-            "The browser extension lets you select a public video in the active tab. For blob or MediaSource video, you can send the page itself. The player needs publicly accessible stream URLs.",
+            "The Brave extension shows available videos in the current tab. Select a video or its published source, hand it off, then choose Watch. A MediaSource page can publish an anonymously accessible manifest with clear fragments for the player to verify.",
+            "If the video is only available in the browser, choose Continue in browser. If AI processing fails and the source can still play, use Original in the player.",
             "HTTP 429 delays new requests. Seeking within buffered video may still work. Seeking beyond it needs another request. Short limits permit a bounded retry. For longer limits, wait until the time shown."
           ]
         },

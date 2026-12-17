@@ -34,6 +34,35 @@ Verify(!PrivateInputs.TryProxy("http://user:synthetic-secret@localhost", out _),
 Verify(!PrivateInputs.TryProxy("http://localhost/path", out _), "A proxy cannot carry arbitrary path tokens.");
 Verify(!PrivateInputs.TryProxy("https://localhost/?token=synthetic-secret", out _), "A proxy cannot carry query tokens.");
 
+var english = new AdaptiveAudioOption("en-1", "English", "en");
+var englishLower = english with { Id = "en-2" };
+var russian = new AdaptiveAudioOption("ru", "Russian", "ru");
+var highVariant = new AdaptiveVideoOption("high", 1920, 1080, 2_000_000, "avc1", [english], "SDR");
+var lowVariant = new AdaptiveVideoOption("low", 1280, 720, 1_000_000, "avc1", [englishLower], "SDR");
+var adaptive = new AdaptiveMediaCatalog(AdaptiveManifestKind.Hls, [highVariant, lowVariant]);
+Verify(AdaptiveStart.Automatic(adaptive, VideoQuality.Auto) is { VideoId: null, AudioId: null },
+    "Quick launch keeps all resolutions when the only audio choice is equivalent across variants.");
+Verify(AdaptiveStart.Automatic(adaptive, VideoQuality.P720) is { VideoId: "low", AudioId: null },
+    "Quick launch honors the preferred resolution without forcing a different audio track.");
+Verify(AdaptiveStart.Automatic(adaptive, VideoQuality.P480) is null,
+    "The chooser is retained if no available resolution fits the selected limit.");
+var indexedDash = adaptive with { Kind = AdaptiveManifestKind.Dash, RequiresSingleVideoStartup = true };
+Verify(AdaptiveStart.Automatic(indexedDash, VideoQuality.P720) is { VideoId: null, KeepQualityPreference: true },
+    "Indexed DASH quick launch keeps the limit and leaves compatible encodings available to the launcher.");
+Verify(AdaptiveStart.Automatic(indexedDash with { Video = [highVariant, lowVariant,
+        lowVariant with { Id = "low-alt", Audio = [russian] }] }, VideoQuality.P720) is null,
+    "The indexed DASH chooser appears when alternate encodings can change the audio choice.");
+Verify(AdaptiveStart.Automatic(adaptive with { Video = [highVariant with { VideoRange = "PQ" }, lowVariant] },
+    VideoQuality.Auto) is null, "Mixed HDR and SDR require an explicit stream choice.");
+Verify(AdaptiveStart.Automatic(adaptive with { Video = [highVariant with { Audio = [english, russian] }, lowVariant] },
+    VideoQuality.Auto) is null, "Multiple audio tracks on an eligible variant require a chooser.");
+Verify(AdaptiveStart.Automatic(adaptive with { Video = [highVariant with { Audio = [russian] }, lowVariant] },
+    VideoQuality.Auto) is null, "Changing video could change the language, so quick launch does not guess.");
+Verify(AdaptiveStart.Automatic(adaptive with { Video = [highVariant with { Audio = [] }, lowVariant] },
+    VideoQuality.Auto) is null, "A mix of implicit and declared audio stays in the chooser.");
+Verify(AdaptiveStart.Automatic(adaptive with { Video = [highVariant with { Audio = [] }, lowVariant with { Audio = [] }] },
+    VideoQuality.Auto) is { VideoId: null, AudioId: null }, "Rendition sets with no alternate audio start directly.");
+
 var directory = Path.Combine(Path.GetTempPath(), "ultimate-ai-ui-" + Guid.NewGuid().ToString("N"));
 try
 {

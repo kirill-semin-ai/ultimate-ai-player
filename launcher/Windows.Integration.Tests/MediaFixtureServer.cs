@@ -1,21 +1,37 @@
+using System.Buffers.Binary;
 using System.Collections.Concurrent;
 using System.Globalization;
 using System.IO;
 using System.Net;
+using System.Net.Security;
 using System.Net.Sockets;
+using System.Security.Authentication;
+using System.Security.Cryptography;
+using System.Security.Cryptography.X509Certificates;
 using System.Text;
+using System.Text.Json;
 
 namespace UltimateAiPlayer.Playback.Tests;
 
 internal sealed class MediaFixtureServer : IDisposable
 {
+    // The playback fixture also verifies that an HTML response wins over a media-like URL.
+    public const string SourceChoicePage = "source-choice.mp4";
+    public const string FirstChoiceMedia = "synthetic-sdr.mp4";
+    public const string SecondChoiceMedia = "recovery-fixture.mp4";
+    public const string DeferredCaption = "dash-adaptive/lazy-fr.vtt";
+    public const string PublisherPlan = "publisher.uap-mse.json";
+    private readonly TaskCompletionSource _captionResponse = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
     private readonly TcpListener _listener = new(IPAddress.Loopback, 0);
     private readonly CancellationTokenSource _lifetime = new();
     private readonly Dictionary<string, byte[]> _files;
+    private readonly ConcurrentDictionary<string, byte> _attempted = new();
     private readonly ConcurrentDictionary<string, byte> _requested = new();
     private readonly ConcurrentQueue<(string Path, bool Range)> _downloads = new();
     private readonly Task _accepting;
     private readonly string? _rateLimitedMedia;
+    private readonly LoopbackTls? _tls;
     private readonly object _rateLock = new();
     private DateTimeOffset? _retryAt;
     private int _earlyRequests;
@@ -27,16 +43,31 @@ internal sealed class MediaFixtureServer : IDisposable
 
     public IEnumerable<string> RequestedFiles => _requested.Keys;
 
+    public bool WasRequested(string file) => _attempted.ContainsKey("/" + file);
+    public void ReleaseCaption() => _captionResponse.TrySetResult();
+    public X509ChainPolicy PublisherTrust => LoopbackTls.Chain(_tls!.Root);
+
     public int Downloads(string file, bool rangesOnly = false) =>
         _downloads.Count(item => item.Path == "/" + file && (!rangesOnly || item.Range));
 
-    public MediaFixtureServer(string assets, string? rateLimitedMedia = null)
+    public MediaFixtureServer(string assets, string? rateLimitedMedia = null, bool publisherTls = false,
+        int? corruptPublisherPart = null)
     {
         _rateLimitedMedia = rateLimitedMedia is null ? null : "/" + rateLimitedMedia;
         _files = Directory.EnumerateFiles(assets, "*", SearchOption.AllDirectories)
             .ToDictionary(file => "/" + Path.GetRelativePath(assets, file).Replace('\\', '/'), File.ReadAllBytes);
         _files["/watch.html"] = "<!doctype html><iframe src='/embed/player.html'></iframe>"u8.ToArray();
         _files["/embed/player.html"] = "<!doctype html><video controls><source type='video/mp4' src='../synthetic-sdr.mp4'></video>"u8.ToArray();
+        _files["/" + SourceChoicePage] = Encoding.UTF8.GetBytes($"""
+            <!doctype html>
+            <video controls><source type="video/mp4" data-height="720" src="{FirstChoiceMedia}"></video>
+            <video controls><source type="video/mp4" data-height="360" src="{SecondChoiceMedia}"></video>
+            """);
+        if (publisherTls)
+        {
+            AddPublisherPlan(_files["/publisher-fixture.mp4"], corruptPublisherPart);
+            _tls = LoopbackTls.Create();
+        }
         _listener.Start();
         _accepting = AcceptAsync(_lifetime.Token);
     }
@@ -44,7 +75,47 @@ internal sealed class MediaFixtureServer : IDisposable
     public string Address(string file)
     {
         var port = ((IPEndPoint)_listener.LocalEndpoint).Port;
-        return $"http://127.0.0.1:{port}/{file}";
+        return $"{(_tls is null ? "http" : "https")}://127.0.0.1:{port}/{file}";
+    }
+
+    private void AddPublisherPlan(byte[] clip, int? corruptPart)
+    {
+        var offsets = new List<int> { 0 };
+        var end = clip.Length;
+        for (var offset = 0; offset < clip.Length;)
+        {
+            var source = clip.AsSpan(offset);
+            var length = BinaryPrimitives.ReadUInt32BigEndian(source);
+            if (length < 8 || length > source.Length)
+                throw new InvalidDataException("The generated publisher fixture has an invalid MP4 box.");
+            var type = source.Slice(4, 4);
+            if (type.SequenceEqual("mfra"u8) && length == source.Length)
+            {
+                // The authored plan contains initialization and media fragments. A whole-file index is not a fragment.
+                end = offset;
+                break;
+            }
+            if (type.SequenceEqual("moof"u8))
+                offsets.Add(offset);
+            offset += (int)length;
+        }
+        offsets.Add(end);
+        if (offsets.Count < 5)
+            throw new InvalidDataException("The generated publisher fixture needs independently addressable fragments.");
+        if (corruptPart is { } damaged && (damaged < 1 || damaged >= offsets.Count - 1))
+            throw new InvalidDataException("The requested damaged fragment is absent from the publisher fixture.");
+
+        var parts = new List<object>();
+        for (var index = 0; index < offsets.Count - 1; index++)
+        {
+            var path = index == 0 ? "/publisher/init.mp4" : $"/publisher/part-{index}.m4s";
+            var bytes = clip[offsets[index]..offsets[index + 1]];
+            parts.Add(new { url = path, bytes = bytes.Length, sha256 = Convert.ToHexStringLower(SHA256.HashData(bytes)) });
+            if (index == corruptPart)
+                bytes[^1] ^= 1;
+            _files.Add(path, bytes);
+        }
+        _files.Add("/" + PublisherPlan, JsonSerializer.SerializeToUtf8Bytes(new { version = 1, segments = parts }));
     }
 
     private async Task AcceptAsync(CancellationToken cancellationToken)
@@ -65,11 +136,17 @@ internal sealed class MediaFixtureServer : IDisposable
         {
             try
             {
-                using var stream = client.GetStream();
+                using var network = client.GetStream();
+                using var tls = _tls is not null ? new SslStream(network) : null;
+                if (tls is not null)
+                    await tls.AuthenticateAsServerAsync(new SslServerAuthenticationOptions { ServerCertificate = _tls!.Server },
+                        cancellationToken);
+                Stream stream = tls ?? (Stream)network;
                 using var reader = new StreamReader(stream, Encoding.ASCII, leaveOpen: true);
                 var request = await reader.ReadLineAsync(cancellationToken);
                 if (request?.Split(' ', 3) is not [var method, var path, _] || method is not ("GET" or "HEAD"))
                     return;
+                _attempted.TryAdd(path, 0);
 
                 string? range = null;
                 while (await reader.ReadLineAsync(cancellationToken) is { Length: > 0 } header)
@@ -86,6 +163,8 @@ internal sealed class MediaFixtureServer : IDisposable
                 {
                     _requested.TryAdd(path, 0);
                     _downloads.Enqueue((path, range is not null));
+                    if (path == "/" + DeferredCaption)
+                        await _captionResponse.Task.WaitAsync(cancellationToken);
                 }
                 if (!_files.TryGetValue(path, out var file))
                 {
@@ -94,15 +173,21 @@ internal sealed class MediaFixtureServer : IDisposable
                     return;
                 }
 
-                var contentType = Path.GetExtension(path) switch
+                var contentType = path switch
                 {
-                    ".html" => "text/html; charset=utf-8",
-                    ".mp4" => "video/mp4",
-                    ".m4a" => "audio/mp4",
-                    ".m3u8" => "application/vnd.apple.mpegurl",
-                    ".mpd" => "application/dash+xml",
-                    ".ts" => "video/mp2t",
-                    _ => "application/octet-stream"
+                    "/" + SourceChoicePage => "text/html; charset=utf-8",
+                    "/" + PublisherPlan => "application/vnd.ultimateaiplayer.mse+json",
+                    _ => Path.GetExtension(path) switch
+                    {
+                        ".html" => "text/html; charset=utf-8",
+                        ".mp4" or ".m4s" => "video/mp4",
+                        ".m4a" => "audio/mp4",
+                        ".m3u8" => "application/vnd.apple.mpegurl",
+                        ".mpd" => "application/dash+xml",
+                        ".ts" => "video/mp2t",
+                        ".vtt" => "text/vtt",
+                        _ => "application/octet-stream"
+                    }
                 };
                 var (start, end, partial) = SelectRange(range, file.Length);
                 var status = partial ? "206 Partial Content" : "200 OK";
@@ -115,6 +200,7 @@ internal sealed class MediaFixtureServer : IDisposable
                     await stream.WriteAsync(file.AsMemory(start, length), cancellationToken);
             }
             catch (IOException) { }
+            catch (AuthenticationException) { }
             catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { }
         }
     }
@@ -154,6 +240,7 @@ internal sealed class MediaFixtureServer : IDisposable
         _lifetime.Cancel();
         _listener.Stop();
         _accepting.GetAwaiter().GetResult();
+        _tls?.Dispose();
         _lifetime.Dispose();
     }
 }

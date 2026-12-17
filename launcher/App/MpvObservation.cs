@@ -32,7 +32,8 @@ internal sealed record MpvObservation(
          (Profile == ActiveProfile.Anime && (OutputWidth > Source.Width || OutputHeight > Source.Height ||
             Source.Fps is { } input && OutputFps > input * 1.15)));
 
-    public static async Task<MpvObservation> ReadAsync(MpvIpc ipc, CancellationToken cancellationToken, bool adaptive = false)
+    public static async Task<MpvObservation> ReadAsync(MpvIpc ipc, CancellationToken cancellationToken, bool adaptive = false,
+        IReadOnlyList<MediaSubtitle>? deferredSubtitles = null)
     {
         string[] names = ["video-dec-params", "video-params", "track-list", "container-fps",
             "video-out-params", "estimated-vf-fps", "time-pos", "user-data/ultimate-ai/profile",
@@ -56,7 +57,7 @@ internal sealed record MpvObservation(
                 String(track, "type") == "audio" && Get(track, "selected").ValueKind == JsonValueKind.True &&
                 Get(track, "external").ValueKind == JsonValueKind.True),
             Number(values[10]) is { } duration && duration > 0 ? duration : null, Boolean(values[11]),
-            Boolean(values[12]) == true, PlaybackTracks.Parse(tracks), Boolean(values[13]) == true,
+            Boolean(values[12]) == true, PlaybackTracks.Parse(tracks, deferredSubtitles), Boolean(values[13]) == true,
             ViewportRaster(values[14]), Counter(values[15]), Counter(values[16]))
         {
             AdaptiveFailed = Boolean(values[17]) == true,
