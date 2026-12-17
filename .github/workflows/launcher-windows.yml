@@ -2,7 +2,7 @@ name: Windows x64 launcher
 
 on:
   push:
-    branches: [main, feature/universal-mode-0.5.0, feature/universal-mode-adaptive, feature/universal-native-mirror, feature/universal-install-candidate]
+    branches: [main, feature/universal-mode-0.5.0, feature/universal-mode-adaptive, feature/universal-native-mirror, feature/universal-install-candidate, feature/universal-compatibility]
     paths:
       - 'launcher/**'
       - 'browser/**'
@@ -28,7 +28,7 @@ permissions:
   contents: read
 
 env:
-  UAI_CI_VERSION: '0.5.0'
+  UAI_CI_VERSION: '0.5.1'
 
 jobs:
   build:
@@ -202,8 +202,7 @@ jobs:
         if: ${{ !cancelled() && steps.package.outcome == 'success' }}
         shell: pwsh
         run: |
-          $universal = $env:UAI_CI_VERSION -eq '0.5.0'
-          ./tests/Test-UpdateWorker.ps1 -TargetVersion $env:UAI_CI_VERSION -IncludePR6Baseline:$universal
+          ./tests/Test-UpdateWorker.ps1 -TargetVersion $env:UAI_CI_VERSION -IncludePR6Baseline
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: Ultimate-AI-Player-${{ env.UAI_CI_VERSION }}-win-x64

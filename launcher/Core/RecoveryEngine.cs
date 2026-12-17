@@ -79,8 +79,10 @@ public sealed class RecoveryEngine(Action<RecoveryAttempt>? notify = null, Actio
                 "Повторите позже или выберите другой источник.",
             ResolveError.RateLimited => "Дождитесь окончания указанной паузы и повторите просмотр.",
             ResolveError.Tls => "Проверьте дату и время на компьютере и доступность сайта через браузер.",
-            ResolveError.AccessDenied or ResolveError.Unsupported or ResolveError.NoFormats =>
-                "Откройте исходную страницу или выберите другую публичную видеоссылку.",
+            ResolveError.AccessDenied =>
+                "Продолжите просмотр на исходной странице в Brave. Если сайт даёт отдельную открытую видеоссылку, можно открыть её в плеере.",
+            ResolveError.Unsupported or ResolveError.NoFormats =>
+                "Запустите видео в Brave и проверьте список источников в расширении. Если открытый источник не найден, продолжите в браузере.",
             ResolveError.UnsafeAddress or ResolveError.InvalidInput => "Выберите локальный видеофайл или публичную ссылку HTTP/HTTPS.",
             ResolveError.MissingDependency => "Нажмите «Диагностика и восстановление», чтобы проверить и восстановить компоненты.",
             _ => "Запустите диагностику в приложении и повторите воспроизведение."

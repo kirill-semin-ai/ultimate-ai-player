@@ -119,6 +119,7 @@ public sealed class PlayerApplication
         var refreshed = false;
         var triedOriginal = false;
         PlaybackFailure? lastFailure = null;
+        ResolveException? absentVariant = null;
 
         while (remaining > 0)
         {
@@ -172,6 +173,11 @@ public sealed class PlayerApplication
                     try { playable = await proxy.PrepareAdaptiveAsync(candidate, startupSelection, cancellationToken); }
                     catch (ResolveException error)
                     {
+                        if (CanTryAnotherVariant(error))
+                        {
+                            absentVariant ??= error;
+                            continue;
+                        }
                         interruption = error;
                         break;
                     }
@@ -228,9 +234,9 @@ public sealed class PlayerApplication
                     }
                     if (interruption is not null)
                     {
-                        if (interruption.Reason == ResolveError.HttpNotFound && startupFailure && remaining > 0 &&
-                            attempts.TryPeek(out var alternate) && ReferenceEquals(candidate, alternate.Candidate))
+                        if (startupFailure && CanTryAnotherVariant(interruption))
                         {
+                            absentVariant ??= interruption;
                             interruption = null;
                             continue;
                         }
@@ -275,6 +281,11 @@ public sealed class PlayerApplication
                 if (!startupFailure)
                     while (attempts.TryPeek(out var next) && ReferenceEquals(candidate, next.Candidate))
                         attempts.Dequeue();
+
+                // The queue contains variants of the selected video only. A 404/410
+                // can mark a withdrawn encoding; access denials and quotas remain terminal.
+                bool CanTryAnotherVariant(ResolveException error) => error.Reason == ResolveError.HttpNotFound &&
+                    remaining > 0 && attempts.Count > 0;
             }
 
             if (interruption is not null)
@@ -297,6 +308,8 @@ public sealed class PlayerApplication
             resolved = await ResolveCurrent();
         }
 
+        if (lastFailure is null && absentVariant is not null)
+            throw new PlaybackFailureException(RecoveryEngine.ToFailure(absentVariant, "media.selection"));
         throw new PlaybackFailureException(lastFailure ?? new PlaybackFailure("MPV_NO_FORMATS", "media.selection", "NoPlayableFormat",
             "После анализа не осталось доступных совместимых вариантов.", "Проверьте доступность видео на исходной странице."));
     }
@@ -361,7 +374,9 @@ public sealed class PlayerApplication
         if (proxy.NetworkChangedSinceAttempt && (cause is null || RecoveryEngine.IsTransient(cause.Reason)))
             return new(ResolveError.NetworkChanged, "Во время просмотра изменилось сетевое подключение.");
         if (cause is not null)
-            return cause;
+            return cause.Reason == ResolveError.AccessDenied
+                ? new ResolveException(cause.Reason, $"Чтение видеопотока или дорожки. {cause.Message}")
+                : cause;
         return result.CanRecover
             ? new(ResolveError.StreamInterrupted, result.Failure?.Detail ?? "Передача видеопотока прервалась.")
             : null;

@@ -17,6 +17,10 @@ internal sealed class MediaFixtureServer : IDisposable
 {
     // The playback fixture also verifies that an HTML response wins over a media-like URL.
     public const string SourceChoicePage = "source-choice.mp4";
+    public const string MissingVariantPage = "variant-missing.html";
+    public const string RefusedVariantPage = "variant-refused.html";
+    public const string MissingVariant = "withdrawn-encoding.mp4";
+    public const string RefusedVariant = "refused-encoding.mp4";
     public const string FirstChoiceMedia = "synthetic-sdr.mp4";
     public const string SecondChoiceMedia = "recovery-fixture.mp4";
     public const string DeferredCaption = "dash-adaptive/lazy-fr.vtt";
@@ -63,6 +67,15 @@ internal sealed class MediaFixtureServer : IDisposable
             <video controls><source type="video/mp4" data-height="720" src="{FirstChoiceMedia}"></video>
             <video controls><source type="video/mp4" data-height="360" src="{SecondChoiceMedia}"></video>
             """);
+        foreach (var (page, firstVariant) in new[] { (MissingVariantPage, MissingVariant), (RefusedVariantPage, RefusedVariant) })
+            _files["/" + page] = Encoding.UTF8.GetBytes($"""
+                <!doctype html>
+                <video controls>
+                  <source type="video/mp4" data-height="720" src="{firstVariant}">
+                  <source type="video/mp4" data-height="360" src="{SecondChoiceMedia}">
+                </video>
+                <video controls src="{FirstChoiceMedia}"></video>
+                """);
         if (publisherTls)
         {
             AddPublisherPlan(_files["/publisher-fixture.mp4"], corruptPublisherPart);
@@ -165,6 +178,12 @@ internal sealed class MediaFixtureServer : IDisposable
                     _downloads.Enqueue((path, range is not null));
                     if (path == "/" + DeferredCaption)
                         await _captionResponse.Task.WaitAsync(cancellationToken);
+                }
+                if (path == "/" + RefusedVariant)
+                {
+                    await stream.WriteAsync("HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"u8.ToArray(),
+                        cancellationToken);
+                    return;
                 }
                 if (!_files.TryGetValue(path, out var file))
                 {

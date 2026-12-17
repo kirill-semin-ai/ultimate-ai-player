@@ -87,6 +87,38 @@ foreach (var (code, reason, count) in new[]
         Check(fixture.Requests[path] == count, $"Expected {count} requests.");
     });
 
+AddAsync("Access refusals identify the requested resource without exposing its URL", async () =>
+{
+    using var origin = new LocalFixture();
+    using var proxy = new GuardedMediaProxy(policy);
+    var testResolver = new UniversalLinkResolver(policy, executableLookup: (_, _) => null);
+    foreach (var (path, status, target) in new[]
+    {
+        ("/status-401.htm", 401, "Исходная страница"),
+        ("/status-403.mp4", 403, "Прямая видеоссылка"),
+        ("/refused.m3u8", 403, "Манифест видеопотока"),
+        ("/episode-denied-root", 403, "Вложенный проигрыватель")
+    })
+    {
+        try
+        {
+            await testResolver.ResolveAsync(origin.BaseUrl + path, VideoQuality.Auto, options, proxy, default);
+            throw new InvalidOperationException("The refused resource was accepted.");
+        }
+        catch (ResolveException error) when (error.Reason == ResolveError.AccessDenied)
+        {
+            Check(error.Message.Contains(target, StringComparison.Ordinal) &&
+                error.Message.Contains($"HTTP {status}", StringComparison.Ordinal) &&
+                !error.Message.Contains(origin.BaseUrl, StringComparison.Ordinal),
+                "The resource, status, or anonymity of the diagnostic was lost.");
+        }
+    }
+
+    var legal = UniversalLinkResolver.HttpError(HttpStatusCode.UnavailableForLegalReasons);
+    Check(legal.Reason == ResolveError.AccessDenied && legal.Message.Contains("юридическим", StringComparison.Ordinal),
+        "HTTP 451 must explain the server's reply.");
+});
+
 AddAsync("Interim and final HTTP headers retain all prefetched media bytes", async () =>
 {
     using var client = guarded.CreateHttpClient();
@@ -628,8 +660,20 @@ Add("Extractor diagnostic strips paths, URLs and secrets", () =>
     var error = UniversalLinkResolver.ExtractorError($"ERROR: HTTP Error 403: Forbidden: {secret}");
     Check(error.Reason == ResolveError.AccessDenied && !error.ToString().Contains("password") &&
           !error.ToString().Contains("token") && !error.ToString().Contains("example.test"), "Raw extractor error leaked.");
-    Check(UniversalLinkResolver.ExtractorError("CAPTCHA challenge").Reason == ResolveError.AccessDenied,
-        "A challenge must not enter a fallback resolver.");
+    foreach (var (description, detail) in new[]
+    {
+        ("CAPTCHA challenge", "CAPTCHA"),
+        ("Clip 403 is DRM protected", "DRM"),
+        ("Please sign in", "входа"),
+        ("not available in your country", "региональном"),
+        ("members-only media", "подписку")
+    })
+    {
+        var refusal = UniversalLinkResolver.ExtractorError($"{description}: {secret}");
+        Check(refusal.Reason == ResolveError.AccessDenied && refusal.Message.Contains(detail, StringComparison.Ordinal) &&
+            !refusal.Message.Contains("example.test", StringComparison.Ordinal),
+            "An extractor refusal lost its reason or exposed a private address.");
+    }
     Check(UniversalLinkResolver.ExtractorError("Requested format is not available").Reason == ResolveError.NoFormats, "Unavailable format classification.");
     Check(UniversalLinkResolver.ExtractorError("Remote end closed connection").Reason == ResolveError.ServerUnreachable, "Interrupted connection classification.");
 });
@@ -821,7 +865,7 @@ sealed class LocalFixture : IDisposable
                 }
                 if (parts[0] == "GET" && path is ("/episode-missing-404" or "/episode-missing-410"))
                     code = int.Parse(path[^3..]);
-                if (path == "/episode-denied-frame")
+                if (path == "/episode-denied-frame" || path == "/refused.m3u8" && parts[0] == "GET")
                     code = 403;
                 if (path == "/episode-limited-frame")
                 {

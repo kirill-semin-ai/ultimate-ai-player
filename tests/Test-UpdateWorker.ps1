@@ -32,6 +32,9 @@ if ($IncludePR6Baseline) {
     if ([version]$TargetVersion -le [version]'0.4.1') { throw 'The PR #6 upgrade requires a newer target.' }
     $baselines['0.4.1'] = '153c052fa04769a7ed4c6c49e44d12116c337de8'
 }
+if ([version]$TargetVersion -gt [version]'0.5.0') {
+    $baselines['0.5.0'] = 'a2654f949071523ab0265a1210a5e77a6aa9adb7'
+}
 $name = "Ultimate-AI-Player-$TargetVersion-win-x64.zip"
 $acceptance = Join-Path $root 'client/UpdateClientAcceptance.dll'
 

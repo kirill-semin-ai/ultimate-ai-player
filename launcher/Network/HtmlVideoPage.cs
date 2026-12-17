@@ -52,7 +52,9 @@ internal sealed class HtmlVideoPage(Uri document)
                 break;
             try
             {
-                var page = await ReadAsync(uri, client, proxy, visited, foundDepth.HasValue ? alternatives.Token : ct);
+                var accessTarget = depth == 0 ? HttpAccessTarget.Page : HttpAccessTarget.EmbeddedPage;
+                var page = await ReadAsync(uri, client, proxy, visited, accessTarget,
+                    foundDepth.HasValue ? alternatives.Token : ct);
                 if (page is null)
                     continue;
                 foreach (var video in page.videos)
@@ -110,7 +112,7 @@ internal sealed class HtmlVideoPage(Uri document)
     }
 
     private static async Task<HtmlVideoPage?> ReadAsync(Uri uri, HttpClient client,
-        GuardedMediaProxy proxy, HashSet<string> visited, CancellationToken ct)
+        GuardedMediaProxy proxy, HashSet<string> visited, HttpAccessTarget accessTarget, CancellationToken ct)
     {
         for (var redirects = 0; redirects <= 3; redirects++)
         {
@@ -132,7 +134,7 @@ internal sealed class HtmlVideoPage(Uri document)
                 continue;
             }
             if (!response.IsSuccessStatusCode)
-                throw UniversalLinkResolver.ResponseError(uri, response, proxy);
+                throw UniversalLinkResolver.ResponseError(uri, response, proxy, accessTarget);
             var mediaType = response.Content.Headers.ContentType?.MediaType?.ToLowerInvariant();
             if (mediaType is not ("text/html" or "application/xhtml+xml"))
                 return null;

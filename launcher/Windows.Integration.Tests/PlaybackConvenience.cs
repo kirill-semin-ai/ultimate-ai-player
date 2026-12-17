@@ -663,6 +663,42 @@ internal static class PlaybackConvenience
         Console.WriteLine("PASS truncated HTTP stream opens a new guarded connection, re-resolves once, resumes from observed position, and finishes naturally.");
     }
 
+    internal static async Task VerifyMissingVariantFallbackAsync(string data, PlayerSettings settings, string assets)
+    {
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        var app = SourceFixtureApp(data);
+
+        using (var missing = new MediaFixtureServer(assets))
+        {
+            var progress = new ProgressLog();
+            var completion = await app.PlayAsync(new PlaybackRequest(missing.Address(MediaFixtureServer.MissingVariantPage),
+                settings with { Quality = VideoQuality.Auto }), progress, deadline.Token);
+            Program.Check(completion.Kind == PlaybackEndKind.NaturalEnd &&
+                progress.Snapshots().Any(update => update.Started && update.PositionSeconds >= 0.3) &&
+                missing.WasRequested(MediaFixtureServer.MissingVariant) &&
+                missing.Downloads(MediaFixtureServer.SecondChoiceMedia) > 0 &&
+                !missing.WasRequested(MediaFixtureServer.FirstChoiceMedia),
+                "HTTP 404 must select the other declared encoding, not the other video.");
+        }
+
+        using var refused = new MediaFixtureServer(assets);
+        try
+        {
+            _ = await app.PlayAsync(new PlaybackRequest(refused.Address(MediaFixtureServer.RefusedVariantPage),
+                settings with { Quality = VideoQuality.Auto }), new ProgressLog(), deadline.Token);
+            throw new InvalidOperationException("An HTTP 403 must not attempt an alternate encoding.");
+        }
+        catch (PlaybackFailureException error) when (error.Failure.Code == "RESOLVE_ACCESSDENIED")
+        {
+            Program.Check(error.Failure.Detail.Contains("HTTP 403", StringComparison.Ordinal) &&
+                refused.WasRequested(MediaFixtureServer.RefusedVariant) &&
+                !refused.WasRequested(MediaFixtureServer.SecondChoiceMedia) &&
+                !refused.WasRequested(MediaFixtureServer.FirstChoiceMedia),
+                "The refused media diagnostic or the access boundary was lost.");
+        }
+        Console.WriteLine("PASS the real player tries a public sibling encoding on 404 and stops at 403.");
+    }
+
     internal static async Task VerifyTransferLimitAsync(string data, PlayerSettings settings, string fixture)
     {
         var file = Path.GetFileName(fixture);

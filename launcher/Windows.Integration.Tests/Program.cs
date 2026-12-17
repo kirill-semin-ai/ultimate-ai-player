@@ -242,6 +242,8 @@ internal static class Program
         await RunCase("Buffered and unbuffered HTTP seeks", () =>
             PlaybackConvenience.VerifyHttpSeeksAsync(sessions, settings, server));
         var recoveryFixture = Path.Combine(Path.GetDirectoryName(fixture)!, "recovery-fixture.mp4");
+        await RunCase("Native media variant fallback preserves HTTP access refusals", () =>
+            PlaybackConvenience.VerifyMissingVariantFallbackAsync(sessions, settings, Path.GetDirectoryName(fixture)!));
         await RunCase("HTTP 429 during actual media GET", () =>
             PlaybackConvenience.VerifyTransferLimitAsync(sessions, settings, recoveryFixture));
         await RunCase("Recovery after network interruption", () =>

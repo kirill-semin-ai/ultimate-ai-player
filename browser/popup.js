@@ -5,6 +5,8 @@ const refresh = document.getElementById("refresh");
 const openVideo = document.getElementById("open-video");
 const openPublished = document.getElementById("open-published");
 const openEmbed = document.getElementById("open-embed");
+const inspectEmbed = document.getElementById("inspect-embed");
+const revokeAccess = document.getElementById("revoke-frame-access");
 const openPage = document.getElementById("open-page");
 const continueBrowser = document.getElementById("continue-browser");
 const statusLine = document.getElementById("status");
@@ -20,6 +22,16 @@ let pageUrl;
 let documentId;
 let entries = [];
 let busy = false;
+let scopedEmbed = null;
+let grantedScopes = [];
+let discoverTimer;
+let attempts = 0;
+const supportedPlayerPermissions = extension.runtime.getManifest?.().optional_host_permissions ?? [];
+function supportedFramePermission(entry) {
+    if (!extension.permissions || !supportedPlayerPermissions.length) return null;
+    const pattern = uaiFramePermission(entry);
+    return supportedPlayerPermissions.includes(pattern) ? pattern : null;
+}
 
 function selectedEntry() {
     return entries[list.selectedIndex];
@@ -35,15 +47,47 @@ function updateButtons() {
     openPublished.disabled = busy || !pageUrl || entry?.kind !== "published" || !entry?.url;
     openPublished.hidden = entry?.kind !== "published";
     openEmbed.disabled = busy || !pageUrl || entry?.kind !== "embed" || !entry?.url;
+    const framePermission = supportedFramePermission(entry);
+    inspectEmbed.hidden = !framePermission;
+    inspectEmbed.disabled = busy || !pageUrl || !framePermission;
+    if (framePermission) inspectEmbed.textContent = "Проверить плеер на " + new URL(entry.url).hostname;
+    revokeAccess.hidden = !grantedScopes.length;
+    revokeAccess.disabled = busy || !grantedScopes.length;
     continueBrowser.disabled = busy || !rawPageUrl;
 }
 
-async function inspect() {
+async function inspectDocument(target, expectedUrl) {
     const [frame] = await extension.scripting.executeScript({
-        target: { tabId }, files: ["public-link.js", "inspect-videos.js"]
+        target, world: "ISOLATED", files: ["public-link.js", "inspect-videos.js"]
     });
-    if (frame?.result?.pageUrl !== pageUrl) throw new Error("Page changed");
+    if (frame?.result?.pageUrl !== expectedUrl) throw new Error("Page changed");
     return { ...frame.result, documentId: frame.documentId };
+}
+
+async function inspect() {
+    const result = await inspectDocument({ tabId }, pageUrl);
+    if (!scopedEmbed) return result;
+    const candidate = result.embeds.find(embed => uaiSameFrame(scopedEmbed, embed));
+    if (!candidate || !result.documentId || !await isCurrentPage()) return { ...result, scopeUnavailable: true };
+    try {
+        const match = await uaiLocateFrame(extension, tabId, pageUrl, candidate);
+        if (!match || !await isCurrentPage()) return { ...result, scopeUnavailable: true };
+        const target = { tabId, documentIds: [match.documentId] };
+        const inside = await inspectDocument(target, uaiPublicUrl(candidate.url));
+        const rechecked = await uaiLocateFrame(extension, tabId, pageUrl, candidate);
+        const top = await inspectDocument({ tabId }, pageUrl);
+        if (inside.documentId !== match.documentId || rechecked?.documentId !== match.documentId ||
+            rechecked.frameId !== match.frameId || top.documentId !== result.documentId ||
+            !top.embeds.some(embed => uaiSameFrame(candidate, embed)) || !await isCurrentPage()) {
+            return { ...top, scopeUnavailable: true };
+        }
+        const scoped = inside.videos.map(video => ({
+            ...video, frameDocumentId: match.documentId, frameHost: new URL(candidate.url).hostname
+        }));
+        return { ...top, videos: [...scoped, ...top.videos], scopeEmpty: !scoped.some(video => video.url) };
+    } catch {
+        return { ...result, scopeUnavailable: true };
+    }
 }
 
 async function activeTab() {
@@ -63,6 +107,8 @@ function invalidatePage() {
     pageUrl = null;
     rawPageUrl = null;
     documentId = undefined;
+    scopedEmbed = null;
+    stopDiscovery();
     entries = [];
     list.replaceChildren();
     statusLine.textContent = "Активная страница изменилась. Откройте расширение снова.";
@@ -70,13 +116,12 @@ function invalidatePage() {
 
 function canKeepSelection(a, b) {
     return a?.url && a.kind === b?.kind && a.url === b.url &&
+        a.frameDocumentId === b.frameDocumentId &&
         (a.kind !== "published" || a.revision === b.revision);
 }
 
-function showEntries(result) {
-    const previous = selectedEntry();
-    const previousIndex = list.selectedIndex;
-    entries = [
+function validatedEntries(result) {
+    return [
         ...result.videos.map(item => {
             if (item.kind === "published") {
                 const url = uaiPublishedMediaUrl(item.url);
@@ -86,8 +131,14 @@ function showEntries(result) {
             }
             return { ...item, kind: "video", url: uaiPublicUrl(item.url, true) };
         }),
-        ...result.embeds.map(item => ({ kind: "embed", url: uaiPublicEmbedUrl(item.url) })).filter(item => item.url)
+        ...result.embeds.map(item => ({ ...item, kind: "embed", url: uaiPublicEmbedUrl(item.url) })).filter(item => item.url)
     ];
+}
+
+function showEntries(result, preferScoped = false) {
+    const previous = selectedEntry();
+    const previousIndex = list.selectedIndex;
+    entries = validatedEntries(result);
     documentId = result.documentId;
     list.replaceChildren();
     let videoNumber = 0;
@@ -106,28 +157,41 @@ function showEntries(result) {
         else if (entry.kind === "published" && source && /\.uap-mse\.json$/iu.test(source.pathname))
             formatHint = " · MediaSource";
         const size = entry.width && entry.height ? ` · ${entry.width}×${entry.height}` : "";
-        const playing = entry.playing ? " · воспроизводится" : "";
-        list.add(new Option(`Видео ${++videoNumber}${size}${playing} · ${description}${formatHint}`, String(i)));
+        const playing = entry.playing ? " · воспроизводится" : entry.declared ? " · объявлено страницей" : "";
+        const frame = entry.frameHost ? ` · плеер ${entry.frameHost}` : "";
+        list.add(new Option(`Видео ${++videoNumber}${size}${playing} · ${description}${formatHint}${frame}`, String(i)));
     }
-    const playing = entries.findIndex(entry => entry.kind !== "embed" && entry.url && entry.playing);
-    const usable = entries.findIndex(entry => entry.kind !== "embed" && entry.url);
+    const score = entry => !entry.url || entry.kind === "embed" ? 0 :
+        (preferScoped && entry.frameDocumentId ? 8 : 0) + (entry.playing ? 4 : entry.declared ? 1 : 2);
+    const best = entries.reduce((index, entry, i) =>
+        score(entry) > (index < 0 ? 0 : score(entries[index])) ? i : index, -1);
     const matches = entries.flatMap((entry, i) => canKeepSelection(previous, entry) ? [i] : []);
-    if (matches.includes(previousIndex)) list.selectedIndex = previousIndex;
-    else if (matches.length === 1) list.selectedIndex = matches[0];
-    else list.selectedIndex = playing >= 0 ? playing : usable >= 0 ? usable : entries.length ? 0 : -1;
-    describeSelection(result.hiddenFrames);
+    const preferNew = (preferScoped && best >= 0 && !!entries[best].frameDocumentId) ||
+        (previous?.declared && best >= 0 && !entries[best].declared);
+    if (!preferNew && matches.includes(previousIndex)) list.selectedIndex = previousIndex;
+    else if (!preferNew && matches.length === 1) list.selectedIndex = matches[0];
+    else list.selectedIndex = best >= 0 ? best : entries.length ? 0 : -1;
+    if (result.scopeUnavailable)
+        statusLine.textContent = "Не удалось подтвердить выбранный кадр. Возможно, он ещё загружается, сменил адрес или браузер ограничил доступ. Откройте встроенную страницу отдельно либо вернитесь к просмотру.";
+    else if (result.scopeEmpty)
+        statusLine.textContent = "Во встроенном плеере пока нет доступного публичного источника. Запустите видео на странице и обновите список.";
+    else describeSelection(result.hiddenFrames);
 }
 
 function describeSelection(hiddenFrames = false) {
     const entry = selectedEntry();
     if (entry?.kind === "embed") {
-        statusLine.textContent = "Это объявленный адрес встроенной страницы, не видео. Ее можно открыть в браузере и снова проверить расширением; отдельное воспроизведение не гарантируется.";
+        statusLine.textContent = supportedFramePermission(entry)
+            ? "Браузер может запросить доступ к этому HTTPS-сайту. Разрешение действует до отзыва. Расширение проверяет выбранный кадр на текущей вкладке."
+            : "Проверьте этот плеер отдельно в браузере. Открытие страницы не гарантирует, что видео доступно для передачи.";
     } else if (entry?.kind === "published") {
         statusLine.textContent = /\.uap-mse\.json$/iu.test(new URL(entry.url).pathname)
             ? "Страница предоставила список открытых фрагментов. Плеер проверит их перед воспроизведением. При отказе можно вернуться к этой вкладке."
             : "Страница предоставила публичный адрес этого видео. Ultimate AI Player проверит его в отдельном сеансе.";
     } else if (entry?.url) {
-        statusLine.textContent = "Выберите видео и подтвердите передачу в Ultimate AI Player.";
+        statusLine.textContent = entry.declared
+            ? "Страница объявила этот источник. Ultimate AI Player проверит, доступен ли он без входа."
+            : "Выберите видео и подтвердите передачу в Ultimate AI Player.";
     } else if (entry) {
         const reason = reasons[entry.reason] ?? reasons.unavailable;
         const next = entry.reason === "notStarted"
@@ -141,8 +205,35 @@ function describeSelection(hiddenFrames = false) {
     }
 }
 
-async function refreshEntries(initial = false) {
+function stopDiscovery() {
+    if (discoverTimer !== undefined) clearTimeout(discoverTimer);
+    discoverTimer = undefined;
+}
+
+function scheduleDiscovery(result) {
+    if (attempts <= 0 || !result || typeof setTimeout !== "function") return;
+    if (!result.scopeUnavailable && !result.scopeEmpty && entries.some(entry =>
+        entry.kind !== "embed" && entry.url && !entry.declared)) return;
+    if (entries.length && entries.every(entry => entry.reason === "drm")) return;
+    attempts--;
+    discoverTimer = setTimeout(() => {
+        discoverTimer = undefined;
+        void refreshEntries(false, true);
+    }, 750);
+}
+
+async function updatePermissions() {
+    if (!extension.permissions) return;
+    const granted = await Promise.all(supportedPlayerPermissions.map(pattern =>
+        extension.permissions.contains({ origins: [pattern] }).catch(() => false)));
+    grantedScopes = supportedPlayerPermissions.filter((_, index) => granted[index]);
+}
+
+async function refreshEntries(initial = false, automatic = false) {
     if (busy) return;
+    stopDiscovery();
+    if (!automatic) attempts = 5;
+    let result;
     busy = true;
     updateButtons();
     try {
@@ -155,6 +246,7 @@ async function refreshEntries(initial = false) {
             tabId = tab.id;
             rawPageUrl = tab.url;
             pageUrl = uaiPublicUrl(rawPageUrl);
+            await updatePermissions();
         }
         if (!await isCurrentPage()) {
             invalidatePage();
@@ -164,8 +256,8 @@ async function refreshEntries(initial = false) {
             statusLine.textContent = "Адрес этой страницы нельзя передать в плеер. Продолжите просмотр в браузере.";
             return;
         }
-        statusLine.textContent = "Ищем видео в активной вкладке…";
-        const result = await inspect();
+        if (!automatic) statusLine.textContent = "Ищем видео в активной вкладке…";
+        result = await inspect();
         if (!await isCurrentPage()) {
             invalidatePage();
             return;
@@ -183,6 +275,59 @@ async function refreshEntries(initial = false) {
     } finally {
         busy = false;
         updateButtons();
+        scheduleDiscovery(result);
+    }
+}
+
+async function inspectSelectedEmbed() {
+    const selected = selectedEntry();
+    const pattern = supportedFramePermission(selected);
+    if (busy || !pageUrl || !pattern) return;
+    stopDiscovery();
+    busy = true;
+    updateButtons();
+    let result;
+    try {
+        // Chromium requires the original popup click, before any asynchronous check.
+        const granted = await extension.permissions.request({ origins: [pattern] });
+        await updatePermissions();
+        if (!await isCurrentPage()) return invalidatePage();
+        if (!granted) {
+            statusLine.textContent = "Доступ к встроенному плееру не предоставлен. Откройте его отдельно или продолжите просмотр в Brave.";
+            return;
+        }
+        scopedEmbed = selected;
+        attempts = 5;
+        result = await inspect();
+        if (!await isCurrentPage()) return invalidatePage();
+        showEntries(result, true);
+    } catch {
+        statusLine.textContent = "Brave не смог подтвердить доступ к этому кадру. Откройте его отдельно или продолжите просмотр.";
+    } finally {
+        busy = false;
+        updateButtons();
+        scheduleDiscovery(result);
+    }
+}
+
+async function revokeFrameAccess() {
+    if (busy || !grantedScopes.length) return;
+    stopDiscovery();
+    busy = true;
+    updateButtons();
+    try {
+        await extension.permissions.remove({ origins: grantedScopes });
+        await updatePermissions();
+        scopedEmbed = null;
+        if (pageUrl && await isCurrentPage()) showEntries(await inspect());
+        else invalidatePage();
+        statusLine.textContent = grantedScopes.length ? "Проверьте доступ расширения на странице настроек Brave." :
+            "Доступ к сторонним плеерам отозван.";
+    } catch {
+        statusLine.textContent = "Не удалось отозвать доступ. Проверьте разрешения расширения в Brave.";
+    } finally {
+        busy = false;
+        updateButtons();
     }
 }
 
@@ -190,6 +335,7 @@ async function openSelection(kind) {
     if (busy || !pageUrl) return;
     const index = list.selectedIndex;
     const selected = selectedEntry();
+    stopDiscovery();
     if (kind !== "page" && (selected?.kind !== kind || !selected.url)) return;
     busy = true;
     updateButtons();
@@ -203,7 +349,7 @@ async function openSelection(kind) {
             const current = await inspect();
             // The selected row must still refer to the same URL and kind.
             // Avoid guessing which duplicate/moved/replaced item the user meant.
-            const candidates = [...current.videos, ...current.embeds];
+            const candidates = validatedEntries(current);
             const match = candidates[index];
             if (!await isCurrentPage()) {
                 invalidatePage();
@@ -259,6 +405,8 @@ refresh.addEventListener("click", () => void refreshEntries());
 openVideo.addEventListener("click", () => void openSelection("video"));
 openPublished.addEventListener("click", () => void openSelection("published"));
 openEmbed.addEventListener("click", () => void openSelection("embed"));
+inspectEmbed.addEventListener("click", () => void inspectSelectedEmbed());
+revokeAccess.addEventListener("click", () => void revokeFrameAccess());
 openPage.addEventListener("click", () => void openSelection("page"));
 continueBrowser.addEventListener("click", () => void continueInBrowser());
 void refreshEntries(true);

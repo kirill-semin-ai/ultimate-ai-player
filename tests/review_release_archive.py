@@ -138,7 +138,7 @@ for browser in ("chromium", "firefox"):
     assets.add(extension)
     with ZipFile(extension) as package:
         scripts = {"background.js", "handoff.js", "public-link.js", "inspect-videos.js",
-                   "popup.html", "popup.css", "popup.js"}
+                   "popup.html", "popup.css", "popup.js", "frame-scope.js"}
         files = {"manifest.json", "background.js"} if legacy else {"manifest.json", "LICENSE"} | scripts
         if package.testzip() is not None or sorted(package.namelist()) != sorted(files):
             raise ValueError("Unexpected or invalid browser package contents")

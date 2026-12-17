@@ -180,7 +180,8 @@ internal sealed class PublisherMseManifest(Uri address, PublisherMseManifest.Par
             if ((int)response.StatusCode is >= 300 and < 400)
                 throw Invalid();
             if (response.StatusCode != HttpStatusCode.OK)
-                throw UniversalLinkResolver.ResponseError(uri, response, proxy);
+                throw UniversalLinkResolver.ResponseError(uri, response, proxy,
+                    exactBytes is null ? HttpAccessTarget.Manifest : HttpAccessTarget.Media);
             var headers = response.Content.Headers;
             if ((exactBytes is null && !string.Equals(headers.ContentType?.MediaType, ContentType, StringComparison.OrdinalIgnoreCase)) ||
                 headers.ContentEncoding.Any(encoding => !encoding.Equals("identity", StringComparison.OrdinalIgnoreCase)) ||
