@@ -132,10 +132,13 @@ test("browser fixture controls close measurement windows and release the selecte
     let source;
     let frameCallback;
     let frames = { totalVideoFrames: 0, droppedVideoFrames: 0 };
+    let bufferedRanges = [];
+    let clock = 0;
     const media = new EventTarget();
     const page = new EventTarget();
     const removed = [];
     const removedRanges = [];
+    const fetchedRanges = [];
     const reports = [];
     const elements = new Map();
     media.dataset = {};
@@ -143,6 +146,9 @@ test("browser fixture controls close measurement windows and release the selecte
     media.videoWidth = 1920;
     media.videoHeight = 1080;
     media.readyState = 4;
+    const buffered = { get length() { return bufferedRanges.length; },
+        start: index => bufferedRanges[index][0], end: index => bufferedRanges[index][1] };
+    media.buffered = buffered;
     media.play = async () => {
         media.paused = false;
         media.dispatchEvent(new Event("playing"));
@@ -167,6 +173,7 @@ test("browser fixture controls close measurement windows and release the selecte
     Object.defineProperty(media, "src", {
         set() {
             time = 0;
+            bufferedRanges = [];
             queueMicrotask(() => source.dispatchEvent(new Event("sourceopen")));
         }
     });
@@ -184,8 +191,25 @@ test("browser fixture controls close measurement windows and release the selecte
         endOfStream() { this.readyState = "ended"; }
         addSourceBuffer() {
             const buffer = new EventTarget();
-            buffer.appendBuffer = () => queueMicrotask(() => buffer.dispatchEvent(new Event("updateend")));
-            buffer.remove = (from, to) => { removedRanges.push([from, to]); buffer.appendBuffer(); };
+            buffer.buffered = buffered;
+            const done = () => queueMicrotask(() => buffer.dispatchEvent(new Event("updateend")));
+            buffer.appendBuffer = data => {
+                const fragment = new Uint8Array(data)[0] - 1;
+                if (fragment >= 0) {
+                    const start = fragment * 2 + 0.083333;
+                    const end = start + 2;
+                    const prior = bufferedRanges.at(-1);
+                    if (!prior || prior[1] < start - 0.000001) bufferedRanges.push([start, end]);
+                    else prior[1] = Math.max(prior[1], end);
+                }
+                done();
+            };
+            buffer.remove = (from, to) => {
+                removedRanges.push([from, to]);
+                bufferedRanges = bufferedRanges.flatMap(([start, end]) => end <= from || start >= to ?
+                    [[start, end]] : [...(start < from ? [[start, from]] : []), ...(end > to ? [[to, end]] : [])]);
+                done();
+            };
             return buffer;
         }
     }
@@ -193,7 +217,7 @@ test("browser fixture controls close measurement windows and release the selecte
         static createObjectURL(value) { source = value; return "blob:fixture"; }
         static revokeObjectURL(value) { removed.push(value); }
     }
-    const fragments = Array.from({ length: 6 }, (_, i) => ({ from: 4 + i * 4, to: 7 + i * 4, at: i * 20 + 0.083333 }));
+    const fragments = Array.from({ length: 165 }, (_, i) => ({ from: 4 + i * 4, to: 7 + i * 4, at: i * 2 + 0.083333 }));
     const clips = ["animation", "cinema"].map(id => ({ id, url: `/${id}.mp4`, mime: "video/mp4",
         duration: 330, width:1920, height:1080, fps:24, sha256:id,
         initialization: { from: 0, to: 3 }, fragments }));
@@ -203,27 +227,43 @@ test("browser fixture controls close measurement windows and release the selecte
             reports.push(JSON.parse(options.body));
             return { ok: true };
         }
-        return { status: 206, arrayBuffer: async () => new ArrayBuffer(4) };
+        const from = Number(options.headers.Range.split("=")[1].split("-")[0]);
+        fetchedRanges.push(from);
+        return { status: 206, arrayBuffer: async () => Uint8Array.of(from / 4, 0, 0, 0).buffer };
     };
     const click = id => elements.get(id).dispatchEvent(new Event("click"));
     const emitFrame = (now, mediaTime, presentedFrames, decoded, dropped) => {
         frames = { totalVideoFrames: decoded, droppedVideoFrames: dropped };
         frameCallback(now, { mediaTime, presentedFrames, expectedDisplayTime: now + 4 });
     };
-    const until = async condition => {
-        for (let attempt = 0; attempt < 30 && !condition(); attempt++) await delay(5);
+    const until = async (condition, attempts = 50) => {
+        for (let attempt = 0; attempt < attempts && !condition(); attempt++) await delay(5);
         assert.ok(condition(), "the expected browser fixture state was not reached");
     };
     const script = await readFile(join(__dirname, "native-probe.js"), "utf8");
     runInNewContext(script, { document, window: page, navigator: { userAgent: "Fixture test" },
         location: { href: "http://127.0.0.1:1234/" }, MediaSource, URL: FixtureUrl, AbortController,
-        fetch, performance, setTimeout });
+        fetch, performance: { now: () => clock }, setTimeout });
     t.after(() => page.dispatchEvent(new Event("pagehide")));
     await until(() => elements.get("play").disabled === false);
     click("play");
     await until(() => !!frameCallback && !media.paused);
     assert.equal(media.dataset.uapPublicSource, "http://127.0.0.1:1234/animation.mp4");
-    assert.ok(removedRanges.some(([from, to]) => from === 60.083333 && to === 330));
+    assert.deepEqual(removedRanges, []);
+    time = 26;
+    await until(() => removedRanges.some(([from, to]) => from === 0 && to === 8.083333));
+    assert.ok(removedRanges.every(([from]) => from === 0));
+    // Chromium can evict buffered data even after having accepted the append.
+    // The waiting path must fetch the lost segment again.
+    await until(() => fetchedRanges.includes(fragments[24].from));
+    const repairing = fragments.find(fragment => fragment.at > 24).from;
+    const former = fetchedRanges.filter(from => from === repairing).length;
+    assert.equal(former, 1);
+    bufferedRanges = [];
+    media.dispatchEvent(new Event("waiting"));
+    clock += 600;
+    await until(() => fetchedRanges.filter(from => from === repairing).length > former);
+    media.dispatchEvent(new Event("playing"));
     emitFrame(100, 0, 1, 1, 0);
     emitFrame(600, 0.5, 13, 14, 1);
     click("pause");
@@ -232,14 +272,15 @@ test("browser fixture controls close measurement windows and release the selecte
     assert.equal(reports.at(-1).longestContinuousWindow.mediaSeconds, 0.5);
     assert.equal(reports.at(-1).longestContinuousWindow.presentationFps, 24);
     assert.equal(reports.at(-1).longestContinuousWindow.droppedFrames, 1);
-    elements.get("position").valueAsNumber = 25;
+    elements.get("position").valueAsNumber = 125;
     click("seek");
-    assert.equal(media.currentTime, 25);
+    assert.equal(media.currentTime, 125);
+    await until(() => removedRanges.some(([from, to]) => from === 0 && to === 330));
     elements.get("clip").value = "cinema";
     elements.get("clip").dispatchEvent(new Event("change"));
     await until(() => !!frameCallback && !media.paused);
     assert.deepEqual(reports.slice(0, 2).map(report => report.outcome), ["checkpoint", "source-changed"]);
-    assert.equal(reports[1].position, 25);
+    assert.equal(reports[1].position, 125);
     assert.equal(media.dataset.uapPublicSource, "http://127.0.0.1:1234/cinema.mp4");
     click("stop");
     assert.equal(reports.at(-1).outcome, "stopped");
@@ -247,4 +288,22 @@ test("browser fixture controls close measurement windows and release the selecte
     assert.equal(frameCallback, undefined);
     assert.equal(media.dataset.uapPublicSource, undefined);
     assert.equal(removed.filter(value => value === "blob:fixture").length, 2);
+
+    click("play");
+    await until(() => bufferedRanges[0]?.[1] > 20);
+    time = 2;
+    media.dispatchEvent(new Event("waiting"));
+    const rangeResets = () => removedRanges.filter(([from, to]) => from === 0 && to === 330).length;
+    const alreadyReset = rangeResets();
+    clock += 1200;
+    await delay(145);
+    assert.equal(rangeResets(), alreadyReset);
+    assert.ok(bufferedRanges.some(([from, to]) => from < time && to > time + 0.18));
+    clock += 2500;
+    await until(() => rangeResets() > alreadyReset && bufferedRanges[0]?.[1] > 20);
+    clock += 4000;
+    await until(() => reports.at(-1).outcome === "error");
+    assert.match(elements.get("status").textContent, /не восстановил данные/);
+    assert.equal(rangeResets(), alreadyReset + 1);
+    assert.equal(media.dataset.uapPublicSource, undefined);
 });

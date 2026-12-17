@@ -26,6 +26,10 @@ function distribution(values) {
     return { count: ordered.length, p50: at(.5), p95: at(.95), maximum: at(1) };
 }
 
+function rangesOf(ranges) {
+    return Array.from({ length: ranges.length }, (_, i) => ({ start: ranges.start(i), end: ranges.end(i) }));
+}
+
 function closeWindow(run) {
     if (run.window?.last) boundedPush(run.windows, run.window, 100);
     run.window = null;
@@ -72,6 +76,7 @@ function report(run, outcome) {
             expectedWidth: run.clip.width, expectedHeight: run.clip.height, expectedFps: run.clip.fps },
         browser: navigator.userAgent, decodedWidth: video.videoWidth, decodedHeight: video.videoHeight,
         position: video.currentTime, paused: video.paused, ended: video.ended, buffering: video.readyState < 3,
+        buffered: rangesOf(video.buffered),
         sourceFrameCallbacks: run.callbackCount, totalFrames: quality.totalVideoFrames,
         droppedFrames: quality.droppedVideoFrames, corruptedFrames: quality.corruptedVideoFrames,
         longestContinuousWindow: longest, windows, displayCallbackLeadMs: distribution(run.displayLead),
@@ -148,33 +153,55 @@ async function append(run, buffer, range) {
 
 async function fill(run, buffer) {
     const fragments = run.clip.fragments;
-    const appended = new Set();
     const signal = run.abort.signal;
-    let priorSeek = -1;
+    let priorSeek = 0;
     let priorTrim = 0;
+    let next = 0;
+    let recoveredAt = null;
     while (!signal.aborted) {
         const revision = run.seekRevision;
         const at = video.currentTime;
         const first = Math.max(0, fragmentAt(fragments, at) - 1);
         const last = Math.min(fragments.length - 1, fragmentAt(fragments, at + 22) + 1);
         const trim = fragmentAt(fragments, Math.max(0, at - 16));
-        if (priorSeek !== revision || trim > priorTrim + 3) {
-            const trimFrom = fragments[trim].at;
-            const trimEnd = fragments[last + 1]?.at ?? run.clip.duration;
-            if (trimFrom > 0) await eventOnce(buffer, "updateend", signal, () => buffer.remove(0, trimFrom));
-            if (trimEnd < run.clip.duration) {
-                await eventOnce(buffer, "updateend", signal, () => buffer.remove(trimEnd, run.clip.duration));
+        const sought = priorSeek !== revision;
+        const buffered = rangesOf(buffer.buffered);
+        const needed = Math.min(run.clip.duration, at + 0.18);
+        const covered = buffered.some(range => range.start <= at && range.end >= needed);
+        const now = performance.now();
+        const waiting = run.waiting;
+        if (waiting && Math.abs(at - waiting.position) >= 0.05) {
+            waiting.position = at;
+            waiting.since = now;
+        }
+        // Chromium can retain nominal coverage even when the decoder's clock has
+        // stopped. Give that path more time than an observed hole in the buffer.
+        const waitLimit = covered ? 3500 : 500;
+        const needsRepair = !sought && !video.paused && at + 0.3 < run.clip.duration && next > first + 1 &&
+            waiting && now - waiting.since >= waitLimit;
+        if (sought) recoveredAt = null;
+        if ((sought && !covered) || needsRepair) {
+            if (needsRepair) {
+                if (recoveredAt !== null && Math.abs(at - recoveredAt) < 2) {
+                    throw new Error("MediaSource не восстановил данные у текущей позиции.");
+                }
+                recoveredAt = at;
+                run.waiting = { since: now, position: at };
+                note(run, "buffer-recovery");
             }
-            for (const index of appended) if (index < trim || index > last) appended.delete(index);
-            priorSeek = revision;
+            if (buffered.length) {
+                await eventOnce(buffer, "updateend", signal, () => buffer.remove(0, run.source.duration));
+            }
+            next = first;
+            priorTrim = trim;
+        } else if (trim > priorTrim + 3) {
+            // Trimming only history keeps the forward coded frame group intact.
+            await eventOnce(buffer, "updateend", signal, () => buffer.remove(0, fragments[trim].at));
             priorTrim = trim;
         }
-        for (let index = first; index <= last && priorSeek === run.seekRevision; index++) {
-            if (appended.has(index)) continue;
-            await append(run, buffer, fragments[index]);
-            appended.add(index);
-        }
-        if (appended.has(fragments.length - 1) && run.source.readyState === "open") run.source.endOfStream();
+        priorSeek = revision;
+        while (next <= last && revision === run.seekRevision) await append(run, buffer, fragments[next++]);
+        if (next === fragments.length && revision === run.seekRevision && run.source.readyState === "open") run.source.endOfStream();
         // Stop and source changes can cancel a network read immediately. A timer
         // that has already fired cannot schedule new work after that cancellation.
         await new Promise(resolve => setTimeout(resolve, 125));
@@ -191,16 +218,23 @@ async function start() {
     const source = new MediaSource();
     const abort = new AbortController();
     const run = { clip, abort, source, started: performance.now(), startedUtc: new Date().toISOString(),
-        callbackCount: 0, seekRevision: 0, bytesAppended: 0, displayLead: [], appendTimes: [], events: [], windows: [],
+        callbackCount: 0, seekRevision: 0, waiting: null, bytesAppended: 0, displayLead: [], appendTimes: [], events: [], windows: [],
         objectUrl: URL.createObjectURL(source) };
     active = run;
     const signal = abort.signal;
     for (const name of ["play", "playing", "pause", "waiting", "seeking", "seeked"]) {
         video.addEventListener(name, () => {
             if (name === "seeking") run.seekRevision++;
+            if (name === "waiting") {
+                run.waiting ??= { since: performance.now(), position: video.currentTime };
+                textStatus.textContent = "Ожидаем данные MediaSource.";
+            }
             if (["pause", "waiting", "seeking"].includes(name)) closeWindow(run);
             note(run, name);
-            if (name === "playing") textStatus.textContent = "Воспроизводится MediaSource.";
+            if (name === "playing") {
+                run.waiting = null;
+                textStatus.textContent = "Воспроизводится MediaSource.";
+            }
         }, { signal });
     }
     video.addEventListener("encrypted", () => finish(run, "protected", "Обнаружена защита. Просмотр остановлен."), { signal });
