@@ -26,8 +26,12 @@ internal static class MediaFormats
     {
         if (metadata.ValueKind != JsonValueKind.Object || Get(metadata, "entries").ValueKind == JsonValueKind.Array)
             throw new ResolveException(ResolveError.Unsupported, "Ссылка ведёт на список. Откройте страницу отдельного видео.");
-        if (HasDrm(metadata) || String(metadata, "availability") is "premium_only" or "subscriber_only" or "needs_auth" or "private")
-            throw new ResolveException(ResolveError.AccessDenied, "Видео требует авторизации, подписки или защищено DRM.");
+        if (HasDrm(metadata))
+            throw new ResolveException(ResolveError.AccessDenied, "В метаданных видео объявлена защита DRM.");
+        if (String(metadata, "availability") is "premium_only" or "subscriber_only")
+            throw new ResolveException(ResolveError.AccessDenied, "По метаданным источника для просмотра нужна подписка или платный доступ.");
+        if (String(metadata, "availability") is "needs_auth" or "private")
+            throw new ResolveException(ResolveError.AccessDenied, "По метаданным источника для просмотра нужен вход или разрешение владельца видео.");
 
         var inputs = Get(metadata, "formats");
         var rootHeaders = Get(metadata, "http_headers");

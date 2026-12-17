@@ -1,25 +1,25 @@
-# Ultimate AI Player 0.5.0 · Universal Mode
+# Ultimate AI Player 0.5.1 · Universal Mode Pre-release
 
-Начните просмотр с публичной ссылки на странице **Главная**. Если видео можно открыть напрямую, плеер выбирает подходящий способ получения потока. Для доступных эпизодов, видео, вариантов качества и звуковых дорожек предусмотрен ручной выбор.
+## Русский
 
-Расширение Brave передаёт выбранный общедоступный адрес. Сотрудничающая страница MediaSource может публиковать HTTPS-манифест открытых фрагментов fMP4. Проверенный поток воспроизводится штатным mpv с утверждённой AI-цепочкой. Для закрытых источников и неподдерживаемых страниц доступен возврат к просмотру в браузере.
+0.5.1 улучшает выбор видео во вложенных плеерах Brave, обработку опубликованных источников и восстановление после зависшей перемотки DASH. Для явно разрешённых HLS и DASH доступны выбор качества и аудио, когда их объявляет источник.
 
-CinemaBalanced сохраняет SPAN LiveActionV1 и RIFE 4.26 Heavy. Режим AnimeJaNai сохраняет соотношение 3:2. Профили HDR и целевая яркость 700 нит сохраняются.
+На одинаковых карточках Internet Archive кандидат 947b4de подтвердил три из трёх сквозных запусков из Brave, 0.5.0 — два из трёх. На проблемной ссылке YouTube сервис потребовал проверку браузера при анонимном запросе. Обе официальные версии yt-dlp с EJS и поддерживаемым Node.js получили одинаковый ответ. При такой проверке откройте исходную страницу в браузере. Диагностика отделяет итоговый отказ от предупреждений о промежуточных запросах.
 
-Данные приёмки каждого кандидата и статус подписи указаны в отчёте. Установка и откат описаны в отдельной инструкции. [Отчёт о проверках](REPORT.md) · [Установка кандидата](docs/INSTALL-CANDIDATE.md)
+Утверждённые SPAN LiveActionV1, RIFE 4.26 Heavy, AnimeJaNai 3:2, целевой 4K и параметры HDR с целью 700 нит сохранены. Аппаратные измерения, проверенные ссылки и ограничения приведены в отчёте. [Отчёт](https://github.com/kirill-semin-ai/ultimate-ai-player/blob/main/REPORT.md) · [Совместимость](https://github.com/kirill-semin-ai/ultimate-ai-player/blob/main/docs/COMPATIBILITY-051-FINAL.md)
 
-## Предыдущий предварительный выпуск 0.4.1
+Контрольные окна RTX 5090 после прогрева. CinemaBalanced — 47,998 FPS (303,06 с, 0 / 0 пропусков вывода / декодера). AnimeJaNai 3:2 — 35,963 FPS (303,06 с, 0 / 0 пропусков вывода / декодера).
 
-[Опубликованный предварительный выпуск](https://github.com/kirill-semin-ai/ultimate-ai-player/releases/tag/v0.4.1) предназначен для мощных GPU NVIDIA и ручной установки. Для подробных результатов RTX 5090 и RTX 5070 Ti, рекомендаций и ограничений см. описание выпуска. RTX 4090 — целевая, но пока не проверенная физически видеокарта.
+Сверьте SHA-256 установщика из Assets перед запуском. Для ручного подписанного обновления 0.5.0 используйте ZIP с его файлом `.release.json`. Встроенный откат использует предыдущую установку. [Установка и откат](https://github.com/kirill-semin-ai/ultimate-ai-player/blob/main/docs/SETUP.md) · [Brave](https://github.com/kirill-semin-ai/ultimate-ai-player/blob/main/docs/BROWSER.md)
 
-Для новой установки скачайте **Ultimate-AI-Player-0.4.1-Setup-win-x64.exe**, откройте его и выберите язык и папку. Установщик содержит файлы приложения и при необходимости скачивает недостающие компоненты.
+## English
 
-Приложение показывает приветствие при первой чистой установке. Встроенная **Инструкция** открывается клавишей **F1** и работает без интернета на русском и английском. В ней есть сведения о режимах просмотра, управлении, HDR, диагностике и обновлениях.
+0.5.1 improves video selection in embedded Brave players, support for publisher-declared sources, and recovery after a stalled DASH seek. Open HLS and DASH streams offer quality and audio selection when the source provides those choices.
 
-Качество исходника и целевое разрешение AI выбираются независимо. Расширение браузера может отправить выбранное публичное HTML5-видео. Для кино доступно экспериментальное уменьшение кадра перед интерполяцией. В режиме максимального качества работает полная цепочка CinemaBalanced. Добавлена обработка HTTP 429 и исправлено распознавание закрытия окна mpv.
+On the same three Internet Archive pages, candidate 947b4de completed three end-to-end Brave launches, compared with two on 0.5.0. YouTube required browser verification for the reported anonymous request. Both official yt-dlp builds with EJS and a supported Node.js returned the same refusal. Use the original browser page when the service requests verification. The diagnostic distinguishes the final failure from earlier request warnings.
 
-После временного сетевого сбоя плеер повторяет подключение и продолжает просмотр с сохранённого места. При постоянной ошибке указывает причину и доступное действие. Кнопка **Диагностика и восстановление** проверяет источник, настройки, оборудование и целостность установленных компонентов. Сбой загрузки или отсутствие подтверждённого аппаратного замера явно отображаются в результате.
+The approved SPAN LiveActionV1, RIFE 4.26 Heavy, AnimeJaNai 3:2, 4K target, and 700-nit HDR settings are preserved. The report lists device measurements, verified sources, and remaining limitations. [Acceptance report](https://github.com/kirill-semin-ai/ultimate-ai-player/blob/main/REPORT.md) · [Compatibility](https://github.com/kirill-semin-ai/ultimate-ai-player/blob/main/docs/COMPATIBILITY-051-FINAL.md)
 
-Для перехода с 0.4.0 на 0.4.1 закройте плеер, запустите официальный установщик EXE и выберите прежнюю папку. Стабильный канал остаётся на 0.4.0. Для подходящих подписанных выпусков встроенное обновление использует ZIP. Сохраняются настройки, история, очередь и прогресс. Доступен штатный откат.
+RTX 5090 measurements after warm-up. CinemaBalanced at 47.998 FPS (303.06 s, 0 / 0 output / decoder drops). AnimeJaNai 3:2 at 35.963 FPS (303.06 s, 0 / 0 output / decoder drops).
 
-Параметры CinemaBalanced, профиль аниме, HDR и исходный тракт воспроизведения сохраняются. [Инструкция по установке и локальной приёмке](https://github.com/kirill-semin-ai/ultimate-ai-player/blob/main/docs/SETUP.md)
+Check the installer SHA-256 from the release Assets. For a signed local upgrade from 0.5.0, use the ZIP with its matching `.release.json`. The built-in rollback uses the previous installation. [Setup and rollback](https://github.com/kirill-semin-ai/ultimate-ai-player/blob/main/docs/SETUP.md) · [Brave](https://github.com/kirill-semin-ai/ultimate-ai-player/blob/main/docs/BROWSER.md)

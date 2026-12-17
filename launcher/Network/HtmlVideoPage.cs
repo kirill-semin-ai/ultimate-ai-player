@@ -1,5 +1,6 @@
 using System.Net;
 using System.Text;
+using System.Text.RegularExpressions;
 using UltimateAiPlayer.Core;
 
 namespace UltimateAiPlayer.Network;
@@ -17,7 +18,11 @@ internal sealed class HtmlVideoPage(Uri document)
     private const int MaxDocuments = 6;
     private static readonly TimeSpan AlternativeBudget = TimeSpan.FromSeconds(3);
     private static readonly IReadOnlyDictionary<string, string> NoHeaders = new Dictionary<string, string>();
+    private static readonly Regex CredentialPath = new(
+        @"(?:^|[/;&])(?:access[-_]?token|token|auth|session|signature|sig|jwt|hdnea|hdnts|credential|x-(?:amz|goog)-[^/=;]+)(?:=|/)",
+        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.NonBacktracking);
     private sealed record Source(Uri Uri, int? Width, int? Height, AdaptiveManifestKind? Adaptive);
+    private sealed record OpenGraphSource(Uri Uri, string Mime);
     private sealed class Video(int number)
     {
         public int Number { get; } = number;
@@ -28,9 +33,10 @@ internal sealed class HtmlVideoPage(Uri document)
     private readonly string documentUrl = document.GetComponents(UriComponents.HttpRequestUrl, UriFormat.UriEscaped);
     private readonly List<Video> videos = [];
     private readonly List<Uri> frames = [];
+    private OpenGraphSource? openGraph;
 
     public static async Task<ResolvedMedia?> FindAsync(Uri source, VideoQuality quality, GuardedMediaProxy proxy,
-        CancellationToken ct, CancellationToken caller)
+        CancellationToken ct, CancellationToken caller, bool allowOpenGraph = true)
     {
         using var client = proxy.CreateResolverHttpClient();
         using var alternatives = CancellationTokenSource.CreateLinkedTokenSource(ct);
@@ -41,6 +47,8 @@ internal sealed class HtmlVideoPage(Uri document)
         var candidates = 0;
         int? foundDepth = null;
         ResolveException? firstMissingFrame = null;
+        HtmlVideoPage? metadataDocument = null;
+        var ambiguousMetadata = false;
         // Collect peers of the first playable document. A page with its own video
         // does not trigger requests to its embedded pages.
         while (visited.Count < MaxDocuments && choices.Count < MaxSourceChoices && candidates < MaxCandidates &&
@@ -52,9 +60,18 @@ internal sealed class HtmlVideoPage(Uri document)
                 break;
             try
             {
-                var page = await ReadAsync(uri, client, proxy, visited, foundDepth.HasValue ? alternatives.Token : ct);
+                var accessTarget = depth == 0 ? HttpAccessTarget.Page : HttpAccessTarget.EmbeddedPage;
+                var page = await ReadAsync(uri, client, proxy, visited, accessTarget,
+                    foundDepth.HasValue ? alternatives.Token : ct);
                 if (page is null)
                     continue;
+                if (allowOpenGraph && page.openGraph is not null)
+                {
+                    if (metadataDocument is null)
+                        metadataDocument = page;
+                    else
+                        ambiguousMetadata |= metadataDocument.openGraph != page.openGraph;
+                }
                 foreach (var video in page.videos)
                 {
                     if (choices.Count >= MaxSourceChoices || candidates >= MaxCandidates)
@@ -88,10 +105,51 @@ internal sealed class HtmlVideoPage(Uri document)
             {
                 SourceChoices = choices.ToArray()
             };
+        if (!ambiguousMetadata && metadataDocument?.openGraph is { } preview &&
+            await CheckOpenGraphAsync(preview, client, proxy, ct) is { } address)
+        {
+            var candidate = new MediaCandidate(address.AbsoluteUri, null, null, null, null, NoHeaders);
+            return new ResolvedMedia(source.AbsoluteUri, source.IdnHost, [candidate], false)
+            {
+                SourceChoices = [new MediaSourceChoice(metadataDocument.documentUrl, 1, [candidate])]
+            };
+        }
         if (firstMissingFrame is not null)
             throw firstMissingFrame;
         return null;
     }
+
+    private static async Task<Uri?> CheckOpenGraphAsync(OpenGraphSource source, HttpClient client,
+        GuardedMediaProxy proxy, CancellationToken ct)
+    {
+        var address = source.Uri;
+        for (var redirects = 0; redirects <= 3; redirects++)
+        {
+            if (proxy.GetPendingFailure(address.AbsoluteUri) is { } held)
+                throw held;
+            await proxy.CheckAddressAsync(address, ct);
+            using var request = new HttpRequestMessage(HttpMethod.Head, address);
+            using var response = await client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, ct);
+            if ((int)response.StatusCode is 301 or 302 or 303 or 307 or 308 && response.Headers.Location is { } location)
+            {
+                if (OpenGraphAddress(address, location.OriginalString) is not { } destination)
+                    return null;
+                address = destination;
+                continue;
+            }
+            if ((int)response.StatusCode >= 400 &&
+                response.StatusCode is not (HttpStatusCode.MethodNotAllowed or HttpStatusCode.NotImplemented))
+                throw UniversalLinkResolver.ResponseError(address, response, proxy, HttpAccessTarget.Media);
+            return response.StatusCode == HttpStatusCode.OK &&
+                string.Equals(response.Content.Headers.ContentType?.MediaType, source.Mime, StringComparison.OrdinalIgnoreCase)
+                ? address : null;
+        }
+        return null;
+    }
+
+    private static Uri? OpenGraphAddress(Uri document, string reference) =>
+        reference.IndexOfAny(['?', '#']) < 0 && Resolve(document, reference) is { Scheme: "https" } uri &&
+        !CredentialPath.IsMatch(Uri.UnescapeDataString(uri.AbsolutePath)) ? uri : null;
 
     private static async Task<MediaSourceChoice> ChoiceAsync(string document, Video video, VideoQuality quality,
         int remaining, GuardedMediaProxy proxy, CancellationToken ct)
@@ -110,7 +168,7 @@ internal sealed class HtmlVideoPage(Uri document)
     }
 
     private static async Task<HtmlVideoPage?> ReadAsync(Uri uri, HttpClient client,
-        GuardedMediaProxy proxy, HashSet<string> visited, CancellationToken ct)
+        GuardedMediaProxy proxy, HashSet<string> visited, HttpAccessTarget accessTarget, CancellationToken ct)
     {
         for (var redirects = 0; redirects <= 3; redirects++)
         {
@@ -132,27 +190,61 @@ internal sealed class HtmlVideoPage(Uri document)
                 continue;
             }
             if (!response.IsSuccessStatusCode)
-                throw UniversalLinkResolver.ResponseError(uri, response, proxy);
+                throw UniversalLinkResolver.ResponseError(uri, response, proxy, accessTarget);
             var mediaType = response.Content.Headers.ContentType?.MediaType?.ToLowerInvariant();
             if (mediaType is not ("text/html" or "application/xhtml+xml"))
                 return null;
             var buffer = new byte[PageBytes];
             using var body = await response.Content.ReadAsStreamAsync(ct);
             var count = await body.ReadAtLeastAsync(buffer, buffer.Length, false, ct);
-            return Parse(uri, Encoding.UTF8.GetString(buffer, 0, count), mediaType == "application/xhtml+xml");
+            // A truncated page cannot establish that the normal player is absent.
+            return Parse(uri, Encoding.UTF8.GetString(buffer, 0, count), mediaType == "application/xhtml+xml",
+                complete: count < PageBytes);
         }
         return null;
     }
 
-    internal static HtmlVideoPage Parse(Uri document, string html, bool xhtml = false)
+    internal static HtmlVideoPage Parse(Uri document, string html, bool xhtml = false, bool complete = true)
     {
         var page = new HtmlVideoPage(document);
         Video? video = null;
         var videoNumber = 0;
         var baseUri = document;
         var hasBase = false;
+        var head = HeadState.Before;
+        var hasPlayerElement = false;
+        var hasMetadataRoot = false;
+        var conflictingMetadata = false;
+        string? previewUrl = null;
+        string? previewMime = null;
         foreach (var (name, closing, selfClosing, attrs) in Tags(html, xhtml))
         {
+            if (head == HeadState.Before && !closing && name == "head")
+                head = HeadState.Open;
+            else if (head == HeadState.Open && closing && name == "head")
+                head = HeadState.Closed;
+            else if (head == HeadState.Before && !closing && name != "html" ||
+                head == HeadState.Open && name is not ("base" or "link" or "meta" or "script" or "style" or "title" or "noscript" or "template"))
+                head = HeadState.Invalid;
+            if (head == HeadState.Open && !closing && name == "meta" &&
+                attrs.GetValueOrDefault("content")?.Trim() is { } content)
+            {
+                var property = attrs.GetValueOrDefault("property")?.ToLowerInvariant();
+                if (property is "og:video" or "og:video:url" or "og:video:secure_url")
+                {
+                    hasMetadataRoot |= property != "og:video:secure_url";
+                    conflictingMetadata |= previewUrl is not null && previewUrl != content;
+                    previewUrl ??= content;
+                }
+                else if (property == "og:video:type" && hasMetadataRoot)
+                {
+                    var mime = content.ToLowerInvariant();
+                    conflictingMetadata |= previewMime is not null && previewMime != mime;
+                    previewMime ??= mime;
+                }
+            }
+
+            hasPlayerElement |= !closing && name is "video" or "iframe";
             if (name == "video")
             {
                 if (!closing && page.videos.Count >= MaxSourceChoices)
@@ -198,7 +290,8 @@ internal sealed class HtmlVideoPage(Uri document)
                     video.Subtitles.Add(new(target.AbsoluteUri, language is { Length: > 0 and <= 35 } &&
                         language.All(c => char.IsAsciiLetterOrDigit(c) || c == '-') ? language : "und"));
                 }
-                if (name == "iframe" && page.frames.Count < MaxFramesPerDocument && !page.frames.Contains(target) &&
+                if (name == "iframe" && !attrs.ContainsKey("srcdoc") && !attrs.ContainsKey("sandbox") &&
+                    page.frames.Count < MaxFramesPerDocument && !page.frames.Contains(target) &&
                     (target.GetLeftPart(UriPartial.Authority) == document.GetLeftPart(UriPartial.Authority) ||
                      attrs.ContainsKey("allowfullscreen") || target.AbsolutePath.Contains("/embed/", StringComparison.OrdinalIgnoreCase)))
                     page.frames.Add(target);
@@ -206,8 +299,17 @@ internal sealed class HtmlVideoPage(Uri document)
             if (name == "video" && selfClosing)
                 video = null;
         }
+        if (complete && head == HeadState.Closed && !hasPlayerElement && hasMetadataRoot && !conflictingMetadata &&
+            previewUrl is not null && OpenGraphAddress(document, previewUrl) is { } preview &&
+            Uri.Compare(document, preview, UriComponents.SchemeAndServer,
+                UriFormat.UriEscaped, StringComparison.OrdinalIgnoreCase) == 0 &&
+            (previewMime, Path.GetExtension(preview.AbsolutePath).ToLowerInvariant()) is
+                ("video/mp4", ".mp4") or ("video/webm", ".webm"))
+            page.openGraph = new(preview, previewMime);
         return page;
     }
+
+    private enum HeadState { Before, Open, Closed, Invalid }
 
     private static bool SupportsType(string? type)
     {
@@ -283,13 +385,17 @@ internal sealed class HtmlVideoPage(Uri document)
             pos++;
             if (!closing && name == "iframe")
             {
-                // srcdoc supersedes src; sandbox constraints cannot accompany a standalone HTTP request.
-                if (!contextBoundFrame) yield return (name, closing, selfClosing, attrs);
+                // Preserve the fact that the page uses an iframe while never navigating
+                // context-bound srcdoc or sandbox frames as standalone documents.
+                if (contextBoundFrame) attrs["sandbox"] = "";
+                yield return (name, closing, selfClosing, attrs);
                 if (selfClosing) continue;
             }
             // An iframe's fallback text does not declare independently navigable players.
             if (!closing && name is "iframe" or "script" or "style" or "title" or "textarea" or "noscript" or "template" or "svg" or "math" or "object")
             {
+                if (name != "iframe")
+                    yield return (name, closing, selfClosing, attrs);
                 var marker = "</" + name;
                 int end;
                 do

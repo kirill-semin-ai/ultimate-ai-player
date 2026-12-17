@@ -1,16 +1,14 @@
-# Ultimate AI Player 0.5.0 · Universal Mode
+# Ultimate AI Player 0.5.1 · Universal Mode
 
-**[Download 0.4.1 Pre-release for Windows](https://github.com/kirill-semin-ai/ultimate-ai-player/releases/tag/v0.4.1)** · [Stable 0.4.0](https://github.com/kirill-semin-ai/ultimate-ai-player/releases/tag/v0.4.0) · [Русский](README.md)
+**[Official Windows releases](https://github.com/kirill-semin-ai/ultimate-ai-player/releases)** · [Current published Pre-release 0.5.0](https://github.com/kirill-semin-ai/ultimate-ai-player/releases/tag/v0.5.0) · [Русский](README.md)
 
-## 0.5.0 candidate
+## 0.5.1 candidate
 
 On **Home**, paste a public video or page URL and select **Watch**. Automatic mode uses CinemaBalanced for eligible SDR video. Select the Anime AI profile for 3:2 anime playback. Episode and source choices appear when the player can discover them. **Quality and audio** opens the stream picker for supported HLS and DASH sources. You can change available tracks during playback.
 
 For a page that chooses its video in the browser, start the video in Brave and select it in the Ultimate AI Player extension. A cooperating MediaSource page can offer an anonymously accessible HTTPS manifest with clear fragments. If the page offers no usable source, continue playback in the original tab. [Candidate installation and verification](docs/INSTALL-CANDIDATE.md) · [MediaSource publishing contract](docs/PUBLISHED-MSE.md)
 
-The sections below describe the published versions and their hardware results.
-
-Ultimate AI Player is a Windows player for real-time AI upscaling and frame interpolation, built on mpv-AnimeJaNai. Version 0.4.1 is a high-end NVIDIA GPU preview. Install it manually; it is not distributed through the stable update channel.
+Ultimate AI Player is a Windows player for real-time AI upscaling and frame interpolation, built on mpv-AnimeJaNai. Compatibility depends on the video, playback route and the site's access rules. [Verified scenarios and limitations](docs/COMPATIBILITY-051-FINAL.md)
 
 ## GPU recommendations
 
@@ -21,11 +19,11 @@ Ultimate AI Player is a Windows player for real-time AI upscaling and frame inte
 | NVIDIA RTX 5070 Ti | Full HD AI: about 48 FPS with no drops in three short silent-video runs. QHD AI was inconsistent. Start with Full HD or adaptive mode. |
 | RTX 5060 and other GPUs | Not tested with this pipeline. Start with Original; maximum AI quality is not guaranteed. |
 
-Original playback does not require a flagship GPU. Performance depends on the source, models, driver and workload. Long-duration stability, real A/V synchronization and adaptive switching in the RTX 5070 Ti UI remain unverified. [Release results](https://github.com/kirill-semin-ai/ultimate-ai-player/releases/tag/v0.4.1) · [Technical report (Russian)](REPORT.md#повторные-короткие-замеры-rtx-5070-ti)
+Original playback does not require a flagship GPU. Performance depends on the source, models, driver and workload. Long-duration stability, real A/V synchronization and adaptive switching in the RTX 5070 Ti UI remain unverified. [Technical report (Russian)](REPORT.md#повторные-короткие-замеры-rtx-5070-ti)
 
 ## Install in three steps
 
-1. Download `Ultimate-AI-Player-0.4.1-Setup-win-x64.exe` from the Assets section of the [0.4.1 release](https://github.com/kirill-semin-ai/ultimate-ai-player/releases/tag/v0.4.1). Compare its SHA-256 against `SHA256SUMS.txt` from the same release.
+1. After 0.5.1 is published, download `Ultimate-AI-Player-0.5.1-Setup-win-x64.exe` and `SHA256SUMS.txt` from the same [official release](https://github.com/kirill-semin-ai/ultimate-ai-player/releases). Verify the EXE's SHA-256.
 2. Open the EXE, choose your language and destination, then select **Install**. Setup contains the launcher files and shows which components need downloading.
 3. Select **Open player**. On **Главная** (Home), choose a file or paste a supported link, then select **Смотреть** (Watch).
 
@@ -56,13 +54,13 @@ Leave the link in the source field and open **Diagnostics and repair**. The play
 - **Очередь и эпизоды** (Queue and episodes) accepts a supported playlist URL or a manually ordered list of files and links. Open a particular episode, resume the latest unfinished one, or configure automatic advancement and skipping. Each episode is resolved when it is played. For a site without playlist metadata, assemble a queue manually or open the original page in your browser.
 - **Продолжить просмотр** (Continue watching) shows recent items and saved progress. History can be disabled or entries deleted. Local playback, settings, queue and progress stay on this device. Expiring URLs and credentials are excluded from persistent history and exports.
 - While mpv is playing, use the track controls to select available audio or subtitles. Saved preferences apply when a matching track exists. Temporary network interruptions can trigger bounded recovery from the last position. Live playback resumes at the live edge when earlier playback cannot be restored.
-- **Обновления** (Updates) installs signed updates from the stable channel. To upgrade from 0.4.0 to this preview, close the player, download the official setup EXE and choose the existing installation folder. The stable channel remains on 0.4.0 and will not automatically install this preview. To use a local package, open its official ZIP with the matching `<archive>.release.json` beside it. Use **Вернуть предыдущую версию…** (Restore previous version) for rollback when available. User state stays under `%LOCALAPPDATA%\UltimateAIPlayer`.
+- **Обновления** (Updates) accepts a signed local ZIP paired with its `<archive>.release.json`. To upgrade from 0.5.0 you can also use the official setup EXE with the existing installation folder. The stable channel skips pre-releases. Use **Вернуть предыдущую версию…** (Restore previous version) when a backup is available. User state stays under `%LOCALAPPDATA%\UltimateAIPlayer`.
 
 Version 0.3.0 points to the previous update repository. To migrate, open the new setup EXE and select the existing installation folder. The browser extension is optional. [Browser setup](docs/BROWSER.md) · [Release process](docs/RELEASING.md) · [Third-party notices](THIRD_PARTY_NOTICES.md) · [Security policy](SECURITY.md)
 
 ## Build from source
 
-Run `.\Build-Launcher.ps1` and then `.\Build-GuiSetup.ps1 -Version 0.4.1` using PowerShell 7.4+ and .NET SDK 10.0.405. The installer EXE, in-app update package, manifest and SHA-256 checksums are saved under `launcher/artifacts`. [Windows CI](https://github.com/kirill-semin-ai/ultimate-ai-player/actions/workflows/launcher-windows.yml) · [Changelog](CHANGELOG.md)
+Run `.\Build-Launcher.ps1 -Version 0.5.1` and then `.\Build-GuiSetup.ps1 -Version 0.5.1` using PowerShell 7.4+ and .NET SDK 10.0.405. The installer EXE, in-app update package, manifest and SHA-256 checksums are saved under `launcher/artifacts`. [Windows CI](https://github.com/kirill-semin-ai/ultimate-ai-player/actions/workflows/launcher-windows.yml) · [Changelog](CHANGELOG.md)
 
 ## License
 

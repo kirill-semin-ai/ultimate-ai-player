@@ -6,6 +6,7 @@
 <link rel="stylesheet" href="popup.css">
 <script defer src="public-link.js"></script>
 <script defer src="handoff.js"></script>
+<script defer src="frame-scope.js"></script>
 <script defer src="popup.js"></script>
 </head>
 <body>
@@ -16,8 +17,11 @@
 <button id="open-video" disabled>Передать выбранное видео в плеер</button>
 <button id="open-published" disabled hidden>Передать опубликованный поток в плеер</button>
 <button id="open-page" disabled>Передать текущую страницу в плеер</button>
-<button id="open-embed" disabled>Открыть встроенную страницу в браузере</button>
+<button id="inspect-embed" disabled hidden>Проверить встроенный плеер</button>
+<button id="open-embed" disabled>Проверить плеер в отдельной вкладке</button>
+<button id="revoke-frame-access" disabled hidden>Отозвать доступ к встроенным плеерам</button>
 <button id="continue-browser" disabled>Продолжить в браузере</button>
+<p id="embed-check-note" hidden>Brave даёт временный доступ к отдельной вкладке после нажатия значка расширения в ней.</p>
 <p id="status" role="status" aria-live="polite">Ищем видео в активной вкладке…</p>
 </body>
 </html>

@@ -16,6 +16,7 @@ internal sealed record MpvObservation(
     public double? DisplayHz { get; init; }
     public string? VideoOutput { get; init; }
     public bool CanMeasureLoad { get; init; }
+    public bool Seeking { get; init; }
 
     internal bool MeasuringActiveCinema(PlaybackDecision decision) =>
         CanMeasureLoad && Speed == 1 && VideoOutput is "gpu" or "gpu-next" or "direct3d" or "sdl" &&
@@ -33,7 +34,7 @@ internal sealed record MpvObservation(
             Source.Fps is { } input && OutputFps > input * 1.15)));
 
     public static async Task<MpvObservation> ReadAsync(MpvIpc ipc, CancellationToken cancellationToken, bool adaptive = false,
-        IReadOnlyList<MediaSubtitle>? deferredSubtitles = null)
+        IReadOnlyList<MediaSubtitle>? deferredSubtitles = null, bool monitorSeek = false)
     {
         string[] names = ["video-dec-params", "video-params", "track-list", "container-fps",
             "video-out-params", "estimated-vf-fps", "time-pos", "user-data/ultimate-ai/profile",
@@ -41,6 +42,8 @@ internal sealed record MpvObservation(
             "osd-dimensions", "frame-drop-count", "decoder-frame-drop-count", "user-data/ultimate-ai/adaptive-failed"];
         if (adaptive)
             names = [.. names, "avsync", "speed", "display-fps", "current-vo", "window-minimized", "seeking"];
+        else if (monitorSeek)
+            names = [.. names, "seeking"];
         var values = await Task.WhenAll(names.Select(name => ipc.PropertyAsync(name, cancellationToken)));
         var raw = values[0];
         var resolved = values[1];
@@ -65,7 +68,8 @@ internal sealed record MpvObservation(
             Speed = adaptive ? Number(values[19]) : null,
             DisplayHz = adaptive ? Number(values[20]) : null,
             VideoOutput = adaptive && values[21].ValueKind == JsonValueKind.String ? values[21].GetString() : null,
-            CanMeasureLoad = adaptive && Boolean(values[22]) == false && Boolean(values[23]) == false
+            CanMeasureLoad = adaptive && Boolean(values[22]) == false && Boolean(values[23]) == false,
+            Seeking = (adaptive || monitorSeek) && Boolean(values[^1]) == true
         };
     }
 

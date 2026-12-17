@@ -70,7 +70,7 @@ internal abstract class AdaptiveManifest(Uri address)
                     continue;
                 }
                 if (response.StatusCode != HttpStatusCode.OK)
-                    throw UniversalLinkResolver.ResponseError(address, response, proxy);
+                    throw UniversalLinkResolver.ResponseError(address, response, proxy, HttpAccessTarget.Manifest);
                 if (response.Content.Headers.ContentLength > MaxManifestBytes ||
                     response.Content.Headers.ContentEncoding.Any(value => !value.Equals("identity", StringComparison.OrdinalIgnoreCase)))
                     throw Unsupported();
@@ -115,7 +115,7 @@ internal abstract class AdaptiveManifest(Uri address)
         "Этот манифест HLS/DASH нельзя безопасно воспроизвести. Откройте страницу в браузере.");
 
     internal static ResolveException Protected() => new(ResolveError.AccessDenied,
-        "Поток защищён или зашифрован. Откройте исходную страницу в браузере.");
+        "В манифесте видеопотока объявлено шифрование или DRM.");
 
     internal static ResolveException UnavailableSelection() => new(ResolveError.NoFormats,
         "Выбранное качество или аудиодорожка больше недоступны. Выберите другой вариант.");

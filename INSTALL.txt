@@ -1,29 +1,17 @@
-Ultimate AI Player 0.4.1 · Windows 11 x64
+Ultimate AI Player 0.5.1 for Windows 11 x64
 
-1. Download Ultimate-AI-Player-0.4.1-Setup-win-x64.exe from the 0.4.1
-   pre-release assets. Compare its SHA-256 with SHA256SUMS.txt; run the EXE.
-2. Choose the language and destination, then select Install. Setup lists
-   missing components, download size and free space.
-3. Select Open player. On Home (Главная), choose a file or paste a supported
-   public link and select Watch (Смотреть).
-4. Open Help (Инструкция) or press F1 for the offline guide. Switch between
-   Russian and English or reopen the welcome from Help.
+Run Ultimate-AI-Player-0.5.1-Setup-win-x64.exe to install in the selected folder.
+Compare its SHA-256 with SHA256SUMS.txt from the same official release.
+The installer checks existing components and shows any required downloads.
 
-Missing components need internet access. Allow about 464 MiB for standard
-downloads, up to another 443 MiB for optional AI models, and up to 5 GiB
-of free space. The default install works under a standard Windows account.
-Setup can download portable PowerShell itself and includes the .NET runtime.
-Standard setup needs no browser extension. DRM video is unsupported.
+To upgrade an installation of 0.5.0, close playback and select the existing folder
+in the installer. To use the built-in updater, download the ZIP and its matching
+.release.json, then select the local ZIP in Updates. The signed ZIP is verified
+against the installed trusted public key. The automatic channels do not offer
+v0.5.1 when it is marked Pre-release. Rollback uses the previous installation.
 
-To repair missing components, open Ultimate AI Player Setup from the Start
-menu and choose Repair components. Retry resumes eligible downloads.
-To uninstall, close the player and choose Uninstall from the same Setup menu.
-Settings, viewing history, the queue and playback progress remain on this PC.
+Open the player and press F1 for offline help. See docs/SETUP.md for complete
+instructions, docs/BROWSER.md for Brave, and docs/COMPATIBILITY-051-FINAL.md
+for verified playback routes.
 
-Version 0.4.1 is a high-end NVIDIA GPU preview for manual installation.
-The stable update channel remains on 0.4.0. Close the player before setup
-and select the existing installation folder when upgrading manually.
-For supported signed updates and rollback, use Updates (Обновления).
-The ECDSA signature protects signed updates; Windows checks the EXE publisher
-separately. Keep Windows protections enabled. Official preview:
-https://github.com/kirill-semin-ai/ultimate-ai-player/releases/tag/v0.4.1
+Official releases: https://github.com/kirill-semin-ai/ultimate-ai-player/releases

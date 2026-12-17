@@ -107,7 +107,8 @@ const server = http.createServer((request, response) => {
     const embed = label => '<iframe allowfullscreen src="' + url(label, embedRoute + episodeFragment) + '"></iframe>';
     let html;
     if (request.url === "/fixture") {
-        html = video("first") + video("second") + '<iframe src="/nested"></iframe>' + embed("provider") +
+        html = video("first") + video("second") + '<iframe src="/nested"></iframe>' +
+            '<iframe src="about:blank" style="display:none"></iframe>'.repeat(18) + embed("provider") +
             '<iframe allow="fullscreen http://other.uai.test" src="' + url("restricted", "/public/embed/42") + '"></iframe>' +
             '<iframe allowfullscreen src="' + url("signed", "/public/embed/42?sig=fixture") + '"></iframe>' +
             '<div id="openShadow"></div><div id="closedShadow"></div><script>' +
@@ -218,10 +219,24 @@ async function run() {
         await until("page acknowledgement", () => ui('!document.getElementById("open-page").disabled'));
         assert.ok(await select("provider") >= 0);
         await click("open-embed");
-        await until("separate public embed tab", async () => (await call("Target.getTargets")).targetInfos.some(
-            t => t.type === "page" && t.url === "http://provider.uai.test:" + port + embedRoute + episodeFragment));
+        const providerUrl = "http://provider.uai.test:" + port + embedRoute + episodeFragment;
+        const providerTab = await until("separate public embed tab", async () =>
+            (await call("Target.getTargets", {filter:[{type:"tab"}, {exclude:true}]})).targetInfos.find(t => t.url === providerUrl));
         assert.equal(received().length, 2);
-        console.log("PASS Chromium action, same-origin frames, open/closed shadow, refresh, stale source rejection, explicit native media/page and separate embed tab.");
+        await call("Extensions.triggerAction", {id, targetId:providerTab.targetId});
+        const providerPopup = await until("separate embed toolbar action", async () =>
+            (await call("Target.getTargets")).targetInfos.find(t => t.targetId !== popup.targetId &&
+                t.url === "chrome-extension://" + id + "/popup.html"));
+        const {sessionId: providerChooser} = await call("Target.attachToTarget", {targetId:providerPopup.targetId, flatten:true});
+        const providerUi = expr => evalIn(providerChooser, expr);
+        await until("temporary activeTab media and scoped help", () => providerUi(
+            '[...document.querySelectorAll("option")].some(o=>o.textContent.includes("cross-private.uai.test"))' +
+            ' && !document.getElementById("embed-check-note").hidden && !document.getElementById("open-video").disabled'));
+        assert.equal(received().length, 2);
+        await providerUi('document.getElementById("open-video").click()');
+        await until("standalone embed native receipt", () => received().length === 3);
+        assert.deepEqual(received()[2], {url:"http://cross-private.uai.test:" + port + "/clip.mp4"});
+        console.log("PASS Chromium action, activeTab in a newly opened embed, temporary guidance and explicit native media receipt.");
 
         const mseUrl = mseOrigin + "/mse";
         const {targetId:msePage} = await call("Target.createTarget", {url:mseUrl});
@@ -233,7 +248,8 @@ async function run() {
             (await call("Target.getTargets", {filter:[{type:"tab"}, {exclude:true}]})).targetInfos.find(t => t.url === mseUrl));
         await call("Extensions.triggerAction", {id, targetId:mseTab.targetId});
         const msePopup = await until("MediaSource toolbar popup", async () => (await call("Target.getTargets")).targetInfos.find(
-            t => t.targetId !== popup.targetId && t.url === "chrome-extension://" + id + "/popup.html"));
+            t => t.targetId !== popup.targetId && t.targetId !== providerPopup.targetId &&
+                t.url === "chrome-extension://" + id + "/popup.html"));
         const {sessionId:mseChooser} = await call("Target.attachToTarget", {targetId:msePopup.targetId, flatten:true});
         const mseUi = expr => evalIn(mseChooser, expr);
         const mseRows = await until("MediaSource scan", async () => {
@@ -250,12 +266,12 @@ async function run() {
             'document.getElementById("published").currentSrc.startsWith("blob:") && document.getElementById("published").currentSrc !== ' + JSON.stringify(previous)));
         await mseUi('document.getElementById("open-published").click()');
         await until("stale MediaSource notice", () => mseUi('document.getElementById("status").textContent.includes("Источник изменился")'));
-        assert.equal(received().length, 2);
+        assert.equal(received().length, 3);
         await mseUi('document.getElementById("refresh").click()');
         await until("refreshed MediaSource action", () => mseUi('!document.getElementById("open-published").disabled'));
         await mseUi('document.getElementById("open-published").click()');
-        await until("published URL received", () => received().length === 3);
-        assert.deepEqual(received()[2], {url:mseOrigin + "/asset.mpd"});
+        await until("published URL received", () => received().length === 4);
+        assert.deepEqual(received()[3], {url:mseOrigin + "/asset.mpd"});
         console.log("PASS Chromium MediaSource object, explicit declared link, stale object rejection and URL-only native receipt.");
     } finally {
         const exit = browser.pid && browser.exitCode === null && browser.signalCode === null ? once(browser, "exit") : Promise.resolve();

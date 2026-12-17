@@ -17,11 +17,17 @@ internal sealed class MediaFixtureServer : IDisposable
 {
     // The playback fixture also verifies that an HTML response wins over a media-like URL.
     public const string SourceChoicePage = "source-choice.mp4";
+    public const string MissingVariantPage = "variant-missing.html";
+    public const string RefusedVariantPage = "variant-refused.html";
+    public const string MissingVariant = "withdrawn-encoding.mp4";
+    public const string RefusedVariant = "refused-encoding.mp4";
     public const string FirstChoiceMedia = "synthetic-sdr.mp4";
     public const string SecondChoiceMedia = "recovery-fixture.mp4";
     public const string DeferredCaption = "dash-adaptive/lazy-fr.vtt";
     public const string PublisherPlan = "publisher.uap-mse.json";
     private readonly TaskCompletionSource _captionResponse = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    private readonly TaskCompletionSource _dashResponse = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    private readonly string? _dashSeekSegment;
 
     private readonly TcpListener _listener = new(IPAddress.Loopback, 0);
     private readonly CancellationTokenSource _lifetime = new();
@@ -45,14 +51,16 @@ internal sealed class MediaFixtureServer : IDisposable
 
     public bool WasRequested(string file) => _attempted.ContainsKey("/" + file);
     public void ReleaseCaption() => _captionResponse.TrySetResult();
+    public void ReleaseDashSegment() => _dashResponse.TrySetResult();
     public X509ChainPolicy PublisherTrust => LoopbackTls.Chain(_tls!.Root);
 
     public int Downloads(string file, bool rangesOnly = false) =>
         _downloads.Count(item => item.Path == "/" + file && (!rangesOnly || item.Range));
 
     public MediaFixtureServer(string assets, string? rateLimitedMedia = null, bool publisherTls = false,
-        int? corruptPublisherPart = null)
+        int? corruptPublisherPart = null, string? dashSeekSegment = null)
     {
+        _dashSeekSegment = dashSeekSegment is null ? null : "/" + dashSeekSegment;
         _rateLimitedMedia = rateLimitedMedia is null ? null : "/" + rateLimitedMedia;
         _files = Directory.EnumerateFiles(assets, "*", SearchOption.AllDirectories)
             .ToDictionary(file => "/" + Path.GetRelativePath(assets, file).Replace('\\', '/'), File.ReadAllBytes);
@@ -63,6 +71,15 @@ internal sealed class MediaFixtureServer : IDisposable
             <video controls><source type="video/mp4" data-height="720" src="{FirstChoiceMedia}"></video>
             <video controls><source type="video/mp4" data-height="360" src="{SecondChoiceMedia}"></video>
             """);
+        foreach (var (page, firstVariant) in new[] { (MissingVariantPage, MissingVariant), (RefusedVariantPage, RefusedVariant) })
+            _files["/" + page] = Encoding.UTF8.GetBytes($"""
+                <!doctype html>
+                <video controls>
+                  <source type="video/mp4" data-height="720" src="{firstVariant}">
+                  <source type="video/mp4" data-height="360" src="{SecondChoiceMedia}">
+                </video>
+                <video controls src="{FirstChoiceMedia}"></video>
+                """);
         if (publisherTls)
         {
             AddPublisherPlan(_files["/publisher-fixture.mp4"], corruptPublisherPart);
@@ -165,6 +182,14 @@ internal sealed class MediaFixtureServer : IDisposable
                     _downloads.Enqueue((path, range is not null));
                     if (path == "/" + DeferredCaption)
                         await _captionResponse.Task.WaitAsync(cancellationToken);
+                    if (path == _dashSeekSegment)
+                        await _dashResponse.Task.WaitAsync(cancellationToken);
+                }
+                if (path == "/" + RefusedVariant)
+                {
+                    await stream.WriteAsync("HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"u8.ToArray(),
+                        cancellationToken);
+                    return;
                 }
                 if (!_files.TryGetValue(path, out var file))
                 {

@@ -52,7 +52,8 @@ test("both MV3 packages use a user-activated popup with no standing tab or host 
         assert.equal(manifest.action.default_popup, "popup.html");
         assert.equal(manifest.host_permissions, undefined);
         assert.equal(manifest.content_scripts, undefined);
-        assert.equal(manifest.optional_host_permissions, undefined);
+        assert.deepEqual(manifest.optional_host_permissions,
+            browser === "chromium" ? ["https://archive.org:443/*", "https://video.blender.org:443/*"] : undefined);
         assert.equal(manifest.optional_permissions, undefined);
     }
 });
@@ -370,8 +371,9 @@ test("unsafe iframe declarations and opaque, private, numeric or credential-bear
     assert.equal(world.uaiPublicEmbedUrl("https://134744072/embed"), null);
 });
 
-function chooser(tabUrl = "https://media.example/watch?v=1") {
+function chooser(tabUrl = "https://media.example/watch?v=1", embedded = false, scopeHost = "archive.org") {
     const sent = [], opened = [], elements = new Map();
+    const scopePattern = `https://${scopeHost}:443/*`;
     const element = id => {
         if (!elements.has(id)) elements.set(id, {
             disabled: true, selectedIndex: -1, options: [], textContent: "",
@@ -392,17 +394,38 @@ function chooser(tabUrl = "https://media.example/watch?v=1") {
         embeds: [{kind:"embed",url:"https://embed.example/show?id=3"}],
         inspectCount: 0,
         closeCount: 0,
+        requested: [],
+        granted: false,
+        willGrant: true,
+        nestedFrame: { documentId: "inside-1", frameId: 7, result: true },
+        nestedDeclaredUrl: `https://${scopeHost}/embed/episode`,
+        nestedVideo: { kind: "video", url: "https://media.example/from-embed.mp4", playing: true },
+        nestedReads: 0,
+        discoveryProbes: 0,
         beforeInspect: null
     };
     const chrome = {
-        tabs: {
-            query: async () => [{...state.tab}],
-            create: async details => { opened.push({...details}); }
-        },
+        tabs: { query: async () => [{...state.tab}] },
         scripting: { executeScript: async details => {
             state.inspectCount++;
             assert.equal(details.target.tabId, 8);
-            assert.equal(details.target.allFrames, undefined);
+            if (details.target.allFrames) {
+                assert.equal(embedded, true);
+                assert.equal(state.granted, true);
+                assert.equal(details.func.name, "uaiFrameIdentity");
+                assert.deepEqual([...details.args], [state.nestedDeclaredUrl, 2, "https://media.example"]);
+                assert.equal(details.files, undefined);
+                state.discoveryProbes++;
+                return state.probeResults ?? [state.nestedFrame];
+            }
+            if (details.target.documentIds) {
+                assert.equal(state.granted, true);
+                assert.deepEqual([...details.target.documentIds], [state.nestedFrame.documentId]);
+                state.nestedReads++;
+                return [{ documentId: state.nestedFrame.documentId, result: {
+                    pageUrl: state.nestedDeclaredUrl.split("#")[0], videos: [{ ...state.nestedVideo }], embeds: []
+                } }];
+            }
             if (state.beforeInspect) await state.beforeInspect();
             return [{documentId:state.documentId, result: {
                 pageUrl:state.pageUrl,
@@ -411,7 +434,33 @@ function chooser(tabUrl = "https://media.example/watch?v=1") {
                 hiddenFrames:false
             }}];
         }},
-        runtime: { sendNativeMessage: async (host, message) => {
+        permissions: embedded ? {
+            contains: async data => {
+                assert.deepEqual([...data.origins], [scopePattern]);
+                return state.granted;
+            },
+            request: async data => {
+                assert.deepEqual([...data.origins], [scopePattern]);
+                state.requested.push(...data.origins);
+                state.granted = state.willGrant;
+                return state.granted;
+            },
+            remove: async data => {
+                assert.deepEqual([...data.origins], [scopePattern]);
+                state.granted = false;
+                return true;
+            }
+        } : undefined,
+        runtime: { getManifest: () => embedded ? { optional_host_permissions: [scopePattern] } : {},
+            sendMessage: async message => {
+                if (message.type === "consume-embed-check") return { recognized: !!state.openedEmbed };
+                assert.equal(message.type, "open-embed-check");
+                assert.equal(message.tabId, state.tab.id);
+                assert.equal(message.sourceUrl, state.tab.url);
+                opened.push({ url: message.url, active: true });
+                return { opened: true };
+            },
+            sendNativeMessage: async (host, message) => {
             assert.equal(host, "org.kirill_semin_ai.ultimate_ai_player");
             sent.push({...message}); return { accepted: true };
         }},
@@ -421,7 +470,7 @@ function chooser(tabUrl = "https://media.example/watch?v=1") {
     const world = vm.createContext({ URL, URLSearchParams, chrome, window, document: { getElementById:element }, Option: class {
         constructor(text, value) { this.text = text; this.value = value; }
     } });
-    for (const file of ["public-link.js", "handoff.js", "popup.js"]) load(world, file);
+    for (const file of ["public-link.js", "handoff.js", "frame-scope.js", "popup.js"]) load(world, file);
     return { state, sent, opened, element, world, ready: new Promise(resolve => setImmediate(resolve)) };
 }
 
@@ -648,4 +697,297 @@ test("refresh and send are serialized, and selection kind/index is rechecked des
     await world.refreshEntries();
     await world.openSelection("video");
     assert.deepEqual(sent, [{url:"https://cdn.example/b.mp4"}]);
+});
+
+test("initially unselected elements expose only public standard declarations", () => {
+    const sourceNode = (link, type) => ({
+        namespaceURI: html, localName: "source", getAttribute: name => ({ src: link, type })[name] ?? null
+    });
+    const children = [
+        sourceNode("/film.m3u8"), sourceNode("/route", "application/dash+xml"), sourceNode("/login.html"),
+        sourceNode("/protected.mp4?token=hidden"), sourceNode("/film.m3u8")
+    ];
+    const scan = inspectPage(page([
+        video("", { children }),
+        video("", { src: "blob:https://media.example/private", children }),
+        video("", { mediaKeys: {}, children }),
+        video("https://cdn.example/current.mp4", { children }),
+        video("", { getAttribute: name => name === "src" ? "/chosen.webm" : null, children })
+    ]));
+    assert.deepEqual(Array.from(scan.videos, entry => [entry.url, entry.reason, !!entry.declared]), [
+        ["https://media.example/film.m3u8", null, true], ["https://media.example/route", null, true],
+        [null, "stream", false], [null, "drm", false], ["https://cdn.example/current.mp4", null, false],
+        ["https://media.example/chosen.webm", null, true]
+    ]);
+});
+
+test("scoped embed requires one connected visible declaration and a real top-child WindowProxy", () => {
+    const url = "https://archive.org/embed/Sintel";
+    const view = { length: 1, frames: [{}], getComputedStyle: () => ({}) };
+    const active = frame({ src:url, allowfullscreen:"" }, { contentWindow:view.frames[0] });
+    const frames = [active];
+    const inspect = inspector(page([], frames, { defaultView:view }));
+    const first = inspect().embeds[0].scope;
+    assert.equal(first.index, 0);
+    assert.ok(first.binding);
+    assert.equal(inspect().embeds[0].scope.binding, first.binding);
+    // A hidden or sandboxed declaration with the same URL is still ambiguous.
+    frames.push(frame({ src:url, sandbox:"allow-same-origin" }, {hidden:true}));
+    assert.equal(inspect().embeds[0].scope, undefined);
+    frames.pop();
+    frames[0] = frame({ src:url, allowfullscreen:"" }, { contentWindow:view.frames[0] });
+    assert.notEqual(inspect().embeds[0].scope.binding, first.binding);
+    frames[0] = frame({ "data-src":url, allowfullscreen:"" }, { contentWindow:view.frames[0] });
+    assert.equal(inspect().embeds[0].scope, undefined);
+});
+
+test("identity-only frame probe requires position, exact URL, real origin, and direct parent", () => {
+    const target = {};
+    const root = { frames: [{}, target] };
+    const site = "https://media.example";
+    const player = "https://archive.org";
+    const url = player + "/embed/Sintel";
+    const world = vm.createContext({ self:target, parent:root, top:root, origin:player,
+        location:{ href:url, origin:player, ancestorOrigins:[site] } });
+    load(world, "frame-scope.js");
+    assert.equal(world.uaiFrameIdentity(url, 1, site), true);
+    assert.equal(world.uaiFrameIdentity(url, 0, site), false);
+    assert.equal(world.uaiFrameIdentity(url + "#different", 1, site), false);
+    assert.equal(world.uaiFrameIdentity(url, 1, "https://other.example"), false);
+    world.origin = "null";
+    assert.equal(world.uaiFrameIdentity(url, 1, site), false);
+    world.origin = player;
+    world.parent = {};
+    assert.equal(world.uaiFrameIdentity(url, 1, site), false);
+});
+
+test("third-party scan and native handoff need the explicit exact-site grant and matching document", async () => {
+    const { state, sent, opened, element, world, ready } = chooser(undefined, true);
+    await ready;
+    state.embeds = [{ kind:"embed", url:state.nestedDeclaredUrl, scope:{ index:2, binding:"unique" } }];
+    await world.refreshEntries();
+    element("videos").selectedIndex = 2;
+    assert.deepEqual(state.requested, []);
+    assert.equal(state.discoveryProbes, 0);
+    assert.equal(state.nestedReads, 0);
+    state.willGrant = false;
+    await world.inspectSelectedEmbed();
+    assert.equal(state.nestedReads, 0);
+    assert.equal(state.discoveryProbes, 0);
+    assert.equal(element("open-embed").disabled, false);
+    state.willGrant = true;
+    await world.inspectSelectedEmbed();
+    assert.equal(state.discoveryProbes, 2);
+    assert.equal(state.nestedReads, 1);
+    assert.equal(element("videos").selectedIndex, 0);
+    assert.match(element("videos").options[0].text, /плеер archive\.org/u);
+    assert.deepEqual(sent, []);
+    await world.openSelection("video");
+    assert.deepEqual(sent, [{ url:state.nestedVideo.url }]);
+    state.nestedFrame = { ...state.nestedFrame, documentId:"inside-2" };
+    await world.openSelection("video");
+    assert.equal(sent.length, 1);
+    assert.deepEqual(opened, []);
+    await world.revokeFrameAccess();
+    assert.equal(state.granted, false);
+    assert.equal(element("revoke-frame-access").hidden, true);
+    assert.ok(element("videos").options.every(row => !row.text.includes("плеер archive.org")));
+});
+
+test("unknown hosts, explicit nonstandard ports, failed probe and ambiguous results stay browser-only", async () => {
+    const { state, sent, opened, element, world, ready } = chooser(undefined, true);
+    await ready;
+    for (const url of ["https://other.example/embed", "https://archive.org:8443/embed/Sintel"]) {
+        state.embeds = [{ kind:"embed", url, scope:{ index:2, binding:"unique" } }];
+        await world.refreshEntries();
+        element("videos").selectedIndex = 2;
+        await world.inspectSelectedEmbed();
+        assert.equal(state.requested.length, 0);
+        await world.openSelection("embed");
+        assert.deepEqual(opened.at(-1), { url, active:true });
+    }
+    state.embeds = [{ kind:"embed", url:state.nestedDeclaredUrl, scope:{ index:2, binding:"unique" } }];
+    await world.refreshEntries();
+    element("videos").selectedIndex = 2;
+    for (const invalid of [[], [state.nestedFrame, { ...state.nestedFrame, frameId:9 }], [{ result:true, frameId:7 }]]) {
+        state.probeResults = invalid;
+        await world.inspectSelectedEmbed();
+        assert.equal(state.nestedReads, 0);
+        assert.equal(element("open-embed").disabled, false);
+    }
+    assert.deepEqual(sent, []);
+});
+
+
+
+test("standard player presentation parameters do not widen the transferable media URL policy", () => {
+    const world = vm.createContext({ URL, URLSearchParams });
+    load(world, "public-link.js");
+    const plain = "https://video.example/embed/watch.mp4";
+    const presentation = plain + "?autoplay=1&muted=false&start=21&end=50s&feature=oembed";
+    assert.equal(world.uaiPublicEmbedUrl(presentation + "#/episode/7"), presentation + "#/episode/7");
+    assert.equal(world.uaiPublicUrl(plain, true), plain);
+    assert.equal(world.uaiPublicUrl(presentation, true), null);
+    assert.equal(world.uaiPublishedMediaUrl(presentation), null);
+    for (const query of ["autoplay=abc", "feature=other", "start=1234567", "autoplay=1&token=hidden",
+        "autoplay=https%3A%2F%2Fprivate.local", "start=7&unknown=1"])
+        assert.equal(world.uaiPublicEmbedUrl(plain + "?" + query), null, query);
+});
+
+test("labeled public player declarations may be offered without fullscreen but context-bound frames stay excluded", () => {
+    const labeled = "https://embed.example/show?controls=1";
+    const conventional = "https://different.example/videos/embed/episode";
+    const restricted = "https://restricted.example/player/episode";
+    const result = inspectPage(page([], [
+        frame({src:labeled, title:"Видеоплеер сериала"}),
+        frame({src:conventional}),
+        frame({src:restricted, title:"Video player", allow:"fullscreen 'none'"}),
+        frame({src:"https://ads.example/banner", title:"Advertisement"}),
+        frame({src:"blob:https://opaque.example/private", title:"Video"})
+    ]));
+    assert.deepEqual(Array.from(result.embeds, item => item.url), [labeled, conventional]);
+    assert.deepEqual(Array.from(result.videos), []);
+    for (const attrs of [{ sandbox:"allow-same-origin" }, { srcdoc:"" }, { credentialless:"" },
+        { csp:"default-src 'none'" }, { privatetoken:"" }]) {
+        assert.equal(inspectPage(page([], [frame({src:conventional, ...attrs})])).embeds.length, 0);
+        const child = page([], [frame({src:conventional})]);
+        assert.equal(inspectPage(page([], [frame(attrs, {contentDocument:child})])).embeds.length, 0);
+    }
+});
+
+function embedWorker() {
+    const extensionId = "test-extension";
+    const extensionOrigin = "chrome-extension://" + extensionId;
+    const sourceUrl = "https://media.example/watch";
+    const sender = { id:extensionId, url:extensionOrigin + "/popup.html" };
+    const tabs = new Map([[8, { id:8, url:sourceUrl, active:true, windowId:3 }]]);
+    const opened = [];
+    let now = 0;
+    let handler;
+    const chrome = {
+        runtime: {
+            id:extensionId,
+            getURL: name => extensionOrigin + "/" + name,
+            onInstalled: { addListener() {} },
+            onMessage: { addListener(listener) { handler = listener; } }
+        },
+        contextMenus: { onClicked: { addListener() {} } },
+        tabs: {
+            async get(id) { return { ...tabs.get(id) }; },
+            async create(details) {
+                opened.push({ ...details });
+                const tab = { ...details, id:8 + opened.length };
+                tabs.set(tab.id, tab);
+                return { ...tab };
+            }
+        }
+    };
+    const world = vm.createContext({ URL, URLSearchParams, chrome, Date:{ now:() => now } });
+    for (const file of ["public-link.js", "handoff.js", "background.js"]) load(world, file);
+    const send = (message, origin = sender) => new Promise(resolve => {
+        if (handler(message, origin, resolve) !== true) resolve(undefined);
+    });
+    return { send, sender, opened, tabs, advance: delay => { now += delay; } };
+}
+
+test("iframe review is launched by the popup only and its context applies once to the exact active child tab", async () => {
+    const worker = embedWorker();
+    const url = "https://different.example/videos/embed/episode?controls=1#/episode/42";
+    const open = { type:"open-embed-check", url, tabId:8, sourceUrl:"https://media.example/watch" };
+    for (const sender of [{ ...worker.sender, id:"another-extension" },
+        { ...worker.sender, url:"https://media.example/watch" },
+        { ...worker.sender, url:"chrome-extension://test-extension/popup.html?other" }]) {
+        assert.equal(await worker.send(open, sender), undefined);
+    }
+    assert.equal(worker.opened.length, 0);
+
+    const mainTab = worker.tabs.get(8);
+    mainTab.active = false;
+    assert.equal((await worker.send(open)).opened, false);
+    mainTab.active = true;
+    mainTab.pendingUrl = "https://other.example/new";
+    assert.equal((await worker.send(open)).opened, false);
+    delete mainTab.pendingUrl;
+    for (const changed of [open.sourceUrl + "#episode/3", "https://another.example/watch"]) {
+        mainTab.url = changed;
+        assert.equal((await worker.send(open)).opened, false);
+    }
+    mainTab.url = open.sourceUrl;
+    assert.equal((await worker.send({ ...open, url:url + "?password=private" })).opened, false);
+    assert.equal(worker.opened.length, 0);
+
+    assert.equal((await worker.send(open)).opened, true);
+    assert.deepEqual(worker.opened[0], { url, active:true, windowId:3 });
+    const check = { type:"consume-embed-check", tabId:9 };
+    assert.equal((await worker.send({ ...check, tabId:8 })).recognized, false);
+    assert.equal((await worker.send(check, { ...worker.sender, url:"https://different.example" })), undefined);
+    assert.equal((await worker.send(check)).recognized, true);
+    assert.equal((await worker.send(check)).recognized, false);
+});
+
+test("changed fragment, redirect, inactivity, pending navigation, and expiry invalidate iframe review context", async () => {
+    const url = "https://different.example/embed/episode#/episode/42";
+    const open = { type:"open-embed-check", url, tabId:8, sourceUrl:"https://media.example/watch" };
+    const check = { type:"consume-embed-check", tabId:9 };
+    for (const mutate of [
+        worker => { worker.tabs.get(9).url = url.replace(/42$/, "43"); },
+        worker => { worker.tabs.get(9).url = "https://another.example/embed"; },
+        worker => { worker.tabs.get(9).active = false; },
+        worker => { worker.tabs.get(9).pendingUrl = "https://another.example/embed"; },
+        worker => { worker.advance(60_000); }
+    ]) {
+        const worker = embedWorker();
+        assert.equal((await worker.send(open)).opened, true);
+        mutate(worker);
+        assert.equal((await worker.send(check)).recognized, false);
+        worker.tabs.set(9, { url, active:true });
+        assert.equal((await worker.send(check)).recognized, false);
+    }
+});
+
+test("the approved Blender origin independently requires explicit consent and sends only the selected public media", async () => {
+    const { state, sent, opened, element, world, ready } = chooser(undefined, true, "video.blender.org");
+    await ready;
+    state.embeds = [{ kind:"embed", url:state.nestedDeclaredUrl, scope:{ index:2, binding:"unique" } }];
+    await world.refreshEntries();
+    element("videos").selectedIndex = 2;
+    assert.equal(state.nestedReads, 0);
+    assert.deepEqual(state.requested, []);
+    assert.deepEqual(sent, []);
+    await world.inspectSelectedEmbed();
+    assert.deepEqual(state.requested, ["https://video.blender.org:443/*"]);
+    assert.equal(state.nestedReads, 1);
+    assert.deepEqual(sent, []);
+    assert.deepEqual(opened, []);
+    await world.openSelection("video");
+    assert.deepEqual(sent, [{ url:state.nestedVideo.url }]);
+});
+
+
+test("iframe inspection reserves a separate budget for visible and open-shadow players", () => {
+    const invalid = Array.from({length: 16}, (_, i) =>
+        frame({src:"https://ads.example/embed/" + i, allowfullscreen:""}, {hidden:true}));
+    const direct = "https://provider.example/embed/late-player";
+    const shadow = "https://provider.example/embed/shadow-player";
+    const hiddenChildren = invalid.map(item => ({...item, contentDocument:page([])}));
+    const visibleChild = page([video("https://cdn.example/visible.mp4")]);
+    const wrapper = page([], [...hiddenChildren, frame({src:direct, allowfullscreen:""}),
+        frame({}, {contentDocument:visibleChild})], {elements:[{shadowRoot:{elements:[
+            frame({src:shadow, allowfullscreen:""}, {localName:"iframe"})
+        ]}}]});
+    const result = inspectPage(wrapper);
+    assert.deepEqual(Array.from(result.embeds, item => item.url), [direct, shadow]);
+    assert.deepEqual(Array.from(result.videos, item => item.url), ["https://cdn.example/visible.mp4"]);
+});
+
+test("the larger frame inventory still bounds embed declarations and ignores restricted branches", () => {
+    const candidate = "https://provider.example/embed/verified";
+    const covered = ["sandbox", "srcdoc", "credentialless", "csp", "privatetoken"].map(name =>
+        frame({src:candidate, allowfullscreen:"", [name]:""}));
+    const visible = Array.from({length: 64}, (_, i) =>
+        frame({src:"https://provider.example/embed/" + i, allowfullscreen:""}));
+    const result = inspectPage(page([], [...covered, ...visible]));
+    assert.equal(result.embeds.length, 16);
+    assert.equal(result.embeds[0].url, "https://provider.example/embed/0");
+    assert.ok(!result.embeds.some(item => item.url === candidate));
 });

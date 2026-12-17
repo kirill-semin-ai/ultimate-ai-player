@@ -5,6 +5,8 @@ using UltimateAiPlayer.Core;
 
 namespace UltimateAiPlayer.Network;
 
+internal enum HttpAccessTarget { Page, EmbeddedPage, Manifest, Media }
+
 public sealed class UniversalLinkResolver
 {
     private static readonly string[] PageDomains =
@@ -201,7 +203,7 @@ public sealed class UniversalLinkResolver
         timer.CancelAfter(TimeSpan.FromSeconds(3));
         try
         {
-            var html = await HtmlVideoPage.FindAsync(source, quality, proxy, timer.Token, caller);
+            var html = await HtmlVideoPage.FindAsync(source, quality, proxy, timer.Token, caller, allowOpenGraph: false);
             if (html is { SourceChoices.Count: > 1 } && html.SourceChoices.Any(choice => choice.Candidates
                 .Any(option => extracted.Candidates.Any(candidate => candidate.Video == option.Video))))
                 return extracted with { SourceChoices = html.SourceChoices };
@@ -287,10 +289,22 @@ public sealed class UniversalLinkResolver
         return true;
     }
 
-    internal static ResolveException ResponseError(Uri target, HttpResponseMessage response, GuardedMediaProxy proxy)
+    internal static ResolveException ResponseError(Uri target, HttpResponseMessage response, GuardedMediaProxy proxy,
+        HttpAccessTarget accessTarget)
     {
         var retry = response.Headers.TryGetValues("Retry-After", out var values) ? values.FirstOrDefault() : null;
-        return proxy.ResponseError(target, response.StatusCode, retry);
+        var error = proxy.ResponseError(target, response.StatusCode, retry);
+        if (error.Reason != ResolveError.AccessDenied)
+            return error;
+
+        var resource = accessTarget switch
+        {
+            HttpAccessTarget.EmbeddedPage => "Вложенный проигрыватель",
+            HttpAccessTarget.Manifest => "Манифест видеопотока",
+            HttpAccessTarget.Media => "Прямая видеоссылка",
+            _ => "Исходная страница"
+        };
+        return new ResolveException(error.Reason, $"{resource}. {error.Message}");
     }
 
     private async Task<ResolvedMedia?> ProbeDirectAsync(Uri source, GuardedMediaProxy proxy, CancellationToken ct)
@@ -328,7 +342,8 @@ public sealed class UniversalLinkResolver
 
                 if (!response.IsSuccessStatusCode)
                 {
-                    var reason = ResponseError(current, response, proxy);
+                    var reason = ResponseError(current, response, proxy,
+                        expectMedia ? HttpAccessTarget.Media : HttpAccessTarget.Page);
                     if (method == HttpMethod.Head && !expectMedia && response.StatusCode == HttpStatusCode.Forbidden)
                     {
                         method = HttpMethod.Get;
@@ -398,7 +413,9 @@ public sealed class UniversalLinkResolver
 
     public static ResolveException HttpError(HttpStatusCode code) => (int)code switch
     {
-        401 or 403 or 451 => new(ResolveError.AccessDenied, $"Сайт отказал в доступе (HTTP {(int)code})."),
+        401 => new(ResolveError.AccessDenied, "Сервер требует авторизацию (HTTP 401)."),
+        403 => new(ResolveError.AccessDenied, "Сервер отказал в доступе (HTTP 403). Этот код не объясняет причину отказа."),
+        451 => new(ResolveError.AccessDenied, "Сервер сообщил об ограничении доступа по юридическим причинам (HTTP 451)."),
         404 or 410 => new(ResolveError.HttpNotFound, $"Видео недоступно (HTTP {(int)code})."),
         408 or 504 => new(ResolveError.Timeout, $"Время ожидания сервера истекло (HTTP {(int)code})."),
         429 => new(ResolveError.RateLimited, "Сайт временно ограничил число запросов (HTTP 429)."),
@@ -443,14 +460,26 @@ public sealed class UniversalLinkResolver
     internal static ResolveException ExtractorError(string stderr)
     {
         // Never expose child output; extractor errors may contain tokens and complete URLs.
-        var error = stderr.ToLowerInvariant();
-        var httpCode = Regex.Match(error, @"(?:http(?: error| status(?: code)?)?[: ]+)([45][0-9]{2})\b");
+        // Earlier optional requests can fail without causing the terminal failure.
+        var lines = stderr.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+        var terminal = Array.FindLast(lines, line => line.StartsWith("ERROR:", StringComparison.OrdinalIgnoreCase));
+        var error = (terminal ?? stderr).ToLowerInvariant();
+        var httpCode = Regex.Match(error, @"\bhttp(?:/\d(?:\.\d)?)?(?:\s+(?:error|status(?:\s+code)?))?[\s:]+([45][0-9]{2})\b");
         if (httpCode.Success && int.TryParse(httpCode.Groups[1].Value, out var code))
             return HttpError((HttpStatusCode)code);
-        if (error.Contains("drm") || error.Contains("sign in") || error.Contains("sign-in") || error.Contains("login") ||
-            error.Contains("captcha") || error.Contains("confirm you") && error.Contains("bot") || error.Contains("paywall") ||
-            error.Contains("private video") || error.Contains("not available in your country") || error.Contains("members-only"))
-            return new ResolveException(ResolveError.AccessDenied, "Видео требует входа, подписки или ограничено сайтом.");
+        if (error.Contains("drm"))
+            return new ResolveException(ResolveError.AccessDenied, "Источник сообщил, что поток защищён DRM.");
+        if (error.Contains("captcha"))
+            return new ResolveException(ResolveError.AccessDenied, "Сайт запросил CAPTCHA. Откройте исходную страницу в браузере.");
+        if (error.Contains("confirm you") && error.Contains("bot"))
+            return new ResolveException(ResolveError.AccessDenied,
+                "Сайт потребовал проверку браузера при автоматическом запросе. Откройте исходную страницу в браузере.");
+        if (error.Contains("not available in your country"))
+            return new ResolveException(ResolveError.AccessDenied, "Источник сообщил о региональном ограничении доступности видео.");
+        if (error.Contains("paywall") || error.Contains("members-only"))
+            return new ResolveException(ResolveError.AccessDenied, "Источник требует подписку или платный доступ.");
+        if (error.Contains("sign in") || error.Contains("sign-in") || error.Contains("login") || error.Contains("private video"))
+            return new ResolveException(ResolveError.AccessDenied, "Источник требует входа или разрешения на просмотр закрытого видео.");
         if (error.Contains("timed out") || error.Contains("timeout"))
             return new ResolveException(ResolveError.Timeout, "Истекло время ожидания данных источника.");
         if (error.Contains("ejs") || error.Contains("javascript runtime") || error.Contains("signature solving"))

@@ -18,7 +18,7 @@ namespace UltimateAiPlayer.Playback.Tests;
 
 internal static class PackagedWindow
 {
-    private static readonly string ExpectedVersion = Environment.GetEnvironmentVariable("UAI_CI_VERSION") ?? "0.4.1";
+    private static readonly string ExpectedVersion = Environment.GetEnvironmentVariable("UAI_CI_VERSION") ?? "0.5.1";
 
     public static void VerifyExecutable(string executable)
     {
