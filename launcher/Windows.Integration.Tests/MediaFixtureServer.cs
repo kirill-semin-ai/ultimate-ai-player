@@ -13,6 +13,8 @@ internal sealed class MediaFixtureServer : IDisposable
     public const string SourceChoicePage = "source-choice.mp4";
     public const string FirstChoiceMedia = "synthetic-sdr.mp4";
     public const string SecondChoiceMedia = "recovery-fixture.mp4";
+    public const string DeferredCaption = "dash-adaptive/lazy-fr.vtt";
+    private readonly TaskCompletionSource _captionResponse = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
     private readonly TcpListener _listener = new(IPAddress.Loopback, 0);
     private readonly CancellationTokenSource _lifetime = new();
@@ -34,6 +36,7 @@ internal sealed class MediaFixtureServer : IDisposable
     public IEnumerable<string> RequestedFiles => _requested.Keys;
 
     public bool WasRequested(string file) => _attempted.ContainsKey("/" + file);
+    public void ReleaseCaption() => _captionResponse.TrySetResult();
 
     public int Downloads(string file, bool rangesOnly = false) =>
         _downloads.Count(item => item.Path == "/" + file && (!rangesOnly || item.Range));
@@ -100,6 +103,8 @@ internal sealed class MediaFixtureServer : IDisposable
                 {
                     _requested.TryAdd(path, 0);
                     _downloads.Enqueue((path, range is not null));
+                    if (path == "/" + DeferredCaption)
+                        await _captionResponse.Task.WaitAsync(cancellationToken);
                 }
                 if (!_files.TryGetValue(path, out var file))
                 {
@@ -116,6 +121,7 @@ internal sealed class MediaFixtureServer : IDisposable
                     ".m3u8" => "application/vnd.apple.mpegurl",
                     ".mpd" => "application/dash+xml",
                     ".ts" => "video/mp2t",
+                    ".vtt" => "text/vtt",
                     _ => "application/octet-stream"
                 };
                 var (start, end, partial) = SelectRange(range, file.Length);

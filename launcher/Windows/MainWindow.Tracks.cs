@@ -10,6 +10,8 @@ public partial class MainWindow
     private PlaybackController? _trackController;
     private IReadOnlyList<PlaybackTrack> _tracks = [];
     private bool _settingTrackSelection;
+    private long _audioTrackSelection;
+    private long _subtitleTrackSelection;
 
     private void ShowTracks(IReadOnlyList<PlaybackTrack> tracks)
     {
@@ -41,24 +43,28 @@ public partial class MainWindow
 
     private async Task ChooseTrackAsync(PlaybackTrackKind kind, TrackChoice? choice)
     {
-        if (_settingTrackSelection || choice is null || choice.Selected || _trackController is not { } controller ||
+        if (_settingTrackSelection || choice is null || _trackController is not { } controller ||
             _playbackCancellation is not { IsCancellationRequested: false } cancellation)
             return;
+        var audio = kind == PlaybackTrackKind.Audio;
+        var selection = audio ? ++_audioTrackSelection : ++_subtitleTrackSelection;
+        bool IsCurrent() => ReferenceEquals(controller, _trackController) &&
+            selection == (audio ? _audioTrackSelection : _subtitleTrackSelection);
         try
         {
-            if (!await controller.SelectTrackAsync(kind, choice.Id, cancellation.Token))
+            var accepted = choice is { Deferred: true, Id: int id }
+                ? await controller.SelectDeferredSubtitleAsync(id, cancellation.Token)
+                : await controller.SelectTrackAsync(kind, choice.Id, cancellation.Token);
+            if (!IsCurrent())
+                return;
+            if (!accepted)
             {
-                if (ReferenceEquals(controller, _trackController))
-                {
-                    WindowStatus.Text = "Дорожка уже недоступна. Выберите другую.";
-                    var current = _tracks;
-                    _tracks = [];
-                    ShowTracks(current);
-                }
+                WindowStatus.Text = "Дорожка уже недоступна. Выберите другую.";
+                var current = _tracks;
+                _tracks = [];
+                ShowTracks(current);
                 return;
             }
-            if (!ReferenceEquals(controller, _trackController))
-                return;
             // Record only a preference the active player actually accepted.
             TryLanguage(choice.Language, out var language);
             if (await ApplyStateAsync(() => _store.SetTrackPreference(kind, language, choice.Id is not null)) is not null)
@@ -85,14 +91,14 @@ public partial class MainWindow
         return true;
     }
 
-    private sealed record TrackChoice(int? Id, string Label, string? Language, bool Selected)
+    private sealed record TrackChoice(int? Id, string Label, string? Language, bool Selected, bool Deferred = false)
     {
         public static TrackChoice For(PlaybackTrack track)
         {
             var type = track.Kind == PlaybackTrackKind.Audio ? "Аудио" : "Субтитры";
             var title = DiagnosticPrivacy.SafeText(track.Title, $"{type} {track.Id}");
             var label = track.Language is { Length: > 0 } language ? $"{title} · {language}" : title;
-            return new TrackChoice(track.Id, label, track.Language, track.Selected);
+            return new TrackChoice(track.Id, label, track.Language, track.Selected, track.Deferred);
         }
     }
 }

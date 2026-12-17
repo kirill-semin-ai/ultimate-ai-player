@@ -45,7 +45,7 @@ jobs:
       - name: Test the Chromium and Firefox source chooser
         run: node --test tests/browser-extension.test.cjs
       - name: Test the local MediaSource experiment fixture
-        run: node --test benchmarks/mse-probe/fixture.test.cjs benchmarks/mse-probe/native-fixture.test.cjs
+        run: node --test benchmarks/mse-probe/fixture.test.cjs benchmarks/mse-probe/native-fixture.test.cjs benchmarks/mse-model/webgpu-cinema.test.cjs
       - name: Test benchmark telemetry on native Windows PowerShell 5.1
         shell: powershell
         run: |

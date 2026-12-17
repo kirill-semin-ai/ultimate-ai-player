@@ -6,17 +6,19 @@ namespace UltimateAiPlayer.Windows;
 
 public partial class MainWindow
 {
-    private sealed record VideoRow(string Label, AdaptiveVideoOption? Option, int Tier = 0);
+    private sealed record VideoRow(string Label, AdaptiveVideoOption? Option);
     private sealed record AudioRow(string Label, AdaptiveAudioOption? Option);
     private AdaptiveMediaCatalog? _adaptiveCatalog;
     private TaskCompletionSource<AdaptiveSelection>? _adaptiveChoice;
 
     private async Task<AdaptiveSelection> ChooseAdaptiveAsync(AdaptiveMediaCatalog catalog, VideoQuality preference,
-        long inputVersion, CancellationToken token)
+        bool chooseStream, long inputVersion, CancellationToken token)
     {
         if (_sourceInputVersion != inputVersion)
             CancelPlayback();
         token.ThrowIfCancellationRequested();
+        if (!chooseStream && AdaptiveStart.Automatic(catalog, preference) is { } automatic)
+            return automatic;
 
         var selection = new TaskCompletionSource<AdaptiveSelection>(TaskCreationOptions.RunContinuationsAsynchronously);
         _adaptiveCatalog = catalog;
@@ -25,13 +27,11 @@ public partial class MainWindow
         {
             Navigation.SelectedItem = HomeTab;
             var rows = new List<VideoRow> { new("Автоматически", null) };
-            var ordered = catalog.Video.Select(option => (Option: option, Tier: VideoQualityPolicy.ResolutionTier(option.Width, option.Height)))
-                .OrderByDescending(entry => entry.Tier).ThenByDescending(entry => entry.Option.Bandwidth);
-            foreach (var (option, tier) in ordered)
-                rows.Add(new(VideoLabel(option, rows.Count), option, tier));
+            foreach (var option in AdaptiveStart.Order(catalog.Video))
+                rows.Add(new(VideoLabel(option, rows.Count), option));
             AdaptiveQualityInput.ItemsSource = rows;
-            AdaptiveQualityInput.SelectedItem = preference == VideoQuality.Auto ? rows[0] :
-                rows.FirstOrDefault(row => row.Tier > 0 && row.Tier <= (int)preference) ?? rows[0];
+            var preferred = AdaptiveStart.PreferredVideo(catalog.Video, preference);
+            AdaptiveQualityInput.SelectedItem = rows.First(row => ReferenceEquals(row.Option, preferred));
             var format = catalog.Kind == AdaptiveManifestKind.Hls ? "HLS" : "DASH";
             AdaptiveChoiceTitle.Text = $"Параметры потока {format}";
             AdaptiveChoicePanel.Visibility = Visibility.Visible;

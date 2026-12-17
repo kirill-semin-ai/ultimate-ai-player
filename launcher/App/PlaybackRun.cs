@@ -14,7 +14,8 @@ internal sealed partial class PlayerSession
 
     public async Task<PlaybackResult> RunAsync(ResolvedMedia media, MediaCandidate candidate,
         string? proxy, PlayerSettings settings, double resume, IProgress<PlaybackUpdate> progress,
-        CancellationToken cancellationToken, PlaybackController? controller = null, Action<int>? onHttpFailure = null)
+        CancellationToken cancellationToken, PlaybackController? controller = null, Action<int>? onHttpFailure = null,
+        Func<string, CancellationToken, Task>? prefetchDeferred = null)
     {
         if (!media.IsLocal && proxy is null)
             throw FailureException("MEDIA_PROXY_REQUIRED", "network.guard", nameof(InvalidOperationException),
@@ -86,7 +87,7 @@ internal sealed partial class PlayerSession
             try
             {
                 return await MonitorAsync(ipc, media, candidate, hasAnime, process, state, settings, progress,
-                    controller, presentationRate, tracksLifetime.Token);
+                    controller, presentationRate, prefetchDeferred, tracksLifetime.Token);
             }
             finally
             {
@@ -322,7 +323,8 @@ internal sealed partial class PlayerSession
 
     private async Task<PlaybackResult> MonitorAsync(MpvIpc ipc, ResolvedMedia media, MediaCandidate candidate,
         bool hasAnime, Process process, RunState state, PlayerSettings settings, IProgress<PlaybackUpdate> progress,
-        PlaybackController? controller, PresentationRate? presentationRate, CancellationToken cancellationToken)
+        PlaybackController? controller, PresentationRate? presentationRate,
+        Func<string, CancellationToken, Task>? prefetchDeferred, CancellationToken cancellationToken)
     {
         var timer = Stopwatch.StartNew();
         var requested = ActiveProfile.Original;
@@ -330,6 +332,69 @@ internal sealed partial class PlayerSession
         (int Width, int Height) requestedInput = default;
         var aiDisabled = false;
         var externalAudioConfirmed = false;
+        var trackSelection = new SemaphoreSlim(1);
+        var deferred = candidate.DeferredSubtitles;
+        var deferredLoads = new Dictionary<int, Task<int?>>();
+        var selectionLock = new object();
+        CancellationTokenSource? pendingSubtitle = null;
+
+        async Task<bool> SelectDeferredAsync(int index, CancellationToken token)
+        {
+            if (index <= 0 || index > deferred.Count || prefetchDeferred is null)
+                return false;
+            if (!deferredLoads.TryGetValue(index, out var load) || load.IsCompletedSuccessfully && load.Result is null)
+                deferredLoads[index] = load = PlaybackTracks.LoadDeferredAsync(ipc, deferred[index - 1],
+                    prefetchDeferred, cancellationToken);
+            var nativeId = await load.WaitAsync(token);
+            return nativeId is not null &&
+                await PlaybackTracks.SelectExistingAsync(ipc, PlaybackTrackKind.Subtitle, nativeId, token);
+        }
+
+        async Task<bool> SelectTrackAsync(PlaybackTrackKind kind, int? id, bool loadDeferred, CancellationToken token)
+        {
+            using var active = CancellationTokenSource.CreateLinkedTokenSource(token, cancellationToken);
+            if (kind == PlaybackTrackKind.Subtitle)
+                lock (selectionLock)
+                {
+                    pendingSubtitle?.Cancel();
+                    pendingSubtitle = active;
+                }
+            try
+            {
+                await trackSelection.WaitAsync(active.Token);
+                try
+                {
+                    return loadDeferred && id is { } index
+                        ? await SelectDeferredAsync(index, active.Token)
+                        : await PlaybackTracks.SelectExistingAsync(ipc, kind, id, active.Token);
+                }
+                finally { trackSelection.Release(); }
+            }
+            catch (OperationCanceledException) when (!token.IsCancellationRequested) { return false; }
+            finally
+            {
+                lock (selectionLock)
+                    if (ReferenceEquals(pendingSubtitle, active))
+                        pendingSubtitle = null;
+            }
+        }
+        async Task ApplyInitialPreferencesAsync()
+        {
+            using var preference = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            lock (selectionLock)
+                pendingSubtitle = preference;
+            try
+            {
+                await ApplyDeferredTrackPreferencesAsync(ipc, settings, deferred, trackSelection,
+                    SelectDeferredAsync, preference.Token);
+            }
+            finally
+            {
+                lock (selectionLock)
+                    if (ReferenceEquals(pendingSubtitle, preference))
+                        pendingSubtitle = null;
+            }
+        }
         Task ChangeTraceAsync(string path, CancellationToken token) => ipc.SendAsync(token, "set_property", "options/dump-stats", path);
         adaptivePlayback?.ResetWindow();
         var quality = candidate.Height is > 0 ? $"{candidate.Height}p" : "определяется плеером";
@@ -393,14 +458,12 @@ internal sealed partial class PlayerSession
                         state.Loaded = true;
                         Trace("media.file-loaded");
                         await AddSubtitlesAsync(ipc, candidate, settings.PreferredSubtitleLanguage, cancellationToken);
-                        await PlaybackTracks.ApplyPreferencesAsync(ipc, settings, cancellationToken);
                         state.TrackConnection?.Dispose();
-                        state.TrackConnection = controller?.Attach(async (kind, id, token) =>
-                        {
-                            using var active = CancellationTokenSource.CreateLinkedTokenSource(token, cancellationToken);
-                            try { return await PlaybackTracks.SelectExistingAsync(ipc, kind, id, active.Token); }
-                            catch (OperationCanceledException) when (!token.IsCancellationRequested) { return false; }
-                        });
+                        if (deferred.Count == 0)
+                            await PlaybackTracks.ApplyPreferencesAsync(ipc, settings, cancellationToken);
+                        else
+                            _ = ApplyInitialPreferencesAsync();
+                        state.TrackConnection = controller?.Attach(SelectTrackAsync);
                         break;
                 }
             }
@@ -423,7 +486,7 @@ internal sealed partial class PlayerSession
 
             if (state.Loaded)
             {
-                var observation = await MpvObservation.ReadAsync(ipc, cancellationToken, adaptivePlayback is not null);
+                var observation = await MpvObservation.ReadAsync(ipc, cancellationToken, adaptivePlayback is not null, deferred);
                 state.Position = observation.Position ?? state.Position;
                 state.Duration = observation.Duration ?? state.Duration;
                 state.Seekable = observation.Seekable ?? state.Seekable;
@@ -573,6 +636,22 @@ internal sealed partial class PlayerSession
             try { await ipc.SendAsync(cancellationToken, "sub-add", subtitle.Url, "auto", "", subtitle.Language); }
             catch (MpvCommandException) { }
         }
+    }
+
+    private static async Task ApplyDeferredTrackPreferencesAsync(MpvIpc ipc, PlayerSettings settings,
+        IReadOnlyList<MediaSubtitle> deferred, SemaphoreSlim selection,
+        Func<int, CancellationToken, Task<bool>> selectDeferred, CancellationToken cancellationToken)
+    {
+        try
+        {
+            // Declared subtitles must not hold up the first picture. If a preference is set,
+            // enqueue it before enabling manual track selection for the running file.
+            await selection.WaitAsync(cancellationToken);
+            try { await PlaybackTracks.ApplyPreferencesAsync(ipc, settings, cancellationToken, deferred, selectDeferred); }
+            finally { selection.Release(); }
+        }
+        catch (Exception error) when (error is MpvCommandException or IOException or ObjectDisposedException ||
+                                      error is OperationCanceledException && cancellationToken.IsCancellationRequested) { }
     }
 
     private sealed class EarlyProcessExitException : Exception;

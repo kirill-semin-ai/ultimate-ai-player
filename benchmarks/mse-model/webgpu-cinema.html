@@ -1,0 +1,14 @@
+<!doctype html>
+<html lang="ru">
+<meta charset="utf-8">
+<title>Лаборатория CinemaBalanced · WebGPU</title>
+<h1>CinemaBalanced в браузере</h1>
+<p>Локальная проверка двух утверждённых ONNX-графов на последовательных кадрах MediaSource.</p>
+<button id="start">Запустить измерение</button>
+<button id="stop" disabled>Прервать</button>
+<p id="status" aria-live="polite">Ожидание запуска.</p>
+<video id="video" width="480" muted playsinline preload="metadata"></video>
+<canvas id="preview" width="3840" height="2160" hidden></canvas>
+<p><a href="/result">Результат JSON</a> · <a href="/frame.png">Кадр SR без потерь</a></p>
+<script type="module" src="/webgpu-cinema.mjs"></script>
+</html>

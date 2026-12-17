@@ -13,21 +13,32 @@ internal sealed class DashManifest : AdaptiveManifest
 
     private sealed record AudioTrack(XElement Element, AdaptiveAudioOption Option);
     private sealed record VideoTrack(XElement Element, XElement Set, string Id, int? Width, int? Height, long? Bandwidth, string? Codecs);
+    private sealed record SubtitleTrack(XElement Set, MediaSubtitle Subtitle, bool CanDefer);
     private readonly XDocument document;
     private readonly VideoTrack[] video;
     private readonly AudioTrack[] audio;
+    private readonly SubtitleTrack[] standaloneSubtitles;
 
-    private DashManifest(Uri address, XDocument document, VideoTrack[] video, AudioTrack[] audio) : base(address)
+    private DashManifest(Uri address, XDocument document, VideoTrack[] video, AudioTrack[] audio,
+        SubtitleTrack[]? standaloneSubtitles = null) : base(address)
     {
         this.document = document;
         this.video = video;
         this.audio = audio;
+        this.standaloneSubtitles = standaloneSubtitles ?? [];
+        DeferredSubtitles = this.standaloneSubtitles.Select(track => track.Subtitle).ToArray();
         Catalog = new(AdaptiveManifestKind.Dash, video.Select(track => new AdaptiveVideoOption(
             track.Id, track.Width, track.Height, track.Bandwidth, Display(track.Codecs),
-            audio.Select(item => item.Option).ToArray())).ToArray());
+            audio.Select(item => item.Option).ToArray())).ToArray())
+        {
+            // FFmpeg probes every representation before exposing streams.
+            // A catalog of whole-file variants can exhaust the startup deadline.
+            RequiresSingleVideoStartup = !Dynamic && video.Length > 1 && video.All(IndexedSingleFile)
+        };
     }
 
     public override AdaptiveMediaCatalog Catalog { get; }
+    public override IReadOnlyList<MediaSubtitle> DeferredSubtitles { get; }
     private XElement Root => document.Root!;
     private bool Dynamic => (string?)Root.Attribute("type") == "dynamic";
 
@@ -126,7 +137,8 @@ internal sealed class DashManifest : AdaptiveManifest
 
         if (video.Select(item => item.Id).Distinct().Count() != video.Count || audio.Select(item => item.Option.Id).Distinct().Count() != audio.Count)
             return new(address, document, [], []);
-        return new(address, document, video.ToArray(), audio.ToArray());
+        return new(address, document, video.ToArray(), audio.ToArray(),
+            dynamic ? [] : StandaloneSubtitles(period, address));
     }
 
     public override Task<Uri> PrepareAsync(AdaptiveSelection selection, ManifestLease lease, GuardedMediaProxy proxy, CancellationToken token)
@@ -143,6 +155,11 @@ internal sealed class DashManifest : AdaptiveManifest
 
     private string Filter(AdaptiveSelection selection)
     {
+        // FFmpeg opens DASH subtitles before playback even with subtitles
+        // disabled. Publish detached VTT as separately selectable tracks.
+        foreach (var track in standaloneSubtitles)
+            track.Set.Remove();
+
         if (selection.VideoId is { } videoId)
         {
             var selected = video.FirstOrDefault(track => track.Id == videoId) ?? throw UnavailableSelection();
@@ -163,6 +180,27 @@ internal sealed class DashManifest : AdaptiveManifest
     private static int? Dimension(string? text) =>
         int.TryParse(text, NumberStyles.None, CultureInfo.InvariantCulture, out var value) && value is > 0 and <= 16_384 ? value : null;
 
+    private static bool IndexedSingleFile(VideoTrack track)
+    {
+        var representation = track.Element;
+        var ns = representation.Name.Namespace;
+        if (track.Width is null || track.Height is null ||
+            representation.Elements(ns + "BaseURL").Take(2).Count() != 1 ||
+            representation.AncestorsAndSelf().Any(element =>
+                element.Elements(ns + "SegmentTemplate").Any() || element.Elements(ns + "SegmentList").Any()))
+            return false;
+
+        var bases = representation.Elements(ns + "SegmentBase").Take(2).ToArray();
+        if (bases.Length != 1 || (string?)bases[0].Attribute("indexRange") is not { } range)
+            return false;
+
+        var separator = range.IndexOf('-');
+        return separator > 0 &&
+            long.TryParse(range.AsSpan(0, separator), NumberStyles.None, CultureInfo.InvariantCulture, out var start) &&
+            long.TryParse(range.AsSpan(separator + 1), NumberStyles.None, CultureInfo.InvariantCulture, out var end) &&
+            end >= start;
+    }
+
     private static string? TrackType(XElement representation, XElement set)
     {
         var content = (string?)representation.Attribute("contentType") ?? (string?)set.Attribute("contentType");
@@ -178,6 +216,80 @@ internal sealed class DashManifest : AdaptiveManifest
             _ => null
         };
     }
+
+    private static SubtitleTrack[] StandaloneSubtitles(XElement period, Uri address)
+    {
+        var ns = period.Name.Namespace;
+        if (!StartsAtZero(period) || period.Elements(ns + "Preselection").Any())
+            return [];
+
+        var tracks = period.Elements(ns + "AdaptationSet")
+            .Select(set => StandaloneSubtitle(set, address))
+            .OfType<SubtitleTrack>()
+            .Take(MaxOptions + 1)
+            .ToArray();
+        return tracks.Length <= MaxOptions
+            ? tracks.GroupBy(track => track.Subtitle.Url, StringComparer.Ordinal).Where(group => group.Count() == 1)
+                .Select(group => group.Single()).Where(track => track.CanDefer).ToArray()
+            : [];
+    }
+
+    private static bool StartsAtZero(XElement period)
+    {
+        if ((string?)period.Attribute("start") is not { } start)
+            return true;
+        try { return XmlConvert.ToTimeSpan(start) == TimeSpan.Zero; }
+        catch (Exception error) when (error is FormatException or OverflowException) { return false; }
+    }
+
+    private static SubtitleTrack? StandaloneSubtitle(XElement set, Uri address)
+    {
+        var ns = set.Name.Namespace;
+        var representations = set.Elements(ns + "Representation").Take(2).ToArray();
+        if (representations.Length != 1)
+            return null;
+
+        var representation = representations[0];
+        var language = (string?)representation.Attribute("lang") ?? (string?)set.Attribute("lang");
+        var languageIsValid = language is { Length: > 0 and <= 24 } && language.All(c => char.IsAsciiLetterOrDigit(c) || c == '-');
+        if (((string?)representation.Attribute("mimeType") ?? (string?)set.Attribute("mimeType")) != "text/vtt" ||
+            !representation.Elements(ns + "BaseURL").Any() ||
+            representation.AncestorsAndSelf().Any(element => element.Elements().Any(child =>
+                child.Name.Namespace == ns && child.Name.LocalName is "SegmentBase" or "SegmentList" or "SegmentTemplate")))
+            return null;
+
+        // Keep authored aliases, timing rules and CDN failover in the original
+        // MPD. Only a standalone file on the checked manifest origin is deferred.
+        var url = address;
+        foreach (var element in representation.AncestorsAndSelf().Reverse())
+        {
+            var bases = element.Elements(ns + "BaseURL").Take(2).ToArray();
+            if (bases.Length > 1 || bases.Any(item => item.HasAttributes || item.HasElements))
+                return null;
+            if (bases.Length == 1)
+                url = Resolve(url, bases[0].Value.Trim());
+        }
+        var extension = Path.GetExtension(url.AbsolutePath);
+        if (Uri.Compare(address, url, UriComponents.SchemeAndServer, UriFormat.UriEscaped,
+                StringComparison.OrdinalIgnoreCase) != 0 ||
+            url.Fragment.Length != 0 ||
+            !(extension.Equals(".vtt", StringComparison.OrdinalIgnoreCase) ||
+                extension.Equals(".webvtt", StringComparison.OrdinalIgnoreCase)))
+            return null;
+
+        // Even an in-band track participates in URL deduplication. Its
+        // authored role, title or other metadata remains with the MPD.
+        var canDefer = languageIsValid && TrackType(representation, set) == "text" &&
+            set.Elements().All(child => child.Name == ns + "BaseURL" || child.Name == ns + "Representation") &&
+            representation.Elements().All(child => child.Name == ns + "BaseURL") &&
+            OnlyAttributes(set, "id", "lang", "contentType", "mimeType", "segmentAlignment", "subsegmentAlignment") &&
+            OnlyAttributes(representation, "id", "bandwidth", "lang", "contentType", "mimeType", "codecs");
+        return new(set, new MediaSubtitle(url.AbsoluteUri, languageIsValid ? language!.ToLowerInvariant() : ""), canDefer);
+    }
+
+    private static bool OnlyAttributes(XElement element, params string[] allowed) =>
+        element.Attributes().All(attribute => attribute.IsNamespaceDeclaration ||
+            attribute.Name.Namespace == XNamespace.None && allowed.Contains(attribute.Name.LocalName, StringComparer.Ordinal));
 
     private static void RebaseAndValidate(XElement root, Uri address)
     {

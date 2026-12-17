@@ -13,6 +13,7 @@ internal abstract class AdaptiveManifest(Uri address)
 
     public Uri Address { get; } = address;
     public abstract AdaptiveMediaCatalog Catalog { get; }
+    public virtual IReadOnlyList<MediaSubtitle> DeferredSubtitles => [];
     public abstract Task<Uri> PrepareAsync(AdaptiveSelection selection, ManifestLease lease, GuardedMediaProxy proxy, CancellationToken token);
 
     public static AdaptiveManifestKind? Identify(Uri uri, string? contentType = null)
@@ -40,7 +41,8 @@ internal abstract class AdaptiveManifest(Uri address)
         };
     }
 
-    internal static async Task<(Uri Final, string Text)> ReadAsync(Uri start, GuardedMediaProxy proxy, CancellationToken token)
+    internal static async Task<(Uri Final, string Text)> ReadAsync(Uri start, GuardedMediaProxy proxy,
+        CancellationToken token, bool sameOrigin = false)
     {
         var address = start;
         using var client = proxy.CreateResolverHttpClient();
@@ -58,6 +60,9 @@ internal abstract class AdaptiveManifest(Uri address)
                 if ((int)response.StatusCode is 301 or 302 or 303 or 307 or 308 && response.Headers.Location is { } location)
                 {
                     address = Resolve(address, location.OriginalString);
+                    if (sameOrigin && Uri.Compare(start, address, UriComponents.SchemeAndServer, UriFormat.UriEscaped,
+                            StringComparison.OrdinalIgnoreCase) != 0)
+                        throw Unsupported();
                     continue;
                 }
                 if (response.StatusCode != HttpStatusCode.OK)
@@ -114,7 +119,8 @@ internal abstract class AdaptiveManifest(Uri address)
 
 internal sealed class ManifestLease
 {
-    internal sealed record Entry(string ContentType, Func<CancellationToken, Task<string>> Read);
+    internal sealed record Entry(string ContentType, Func<CancellationToken, Task<string>> Read,
+        Func<CancellationToken, Task>? Prefetch = null);
     private readonly Dictionary<string, Entry> entries = new(StringComparer.Ordinal);
     public IReadOnlyDictionary<string, Entry> Entries => entries;
 
@@ -124,6 +130,26 @@ internal sealed class ManifestLease
         var path = '/' + Guid.NewGuid().ToString("N") + (hls ? ".m3u8" : ".mpd");
         entries.Add(path, new(hls ? "application/vnd.apple.mpegurl" : "application/dash+xml", read));
         return new Uri("http://" + GuardedMediaProxy.ManifestHost + path);
+    }
+
+    public MediaSubtitle AddSubtitle(MediaSubtitle subtitle, GuardedMediaProxy proxy)
+    {
+        var source = NetworkAddressPolicy.Parse(subtitle.Url);
+        var path = '/' + Guid.NewGuid().ToString("N") + ".vtt";
+        string? cached = null;
+        async Task Prefetch(CancellationToken token)
+        {
+            if (Volatile.Read(ref cached) is not null)
+                return;
+            var (_, text) = await AdaptiveManifest.ReadAsync(source, proxy, token, sameOrigin: true);
+            if (!text.StartsWith("WEBVTT", StringComparison.Ordinal) ||
+                text.Length > 6 && text[6] is not ('\r' or '\n' or ' ' or '\t'))
+                throw AdaptiveManifest.Unsupported();
+            Volatile.Write(ref cached, text);
+        }
+        entries.Add(path, new("text/vtt; charset=utf-8",
+            _ => Task.FromResult(Volatile.Read(ref cached) ?? throw AdaptiveManifest.UnavailableSelection()), Prefetch));
+        return subtitle with { PlaybackUrl = "http://" + GuardedMediaProxy.ManifestHost + path };
     }
 }
 
@@ -157,11 +183,30 @@ public sealed partial class GuardedMediaProxy
             if (selection.VideoId is not null && selected is null)
                 throw AdaptiveManifest.UnavailableSelection();
             var address = await manifest.PrepareAsync(selection, lease, this, setup.Token);
+            var deferred = manifest.DeferredSubtitles.Select(subtitle => lease.AddSubtitle(subtitle, this)).ToArray();
             setup.Token.ThrowIfCancellationRequested();
             Volatile.Write(ref manifests, lease.Entries);
             return candidate with { Video = address.AbsoluteUri, Width = selected?.Width ?? candidate.Width,
-                Height = selected?.Height ?? candidate.Height, Headers = NoAdaptiveHeaders, AudioHeaders = null };
+                Height = selected?.Height ?? candidate.Height, Headers = NoAdaptiveHeaders, AudioHeaders = null,
+                DeferredSubtitles = deferred };
         }
+        catch (OperationCanceledException) when (!token.IsCancellationRequested && !lifetime.IsCancellationRequested)
+        {
+            throw NetworkFault.Error(ResolveError.Timeout);
+        }
+    }
+
+    public async Task PrefetchDeferredSubtitleAsync(string address, CancellationToken token)
+    {
+        var snapshot = Volatile.Read(ref manifests);
+        if (!Uri.TryCreate(address, UriKind.Absolute, out var uri) ||
+            uri.Scheme != Uri.UriSchemeHttp || !uri.IsDefaultPort || !IsManifestHost(uri) ||
+            uri.Query.Length != 0 || uri.Fragment.Length != 0 || uri.UserInfo.Length != 0 ||
+            snapshot is null || !snapshot.TryGetValue(uri.AbsolutePath, out var item) || item.Prefetch is null)
+            throw AdaptiveManifest.UnavailableSelection();
+        using var budget = CancellationTokenSource.CreateLinkedTokenSource(token, lifetime.Token);
+        budget.CancelAfter(TimeSpan.FromSeconds(12));
+        try { await item.Prefetch(budget.Token); }
         catch (OperationCanceledException) when (!token.IsCancellationRequested && !lifetime.IsCancellationRequested)
         {
             throw NetworkFault.Error(ResolveError.Timeout);

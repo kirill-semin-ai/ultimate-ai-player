@@ -51,6 +51,7 @@ internal static class Program
                     var settings = new PlayerSettings(playerRoot, PlaybackMode.Original, HistoryEnabled: false);
                     await PlaybackConvenience.VerifyAdaptiveChoiceAsync(Path.Combine(installedApp, "Session"), settings, server, AdaptiveManifestKind.Hls);
                     await PlaybackConvenience.VerifyAdaptiveChoiceAsync(Path.Combine(installedApp, "Session"), settings, server, AdaptiveManifestKind.Dash);
+                    await PlaybackConvenience.VerifyDeferredSubtitlePlaybackAsync(Path.Combine(installedApp, "Session"), settings, server);
                 }).GetAwaiter().GetResult();
                 return 0;
             }
@@ -130,6 +131,11 @@ internal static class Program
         await RunCase("Wrong-PID named pipe", VerifyWrongProcessPipeAsync);
         await RunCase("Live process disconnects an active IPC command", VerifyDisconnectedPipeAsync);
         await RunCase("Live video-output statistics file", PlaybackConvenience.VerifyPresentationTraceAsync);
+        await RunCase("Deferred DASH subtitles and indexed startup", () =>
+        {
+            PlaybackConvenience.VerifyDeferredDashPolicy();
+            return Task.CompletedTask;
+        });
         await RunCase("Source identity on re-resolution", () =>
         {
             PlaybackConvenience.VerifySourceIdentity();
@@ -197,6 +203,8 @@ internal static class Program
             PlaybackConvenience.VerifyAdaptiveChoiceAsync(sessions, settings, server, AdaptiveManifestKind.Hls));
         await RunCase("Local DASH explicit quality and audio", () =>
             PlaybackConvenience.VerifyAdaptiveChoiceAsync(sessions, settings, server, AdaptiveManifestKind.Dash));
+        await RunCase("Deferred DASH subtitles", () =>
+            PlaybackConvenience.VerifyDeferredSubtitlePlaybackAsync(sessions, settings, server));
         await RunCase("Separate HTTP audio and video", () => VerifySplitAsync(server, proxy, sessions, settings));
         await RunCase("Direct HTTPS MP4 (MDN CC0)", () => VerifyPublicStreamAsync(sessions, playerRoot, settings));
         await RunCase("Track selection and natural completion", () => PlaybackConvenience.VerifyTracksAsync(sessions,

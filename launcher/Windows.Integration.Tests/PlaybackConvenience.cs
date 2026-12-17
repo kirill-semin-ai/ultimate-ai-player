@@ -15,6 +15,48 @@ namespace UltimateAiPlayer.Playback.Tests;
 
 internal static class PlaybackConvenience
 {
+    internal static void VerifyDeferredDashPolicy()
+    {
+        const string english = "https://public.example/en.vtt";
+        const string russian = "https://public.example/ru.vtt";
+        using var tracks = JsonDocument.Parse("""
+            [
+              {"type":"audio","id":1,"lang":"eng","selected":true},
+              {"type":"sub","id":2,"lang":"deu","title":"Embedded"},
+              {"type":"sub","id":3,"lang":"rus","selected":true,"external-filename":"https://public.example/ru.vtt"}
+            ]
+            """);
+        var offered = PlaybackTracks.Parse(tracks.RootElement, [new MediaSubtitle(english, "eng"), new MediaSubtitle(russian, "rus")]);
+        Program.Check(offered.Count == 4 && offered.Any(track => track is { Id: 2, Title: "Embedded", Deferred: false }) &&
+            offered.Any(track => track is { Id: 1, Language: "en", Kind: PlaybackTrackKind.Subtitle, Deferred: true, Selected: false }) &&
+            offered.Any(track => track is { Id: 2, Language: "ru", Kind: PlaybackTrackKind.Subtitle, Deferred: true, Selected: true }) &&
+            offered.All(track => track.Kind != PlaybackTrackKind.Subtitle || track.Id != 3),
+            "Deferred tracks must remain visible before download, preserve embedded tracks, and replace the loaded duplicate.");
+        Program.Check(PlaybackTracks.Preferred(offered, PlaybackTrackKind.Subtitle, "ru-RU") is { Deferred: true, Selected: true } &&
+            PlaybackTracks.Parse(tracks.RootElement).Count == 3,
+            "Deferred subtitles honor language preferences and keep the existing in-band behavior.");
+
+        var originalAudio = new AdaptiveAudioOption("en", "English", "en");
+        var alternativeAudio = new AdaptiveAudioOption("ru", "Russian", "ru");
+        var hd = new AdaptiveVideoOption("hd", 1920, 804, 2_200_000, "avc1", [originalAudio]);
+        var sd = new AdaptiveVideoOption("sd", 1280, 546, 1_000_000, "avc1", [originalAudio, alternativeAudio]);
+        var alternate = hd with { Id = "hd-alt", Codecs = "vp9", Bandwidth = 1_800_000 };
+        var hdr = alternate with { Id = "hd-pq", VideoRange = "PQ" };
+        var differentAudio = hd with { Id = "hd-another-audio", Audio = [alternativeAudio], Bandwidth = 900_000 };
+        var mpd = new AdaptiveMediaCatalog(AdaptiveManifestKind.Dash, [sd, alternate, hd, hdr, differentAudio])
+            { RequiresSingleVideoStartup = true };
+        var explicitChoice = new AdaptiveSelection("sd", "ru");
+        Program.Check(PlayerApplication.AdaptiveStartupSelections(mpd, new(), VideoQuality.Auto)
+                .Select(selection => selection.VideoId).SequenceEqual(["hd", "hd-alt"]) &&
+            PlayerApplication.AdaptiveStartupSelections(mpd, new(), VideoQuality.P720).Single().VideoId == "sd" &&
+            PlayerApplication.AdaptiveStartupSelections(mpd, new(), VideoQuality.P480).Count == 0 &&
+            PlayerApplication.AdaptiveStartupSelections(mpd, new(AudioId: "ru"), VideoQuality.P720).Single() == explicitChoice &&
+            PlayerApplication.AdaptiveStartupSelections(mpd, explicitChoice, VideoQuality.Auto).Single() == explicitChoice &&
+            PlayerApplication.AdaptiveStartupSelections(mpd with { RequiresSingleVideoStartup = false }, new(), VideoQuality.Auto)
+                .Single().VideoId is null,
+            "Indexed DASH startup should preserve the best eligible quality, selected audio, explicit choices, and ordinary adaptive playback.");
+    }
+
     internal static async Task VerifyTracksAsync(string data, PlayerSettings settings, string fixture)
     {
         using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(25));
@@ -363,6 +405,68 @@ internal static class PlaybackConvenience
         }
         finally
         {
+            await deadline.CancelAsync();
+            try { await playing; } catch (OperationCanceledException) when (token.IsCancellationRequested) { }
+        }
+    }
+
+    internal static async Task VerifyDeferredSubtitlePlaybackAsync(string data, PlayerSettings settings, MediaFixtureServer server)
+    {
+        const string caption = MediaFixtureServer.DeferredCaption;
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(25));
+        var token = deadline.Token;
+        var connected = new TaskCompletionSource<MpvIpc>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var policy = new NetworkAddressPolicy(IPAddress.IsLoopback);
+        var app = TestApp(data, policy, ipc => connected.TrySetResult(ipc),
+            new UniversalLinkResolver(policy, executableLookup: (_, _) => null));
+        var controller = new PlaybackController();
+        var updates = new ProgressLog();
+        var playing = app.PlayAsync(new PlaybackRequest(server.Address("dash-adaptive/stream-with-subtitles.mpd"),
+            settings with { SubtitlesEnabled = false }), updates, token, controller, chooseAdaptive: (catalog, _) =>
+            {
+                var video = catalog.Video.Single(option => option.Height == 360);
+                return Task.FromResult(new AdaptiveSelection(video.Id, video.Audio[0].Id));
+            });
+        try
+        {
+            var started = await updates.WaitForAsync(update => update.PositionSeconds > 0.25 &&
+                update.Tracks?.Any(track => track is { Deferred: true, Language: "fr" }) == true, playing, token);
+            var pending = started.Tracks!.Single(track => track is { Deferred: true, Language: "fr" });
+            Program.Check(!server.WasRequested(caption) && !pending.Selected,
+                "The DASH video must start and offer a detached subtitle before requesting it.");
+            var ipc = await connected.Task.WaitAsync(token);
+            await ipc.SendAsync(token, "set_property", "pause", true);
+
+            var superseded = controller.SelectDeferredSubtitleAsync(pending.Id, token);
+            while (server.Downloads(caption) == 0)
+                await Task.Delay(25, token);
+            var off = controller.SelectTrackAsync(PlaybackTrackKind.Subtitle, null, token);
+            var disabled = await off.WaitAsync(TimeSpan.FromSeconds(4), token);
+            var obsoleteSelected = await superseded;
+            Program.Check(disabled && !obsoleteSelected,
+                $"Disabling subtitles must not wait for the outstanding network response (off={disabled}, obsolete={obsoleteSelected}).");
+            server.ReleaseCaption();
+
+            while (!Loaded(await ipc.PropertyAsync("track-list", token)))
+                await Task.Delay(25, token);
+            Program.Check(!PlaybackTracks.Parse(await ipc.PropertyAsync("track-list", token))
+                    .Any(track => track is { Kind: PlaybackTrackKind.Subtitle, Selected: true }),
+                "A late subtitle download must not override the user's disabled selection.");
+            var downloads = server.Downloads(caption);
+            Program.Check(await controller.SelectDeferredSubtitleAsync(pending.Id, token) &&
+                IsLeasedCaption(await ipc.PropertyAsync("current-tracks/sub/external-filename", token)) &&
+                server.Downloads(caption) == downloads, "Selecting an already loaded DASH subtitle must use the existing track.");
+            Console.WriteLine("PASS DASH first frame, deferred subtitle, superseding a delayed response, and reuse.");
+
+            bool Loaded(JsonElement tracks) => tracks.ValueKind == JsonValueKind.Array && tracks.EnumerateArray()
+                .Any(track => track.TryGetProperty("external-filename", out var path) && IsLeasedCaption(path));
+            static bool IsLeasedCaption(JsonElement path) => path.ValueKind == JsonValueKind.String &&
+                Uri.TryCreate(path.GetString(), UriKind.Absolute, out var address) && GuardedMediaProxy.IsManifestHost(address) &&
+                address.AbsolutePath.EndsWith(".vtt", StringComparison.Ordinal);
+        }
+        finally
+        {
+            server.ReleaseCaption();
             await deadline.CancelAsync();
             try { await playing; } catch (OperationCanceledException) when (token.IsCancellationRequested) { }
         }

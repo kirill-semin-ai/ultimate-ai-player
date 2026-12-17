@@ -128,9 +128,14 @@ internal sealed partial class MpvIpc : IAsyncDisposable
                 await writeLock.WaitAsync(deadline.Token);
                 try
                 {
-                    await pipe.WriteAsync(data, deadline.Token);
-                    await pipe.WriteAsync("\n"u8.ToArray(), deadline.Token);
-                    await pipe.FlushAsync(deadline.Token);
+                    deadline.Token.ThrowIfCancellationRequested();
+                    Array.Resize(ref data, data.Length + 1);
+                    data[^1] = (byte)'\n';
+                    // Finish an admitted IPC frame even if the caller stops waiting.
+                    using var writeDeadline = CancellationTokenSource.CreateLinkedTokenSource(shutdown.Token);
+                    writeDeadline.CancelAfter(CommandTimeout);
+                    await pipe.WriteAsync(data, writeDeadline.Token);
+                    await pipe.FlushAsync(writeDeadline.Token);
                 }
                 finally { writeLock.Release(); }
 

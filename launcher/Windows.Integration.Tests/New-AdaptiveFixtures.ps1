@@ -30,7 +30,7 @@ try {
         Encode @('-i',$source,'-map',$stream.Value,'-c','copy','-hls_time','1',
             '-hls_playlist_type','vod','-hls_segment_filename',($stream.Key + '-%04d.ts'),($stream.Key + '.m3u8'))
     }
-    [IO.File]::WriteAllText((Join-Path $hls 'master.m3u8'), @'
+    $master = @'
 #EXTM3U
 #EXT-X-VERSION:3
 #EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="audio",NAME="English",LANGUAGE="en",AUTOSELECT=YES,DEFAULT=YES,URI="audio-en.m3u8"
@@ -39,7 +39,10 @@ try {
 video-720.m3u8
 #EXT-X-STREAM-INF:BANDWIDTH=450000,RESOLUTION=640x360,AUDIO="audio"
 video-360.m3u8
-'@ + "`n")
+'@ + "`n"
+    [IO.File]::WriteAllText((Join-Path $hls 'master.m3u8'), $master)
+    $singleAudio = ($master -split '\r?\n' | Where-Object { $_ -notlike '*URI="audio-ru.m3u8"' }) -join "`n"
+    [IO.File]::WriteAllText((Join-Path $hls 'master-single-audio.m3u8'), $singleAudio)
 } finally {
     Pop-Location
 }
@@ -48,6 +51,14 @@ Push-Location -LiteralPath $dash
 try {
     Encode @('-i',$source,'-map','0:v','-map','0:a','-c','copy','-seg_duration','1',
         '-adaptation_sets','id=0,streams=v id=1,streams=2 id=2,streams=3','-f','dash','stream.mpd')
+    $withSubtitles = (Get-Content -LiteralPath 'stream.mpd' -Raw).Replace('</Period>', @'
+    <AdaptationSet id="9" lang="fr" contentType="text" mimeType="text/vtt">
+      <Representation id="lazy-fr" bandwidth="256"><BaseURL>lazy-fr.vtt</BaseURL></Representation>
+    </AdaptationSet>
+  </Period>
+'@)
+    [IO.File]::WriteAllText((Join-Path $dash 'stream-with-subtitles.mpd'), $withSubtitles)
+    [IO.File]::WriteAllText((Join-Path $dash 'lazy-fr.vtt'), "WEBVTT$([Environment]::NewLine)$([Environment]::NewLine)00:00:00.000 --> 00:00:07.500$([Environment]::NewLine)Bonjour$([Environment]::NewLine)")
 } finally {
     Pop-Location
 }

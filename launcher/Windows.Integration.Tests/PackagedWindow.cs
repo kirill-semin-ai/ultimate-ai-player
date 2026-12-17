@@ -415,6 +415,8 @@ internal static class PackagedWindow
         var audio = Find<ComboBox>(window, "AdaptiveAudioInput");
         var panel = Find<StackPanel>(window, "AdaptiveChoicePanel");
         var play = Find<Button>(window, "PlayAdaptiveButton");
+        var watch = Find<Button>(window, "WatchButton");
+        var choose = Find<Button>(window, "WatchAdaptiveButton");
         var stop = Find<Button>(window, "CancelButton");
 
         static object GetRow(ComboBox box, string label) => box.Items.Cast<object>().Single(item =>
@@ -424,8 +426,10 @@ internal static class PackagedWindow
         {
             Find<TabControl>(window, "Navigation").SelectedItem = Find<TabItem>(window, "HomeTab");
             Find<ComboBox>(window, "ModeInput").SelectedValue = PlaybackMode.Original;
-            Find<TextBox>(window, "SourceInput").Text = server.Address("hls-adaptive/master.m3u8");
-            Click(window, Find<Button>(window, "WatchButton"));
+            Find<ComboBox>(window, "QualityInput").SelectedValue = VideoQuality.Auto;
+            var source = Find<TextBox>(window, "SourceInput");
+            source.Text = server.Address("hls-adaptive/master.m3u8");
+            Click(window, watch);
             WaitUntil(window, () => panel.IsVisible && quality.Items.Count == 3 && audio.Items.Count == 3,
                 "Installed WPF did not offer Auto and two HLS resolutions and audio languages.");
             var low = GetRow(quality, "640×360");
@@ -449,6 +453,26 @@ internal static class PackagedWindow
                 Find<TextBlock>(window, "PlaybackStatus").Text == "Воспроизведение завершено",
                 "Installed WPF did not play the explicit audio rendition to completion.");
             Console.WriteLine("PASS installed WPF selected exact HLS resolution and audio before real mpv playback.");
+
+            source.Text = server.Address("hls-adaptive/master-single-audio.m3u8");
+            Click(window, choose);
+            WaitUntil(window, () => panel.IsVisible && quality.Items.Count == 3 && audio.Items.Count == 2,
+                "Installed WPF did not offer the manual chooser for an otherwise automatic stream.");
+            Check(!server.RequestedFiles.Any(file => file.StartsWith("/hls-adaptive/video-720-", StringComparison.Ordinal)),
+                "The manual chooser requested the default video before confirmation.");
+            Click(window, stop);
+            WaitUntil(window, () => WindowTask(window, "_playbackWork").IsCompleted,
+                "Cancelling the optional chooser did not end the pending playback.");
+            Click(window, watch);
+            WaitUntil(window, () => !panel.IsVisible && actual.Text.Contains("1280×720", StringComparison.Ordinal),
+                "Installed WPF did not start the highest single-audio HLS variation from the primary action.", seconds: 25);
+            WaitUntil(window, () => WindowTask(window, "_playbackWork").IsCompleted,
+                "Automatic adaptive playback did not complete.");
+            Check(server.RequestedFiles.Any(file => file.StartsWith("/hls-adaptive/video-720-", StringComparison.Ordinal)) &&
+                server.RequestedFiles.Any(file => file.StartsWith("/hls-adaptive/audio-en-", StringComparison.Ordinal)) &&
+                Find<TextBlock>(window, "PlaybackStatus").Text == "Воспроизведение завершено",
+                "Automatic playback did not fetch the best available video and the only declared audio.");
+            Console.WriteLine("PASS installed WPF quick-launched single-audio HLS and kept its manual chooser available.");
         }
         finally
         {

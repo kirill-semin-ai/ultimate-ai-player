@@ -14,6 +14,7 @@ public partial class MainWindow
     private string? _retrySource;
     private double _retryPosition;
     private QueueEpisode? _retryEpisode;
+    private bool _retryChooseStream;
 
     private void RecoverPlaybackClicked(object sender, RoutedEventArgs e)
     {
@@ -44,7 +45,7 @@ public partial class MainWindow
         if (_retrySource is null || SourceInput.Text.Trim() != _retrySource)
             return;
         Navigation.SelectedItem = HomeTab;
-        _playbackWork = PlayAsync(_retryPosition, _retryEpisode);
+        _playbackWork = PlayAsync(_retryPosition, _retryEpisode, _retryChooseStream);
     }
 
     // One repair per explicit playback request, shared by playlist inspection,
