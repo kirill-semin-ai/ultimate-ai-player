@@ -460,14 +460,20 @@ public sealed class UniversalLinkResolver
     internal static ResolveException ExtractorError(string stderr)
     {
         // Never expose child output; extractor errors may contain tokens and complete URLs.
-        var error = stderr.ToLowerInvariant();
+        // Earlier optional requests can fail without causing the terminal failure.
+        var lines = stderr.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+        var terminal = Array.FindLast(lines, line => line.StartsWith("ERROR:", StringComparison.OrdinalIgnoreCase));
+        var error = (terminal ?? stderr).ToLowerInvariant();
         var httpCode = Regex.Match(error, @"\bhttp(?:/\d(?:\.\d)?)?(?:\s+(?:error|status(?:\s+code)?))?[\s:]+([45][0-9]{2})\b");
         if (httpCode.Success && int.TryParse(httpCode.Groups[1].Value, out var code))
             return HttpError((HttpStatusCode)code);
         if (error.Contains("drm"))
             return new ResolveException(ResolveError.AccessDenied, "Источник сообщил, что поток защищён DRM.");
-        if (error.Contains("captcha") || error.Contains("confirm you") && error.Contains("bot"))
-            return new ResolveException(ResolveError.AccessDenied, "Источник требует проверки в браузере (CAPTCHA или проверка на автоматические запросы).");
+        if (error.Contains("captcha"))
+            return new ResolveException(ResolveError.AccessDenied, "Сайт запросил CAPTCHA. Откройте исходную страницу в браузере.");
+        if (error.Contains("confirm you") && error.Contains("bot"))
+            return new ResolveException(ResolveError.AccessDenied,
+                "Сайт потребовал проверку браузера при автоматическом запросе. Откройте исходную страницу в браузере.");
         if (error.Contains("not available in your country"))
             return new ResolveException(ResolveError.AccessDenied, "Источник сообщил о региональном ограничении доступности видео.");
         if (error.Contains("paywall") || error.Contains("members-only"))

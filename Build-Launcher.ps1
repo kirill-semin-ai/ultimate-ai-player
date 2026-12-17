@@ -75,7 +75,7 @@ try {
     $browser = Join-Path $package 'browser'
     $null = [IO.Directory]::CreateDirectory($browser)
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'browser/Register-BrowserHost.ps1') -Destination $browser
-    foreach ($file in @('BROWSER.md', 'RELEASING.md', 'SETUP.md')) {
+    foreach ($file in @('BROWSER.md', 'RELEASING.md', 'SETUP.md', 'COMPATIBILITY-051-FINAL.md', 'INSTALL-CANDIDATE.md', 'PUBLISHED-MSE.md')) {
         Copy-Item -LiteralPath (Join-Path $PSScriptRoot "docs/$file") -Destination $references
     }
     $dependencies = Get-Content -LiteralPath (Join-Path $app 'UltimateAIPlayer.deps.json') -Raw | ConvertFrom-Json -AsHashtable

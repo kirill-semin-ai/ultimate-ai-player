@@ -677,6 +677,23 @@ Add("Extractor diagnostic strips paths, URLs and secrets", () =>
     Check(UniversalLinkResolver.ExtractorError("Requested format is not available").Reason == ResolveError.NoFormats, "Unavailable format classification.");
     Check(UniversalLinkResolver.ExtractorError("Remote end closed connection").Reason == ResolveError.ServerUnreachable, "Interrupted connection classification.");
 });
+Add("Extractor diagnosis uses the final failure instead of warnings from earlier requests", () =>
+{
+    const string warning = "WARNING: An optional request got HTTP Error 403.\r\n";
+    var challenge = UniversalLinkResolver.ExtractorError(warning +
+        "ERROR: [youtube] Sign in to confirm you're not a bot.\r\n");
+    Check(challenge.Reason == ResolveError.AccessDenied &&
+          challenge.Message.Contains("проверку браузера", StringComparison.Ordinal) &&
+          !challenge.Message.Contains("403", StringComparison.Ordinal) &&
+          !challenge.Message.Contains("CAPTCHA", StringComparison.Ordinal),
+        "A warning masked a terminal browser check.");
+    var missing = UniversalLinkResolver.ExtractorError(
+        "WARNING: Optional authenticated clients can require login.\nERROR: HTTP Error 410: Gone");
+    Check(missing.Reason == ResolveError.HttpNotFound, "An authentication warning masked a removed video.");
+    var forbidden = UniversalLinkResolver.ExtractorError(
+        "WARNING: Signature solving failed.\nERROR: HTTP Error 403: Forbidden");
+    Check(forbidden.Reason == ResolveError.AccessDenied, "A final access refusal must remain terminal.");
+});
 Add("Update checksum parser accepts only a single official asset hash", () =>
 {
     var hash = new string('a', 64);

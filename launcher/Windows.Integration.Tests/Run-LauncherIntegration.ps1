@@ -138,7 +138,7 @@ $desktopBenchmarkExit = $LASTEXITCODE
 $projectFile = Join-Path $PSScriptRoot 'UltimateAiPlayer.Playback.Tests.csproj'
 # The WPF acceptance host loads the packaged assembly into the same context
 # as its project references. Their assembly versions must match the package.
-$testVersion = $env:UAI_CI_VERSION ?? '0.4.1'
+$testVersion = $env:UAI_CI_VERSION ?? '0.5.1'
 # The visible-window test exercises WM_CLOSE and physical monitor selection on a hosted
 # runner. Use the Windows software D3D device in the extracted test copy for that window.
 $config = Join-Path $players[0].Directory.FullName 'portable_config/mpv.conf'
