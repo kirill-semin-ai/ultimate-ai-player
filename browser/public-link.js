@@ -21,6 +21,15 @@ function uaiCredentialQuery(key, value) {
         key.length > 80 || /token|auth|session|password|passwd|cookie|credential|secret|signature|api.?key|^x-(?:amz|goog)-|^(?:sig|exp|expires?|policy|key|hdnea|hdnts|jwt|code)$/iu.test(key);
 }
 
+function uaiEmbedQuery(key, value) {
+    // These describe the embedded player UI or start position. They are never
+    // accepted as extra parameters on a media URL handed to the native host.
+    return /^(?:autoplay|mute|muted|loop|controls|playsinline|rel|showinfo)$/iu.test(key) &&
+        /^(?:0|1|true|false)$/iu.test(value) ||
+        /^(?:start|end|t)$/iu.test(key) && /^\d{1,6}s?$/iu.test(value) ||
+        key === "feature" && /^(?:oembed|embed)$/u.test(value);
+}
+
 // Runs in the extension and in an isolated world for a single user gesture.
 // The launcher's DNS, redirect and connection checks still apply to each request.
 function uaiValidatedPublicUrl(value, media) {
@@ -43,7 +52,7 @@ function uaiValidatedPublicUrl(value, media) {
             if (media) {
                 const numeric = /^(?:id|video_id|height|width|quality|itag)$/iu.test(key) && /^\d{1,15}$/u.test(val);
                 const format = /^(?:format|fmt)$/iu.test(key) && /^(?:mp4|mkv|webm|hls|m3u8|dash|mpd)$/iu.test(val);
-                if (!numeric && !format) return null;
+                if (!numeric && !format && (media !== "embed" || !uaiEmbedQuery(key, val))) return null;
             }
         }
         return url;
@@ -72,7 +81,7 @@ function uaiPublishedMediaUrl(value) {
 // No launcher DNS check precedes it: exclude IP literals altogether and use
 // the same conservative query/credential filter as for discovered media.
 function uaiPublicEmbedUrl(value) {
-    const url = uaiValidatedPublicUrl(value, true);
+    const url = uaiValidatedPublicUrl(value, "embed");
     if (!url) return null;
     const host = url.hostname;
     if (host.startsWith("[") || /^\d+(?:\.\d+){3}$/u.test(host) || url.href.length > 8192) return null;

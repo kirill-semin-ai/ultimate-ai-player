@@ -417,6 +417,54 @@ internal static class PlaybackConvenience
         }
     }
 
+    internal static async Task VerifyDashSeekRecoveryAsync(string data, PlayerSettings settings, string assets)
+    {
+        const string held = "dash-adaptive/chunk-stream0-00006.m4s";
+        using var server = new MediaFixtureServer(assets, dashSeekSegment: held);
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(28));
+        var token = deadline.Token;
+        var policy = new NetworkAddressPolicy(IPAddress.IsLoopback);
+        var connected = new TaskCompletionSource<MpvIpc>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var events = new ConcurrentQueue<string>();
+        var test = new PlaybackTestOptions(DataDirectory: data, Headless: true, ObserveEvent: events.Enqueue,
+            Connected: ipc => connected.TrySetResult(ipc), DashSeekTimeout: TimeSpan.FromSeconds(2.5));
+        var app = new PlayerApplication(new UniversalLinkResolver(policy, executableLookup: (_, _) => null),
+            _ => new GuardedMediaProxy(policy), test);
+        var updates = new ProgressLog();
+        var playing = app.PlayAsync(new PlaybackRequest(server.Address("dash-adaptive/stream.mpd"), settings),
+            updates, token, chooseAdaptive: (catalog, _) =>
+            {
+                var preferred = catalog.Video.Single(video => video.Height == 720);
+                return Task.FromResult(new AdaptiveSelection(preferred.Id, preferred.Audio[0].Id));
+            });
+        try
+        {
+            await updates.WaitForAsync(update => update.Started && update.PositionSeconds is > 0.3 and < 3, playing, token);
+            var ipc = await connected.Task.WaitAsync(token);
+            await ipc.SendAsync(token, "seek", 5.2, "absolute+exact");
+            var recovery = await updates.WaitForAsync(update =>
+                update.Status.StartsWith("Восстановление соединения", StringComparison.Ordinal), playing, token);
+            Program.Check(events.Contains("media.dash-seek.stalled") && recovery.PositionSeconds is >= 5 and <= 6 &&
+                server.WasRequested(held), "The DASH seek stall or its observed target was not retained.");
+            server.ReleaseDashSegment();
+
+            await updates.WaitForAsync(update => update.Started && update.PositionSeconds > 5.4, playing, token);
+            Program.Check((await playing).Kind == PlaybackEndKind.NaturalEnd &&
+                events.Count(item => item == "media.dash-seek.stalled") == 1 &&
+                server.Downloads(held) >= 2 && !server.RequestedFiles.Any(path =>
+                    path.StartsWith("/dash-adaptive/chunk-stream1-", StringComparison.Ordinal) ||
+                    path.StartsWith("/dash-adaptive/chunk-stream3-", StringComparison.Ordinal)),
+                "Recovery did not resume the same selected DASH video/audio or performed repeated retries.");
+            Console.WriteLine("PASS stalled DASH seek recovered at the requested position using the selected video and audio.");
+        }
+        finally
+        {
+            server.ReleaseDashSegment();
+            await deadline.CancelAsync();
+            try { await playing; } catch (OperationCanceledException) when (token.IsCancellationRequested) { }
+        }
+    }
+
     internal static async Task VerifyDeferredSubtitlePlaybackAsync(string data, PlayerSettings settings, MediaFixtureServer server)
     {
         const string caption = MediaFixtureServer.DeferredCaption;

@@ -26,6 +26,8 @@ internal sealed class MediaFixtureServer : IDisposable
     public const string DeferredCaption = "dash-adaptive/lazy-fr.vtt";
     public const string PublisherPlan = "publisher.uap-mse.json";
     private readonly TaskCompletionSource _captionResponse = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    private readonly TaskCompletionSource _dashResponse = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    private readonly string? _dashSeekSegment;
 
     private readonly TcpListener _listener = new(IPAddress.Loopback, 0);
     private readonly CancellationTokenSource _lifetime = new();
@@ -49,14 +51,16 @@ internal sealed class MediaFixtureServer : IDisposable
 
     public bool WasRequested(string file) => _attempted.ContainsKey("/" + file);
     public void ReleaseCaption() => _captionResponse.TrySetResult();
+    public void ReleaseDashSegment() => _dashResponse.TrySetResult();
     public X509ChainPolicy PublisherTrust => LoopbackTls.Chain(_tls!.Root);
 
     public int Downloads(string file, bool rangesOnly = false) =>
         _downloads.Count(item => item.Path == "/" + file && (!rangesOnly || item.Range));
 
     public MediaFixtureServer(string assets, string? rateLimitedMedia = null, bool publisherTls = false,
-        int? corruptPublisherPart = null)
+        int? corruptPublisherPart = null, string? dashSeekSegment = null)
     {
+        _dashSeekSegment = dashSeekSegment is null ? null : "/" + dashSeekSegment;
         _rateLimitedMedia = rateLimitedMedia is null ? null : "/" + rateLimitedMedia;
         _files = Directory.EnumerateFiles(assets, "*", SearchOption.AllDirectories)
             .ToDictionary(file => "/" + Path.GetRelativePath(assets, file).Replace('\\', '/'), File.ReadAllBytes);
@@ -178,6 +182,8 @@ internal sealed class MediaFixtureServer : IDisposable
                     _downloads.Enqueue((path, range is not null));
                     if (path == "/" + DeferredCaption)
                         await _captionResponse.Task.WaitAsync(cancellationToken);
+                    if (path == _dashSeekSegment)
+                        await _dashResponse.Task.WaitAsync(cancellationToken);
                 }
                 if (path == "/" + RefusedVariant)
                 {

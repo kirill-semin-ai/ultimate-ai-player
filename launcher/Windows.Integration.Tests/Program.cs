@@ -241,6 +241,8 @@ internal static class Program
             PlaybackConvenience.VerifyWindowOrProcessExitAsync(sessions, settings, fixture, crash: true));
         await RunCase("Buffered and unbuffered HTTP seeks", () =>
             PlaybackConvenience.VerifyHttpSeeksAsync(sessions, settings, server));
+        await RunCase("DASH seek stall resumes the selected tracks", () =>
+            PlaybackConvenience.VerifyDashSeekRecoveryAsync(sessions, settings, Path.GetDirectoryName(fixture)!));
         var recoveryFixture = Path.Combine(Path.GetDirectoryName(fixture)!, "recovery-fixture.mp4");
         await RunCase("Native media variant fallback preserves HTTP access refusals", () =>
             PlaybackConvenience.VerifyMissingVariantFallbackAsync(sessions, settings, Path.GetDirectoryName(fixture)!));

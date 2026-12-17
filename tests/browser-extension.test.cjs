@@ -53,7 +53,7 @@ test("both MV3 packages use a user-activated popup with no standing tab or host 
         assert.equal(manifest.host_permissions, undefined);
         assert.equal(manifest.content_scripts, undefined);
         assert.deepEqual(manifest.optional_host_permissions,
-            browser === "chromium" ? ["https://archive.org:443/*"] : undefined);
+            browser === "chromium" ? ["https://archive.org:443/*", "https://video.blender.org:443/*"] : undefined);
         assert.equal(manifest.optional_permissions, undefined);
     }
 });
@@ -371,9 +371,9 @@ test("unsafe iframe declarations and opaque, private, numeric or credential-bear
     assert.equal(world.uaiPublicEmbedUrl("https://134744072/embed"), null);
 });
 
-function chooser(tabUrl = "https://media.example/watch?v=1", embedded = false) {
+function chooser(tabUrl = "https://media.example/watch?v=1", embedded = false, scopeHost = "archive.org") {
     const sent = [], opened = [], elements = new Map();
-    const scopePattern = "https://archive.org:443/*";
+    const scopePattern = `https://${scopeHost}:443/*`;
     const element = id => {
         if (!elements.has(id)) elements.set(id, {
             disabled: true, selectedIndex: -1, options: [], textContent: "",
@@ -398,17 +398,14 @@ function chooser(tabUrl = "https://media.example/watch?v=1", embedded = false) {
         granted: false,
         willGrant: true,
         nestedFrame: { documentId: "inside-1", frameId: 7, result: true },
-        nestedDeclaredUrl: "https://archive.org/embed/Sintel",
+        nestedDeclaredUrl: `https://${scopeHost}/embed/episode`,
         nestedVideo: { kind: "video", url: "https://media.example/from-embed.mp4", playing: true },
         nestedReads: 0,
         discoveryProbes: 0,
         beforeInspect: null
     };
     const chrome = {
-        tabs: {
-            query: async () => [{...state.tab}],
-            create: async details => { opened.push({...details}); }
-        },
+        tabs: { query: async () => [{...state.tab}] },
         scripting: { executeScript: async details => {
             state.inspectCount++;
             assert.equal(details.target.tabId, 8);
@@ -455,6 +452,14 @@ function chooser(tabUrl = "https://media.example/watch?v=1", embedded = false) {
             }
         } : undefined,
         runtime: { getManifest: () => embedded ? { optional_host_permissions: [scopePattern] } : {},
+            sendMessage: async message => {
+                if (message.type === "consume-embed-check") return { recognized: !!state.openedEmbed };
+                assert.equal(message.type, "open-embed-check");
+                assert.equal(message.tabId, state.tab.id);
+                assert.equal(message.sourceUrl, state.tab.url);
+                opened.push({ url: message.url, active: true });
+                return { opened: true };
+            },
             sendNativeMessage: async (host, message) => {
             assert.equal(host, "org.kirill_semin_ai.ultimate_ai_player");
             sent.push({...message}); return { accepted: true };
@@ -811,4 +816,149 @@ test("unknown hosts, explicit nonstandard ports, failed probe and ambiguous resu
         assert.equal(element("open-embed").disabled, false);
     }
     assert.deepEqual(sent, []);
+});
+
+
+
+test("standard player presentation parameters do not widen the transferable media URL policy", () => {
+    const world = vm.createContext({ URL, URLSearchParams });
+    load(world, "public-link.js");
+    const plain = "https://video.example/embed/watch.mp4";
+    const presentation = plain + "?autoplay=1&muted=false&start=21&end=50s&feature=oembed";
+    assert.equal(world.uaiPublicEmbedUrl(presentation + "#/episode/7"), presentation + "#/episode/7");
+    assert.equal(world.uaiPublicUrl(plain, true), plain);
+    assert.equal(world.uaiPublicUrl(presentation, true), null);
+    assert.equal(world.uaiPublishedMediaUrl(presentation), null);
+    for (const query of ["autoplay=abc", "feature=other", "start=1234567", "autoplay=1&token=hidden",
+        "autoplay=https%3A%2F%2Fprivate.local", "start=7&unknown=1"])
+        assert.equal(world.uaiPublicEmbedUrl(plain + "?" + query), null, query);
+});
+
+test("labeled public player declarations may be offered without fullscreen but context-bound frames stay excluded", () => {
+    const labeled = "https://embed.example/show?controls=1";
+    const conventional = "https://different.example/videos/embed/episode";
+    const restricted = "https://restricted.example/player/episode";
+    const result = inspectPage(page([], [
+        frame({src:labeled, title:"Видеоплеер сериала"}),
+        frame({src:conventional}),
+        frame({src:restricted, title:"Video player", allow:"fullscreen 'none'"}),
+        frame({src:"https://ads.example/banner", title:"Advertisement"}),
+        frame({src:"blob:https://opaque.example/private", title:"Video"})
+    ]));
+    assert.deepEqual(Array.from(result.embeds, item => item.url), [labeled, conventional]);
+    assert.deepEqual(Array.from(result.videos), []);
+    for (const attrs of [{ sandbox:"allow-same-origin" }, { srcdoc:"" }, { credentialless:"" },
+        { csp:"default-src 'none'" }, { privatetoken:"" }]) {
+        assert.equal(inspectPage(page([], [frame({src:conventional, ...attrs})])).embeds.length, 0);
+        const child = page([], [frame({src:conventional})]);
+        assert.equal(inspectPage(page([], [frame(attrs, {contentDocument:child})])).embeds.length, 0);
+    }
+});
+
+function embedWorker() {
+    const extensionId = "test-extension";
+    const extensionOrigin = "chrome-extension://" + extensionId;
+    const sourceUrl = "https://media.example/watch";
+    const sender = { id:extensionId, url:extensionOrigin + "/popup.html" };
+    const tabs = new Map([[8, { id:8, url:sourceUrl, active:true, windowId:3 }]]);
+    const opened = [];
+    let now = 0;
+    let handler;
+    const chrome = {
+        runtime: {
+            id:extensionId,
+            getURL: name => extensionOrigin + "/" + name,
+            onInstalled: { addListener() {} },
+            onMessage: { addListener(listener) { handler = listener; } }
+        },
+        contextMenus: { onClicked: { addListener() {} } },
+        tabs: {
+            async get(id) { return { ...tabs.get(id) }; },
+            async create(details) {
+                opened.push({ ...details });
+                const tab = { ...details, id:8 + opened.length };
+                tabs.set(tab.id, tab);
+                return { ...tab };
+            }
+        }
+    };
+    const world = vm.createContext({ URL, URLSearchParams, chrome, Date:{ now:() => now } });
+    for (const file of ["public-link.js", "handoff.js", "background.js"]) load(world, file);
+    const send = (message, origin = sender) => new Promise(resolve => {
+        if (handler(message, origin, resolve) !== true) resolve(undefined);
+    });
+    return { send, sender, opened, tabs, advance: delay => { now += delay; } };
+}
+
+test("iframe review is launched by the popup only and its context applies once to the exact active child tab", async () => {
+    const worker = embedWorker();
+    const url = "https://different.example/videos/embed/episode?controls=1#/episode/42";
+    const open = { type:"open-embed-check", url, tabId:8, sourceUrl:"https://media.example/watch" };
+    for (const sender of [{ ...worker.sender, id:"another-extension" },
+        { ...worker.sender, url:"https://media.example/watch" },
+        { ...worker.sender, url:"chrome-extension://test-extension/popup.html?other" }]) {
+        assert.equal(await worker.send(open, sender), undefined);
+    }
+    assert.equal(worker.opened.length, 0);
+
+    const mainTab = worker.tabs.get(8);
+    mainTab.active = false;
+    assert.equal((await worker.send(open)).opened, false);
+    mainTab.active = true;
+    mainTab.pendingUrl = "https://other.example/new";
+    assert.equal((await worker.send(open)).opened, false);
+    delete mainTab.pendingUrl;
+    for (const changed of [open.sourceUrl + "#episode/3", "https://another.example/watch"]) {
+        mainTab.url = changed;
+        assert.equal((await worker.send(open)).opened, false);
+    }
+    mainTab.url = open.sourceUrl;
+    assert.equal((await worker.send({ ...open, url:url + "?password=private" })).opened, false);
+    assert.equal(worker.opened.length, 0);
+
+    assert.equal((await worker.send(open)).opened, true);
+    assert.deepEqual(worker.opened[0], { url, active:true, windowId:3 });
+    const check = { type:"consume-embed-check", tabId:9 };
+    assert.equal((await worker.send({ ...check, tabId:8 })).recognized, false);
+    assert.equal((await worker.send(check, { ...worker.sender, url:"https://different.example" })), undefined);
+    assert.equal((await worker.send(check)).recognized, true);
+    assert.equal((await worker.send(check)).recognized, false);
+});
+
+test("changed fragment, redirect, inactivity, pending navigation, and expiry invalidate iframe review context", async () => {
+    const url = "https://different.example/embed/episode#/episode/42";
+    const open = { type:"open-embed-check", url, tabId:8, sourceUrl:"https://media.example/watch" };
+    const check = { type:"consume-embed-check", tabId:9 };
+    for (const mutate of [
+        worker => { worker.tabs.get(9).url = url.replace(/42$/, "43"); },
+        worker => { worker.tabs.get(9).url = "https://another.example/embed"; },
+        worker => { worker.tabs.get(9).active = false; },
+        worker => { worker.tabs.get(9).pendingUrl = "https://another.example/embed"; },
+        worker => { worker.advance(60_000); }
+    ]) {
+        const worker = embedWorker();
+        assert.equal((await worker.send(open)).opened, true);
+        mutate(worker);
+        assert.equal((await worker.send(check)).recognized, false);
+        worker.tabs.set(9, { url, active:true });
+        assert.equal((await worker.send(check)).recognized, false);
+    }
+});
+
+test("the approved Blender origin independently requires explicit consent and sends only the selected public media", async () => {
+    const { state, sent, opened, element, world, ready } = chooser(undefined, true, "video.blender.org");
+    await ready;
+    state.embeds = [{ kind:"embed", url:state.nestedDeclaredUrl, scope:{ index:2, binding:"unique" } }];
+    await world.refreshEntries();
+    element("videos").selectedIndex = 2;
+    assert.equal(state.nestedReads, 0);
+    assert.deepEqual(state.requested, []);
+    assert.deepEqual(sent, []);
+    await world.inspectSelectedEmbed();
+    assert.deepEqual(state.requested, ["https://video.blender.org:443/*"]);
+    assert.equal(state.nestedReads, 1);
+    assert.deepEqual(sent, []);
+    assert.deepEqual(opened, []);
+    await world.openSelection("video");
+    assert.deepEqual(sent, [{ url:state.nestedVideo.url }]);
 });

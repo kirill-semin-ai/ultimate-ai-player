@@ -62,7 +62,8 @@
         }
     }
 
-    function permitsFullscreen(frame, targetOrigin) {
+    function hasPlayerDeclaration(frame, target) {
+        const { origin, pathname } = new URL(target);
         const directives = (frame.getAttribute("allow") || "").split(";")
             .map(directive => directive.trim().toLowerCase().split(/\s+/u))
             .filter(parts => parts[0] === "fullscreen");
@@ -70,9 +71,16 @@
             if (directives.length !== 1) return false;
             const [, ...origins] = directives[0];
             return !origins.includes("'none'") && (!origins.length ||
-                origins.includes("'src'") || origins.includes("*") || origins.includes(targetOrigin));
+                origins.includes("'src'") || origins.includes("*") || origins.includes(origin));
         }
-        return frame.hasAttribute("allowfullscreen");
+        if (frame.hasAttribute("allowfullscreen")) return true;
+        const label = (frame.getAttribute("title") || frame.getAttribute("aria-label") || "").slice(0, 160);
+        return /(?:^|[^\p{L}\p{N}])(?:video|media\s*player|html5\s*player|видео|видеоплеер)(?:$|[^\p{L}\p{N}])/iu.test(label) ||
+            /(?:^|\/)(?:embed|player)(?:\/|$)/iu.test(pathname);
+    }
+
+    function hasContextRestrictions(frame) {
+        return ["sandbox", "srcdoc", "credentialless", "csp", "privatetoken"].some(name => frame.hasAttribute(name));
     }
 
     function embedDeclaration(frame, doc, allowLazy = true) {
@@ -190,8 +198,7 @@
             const frameVisible = visible && visibleFrame(frame, doc);
             // Never propose a standalone browser navigation out of a sandboxed
             // or inline srcdoc branch, even if its DOM is same-origin accessible.
-            const frameNavigationAllowed = embedNavigationAllowed &&
-                !frame.hasAttribute("sandbox") && !frame.hasAttribute("srcdoc");
+            const frameNavigationAllowed = embedNavigationAllowed && !hasContextRestrictions(frame);
             let child = null;
             try {
                 child = frame.contentDocument;
@@ -211,7 +218,7 @@
                 const url = embedDeclaration(frame, doc);
                 if (!url || embedUrls.has(url)) continue;
                 const origin = new URL(url).origin;
-                if (origin === new URL(doc.URL).origin || !permitsFullscreen(frame, origin)) continue;
+                if (origin === new URL(doc.URL).origin || !hasPlayerDeclaration(frame, url)) continue;
                 embedUrls.add(url);
                 const scope = frameScope(frame, doc, frames, url);
                 embeds.push({ kind: "embed", url, ...(scope && { scope }) });

@@ -8,6 +8,7 @@ namespace UltimateAiPlayer.App;
 
 internal sealed partial class PlayerSession
 {
+    private static readonly TimeSpan NetworkStallTimeout = TimeSpan.FromSeconds(20);
     private const string RemoteProtocols = "http,https,tcp,tls,httpproxy,crypto";
     private const string FixPlayer = "Проверьте версию mpv-AnimeJaNai и сведения диагностического отчёта.";
     private const string TrySource = "Откройте файл или исходную страницу вручную и проверьте доступ к видео.";
@@ -115,6 +116,11 @@ internal sealed partial class PlayerSession
             if (stage == "lua.startup")
                 return Failed("LUA_READY_TIMEOUT", nameof(TimeoutException), "Сценарий защиты сеанса не сообщил о готовности.", FixPlayer, "load-script");
             return Failed("IPC_CONNECT_TIMEOUT", nameof(TimeoutException), "Плеер не открыл локальный канал управления вовремя.", FixPlayer);
+        }
+        catch (MpvLinkException ex) when (ex.TimedOut && state.PendingDashSeek && !state.UserPaused && ExitedWith(process) is null)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            return DashSeekFailure(state);
         }
         catch (Exception ex) when (ex is IOException or MpvCommandException)
         {
@@ -408,6 +414,14 @@ internal sealed partial class PlayerSession
                     case "seek":
                         adaptivePlayback?.ResetWindow();
                         adaptiveCinema?.InvalidateObservation();
+                        if (state.Loaded && candidate.Adaptive?.Kind == AdaptiveManifestKind.Dash)
+                        {
+                            state.PendingDashSeek = true;
+                            state.Buffering = null;
+                        }
+                        break;
+                    case "playback-restart":
+                        state.PendingDashSeek = false;
                         break;
                     case "start-file":
                         adaptiveCinema?.InvalidateObservation();
@@ -488,16 +502,24 @@ internal sealed partial class PlayerSession
 
             if (state.Loaded)
             {
-                var observation = await MpvObservation.ReadAsync(ipc, cancellationToken, adaptivePlayback is not null, deferred);
+                var observation = await MpvObservation.ReadAsync(ipc, cancellationToken, adaptivePlayback is not null,
+                    deferred, monitorSeek: state.PendingDashSeek);
                 state.Position = observation.Position ?? state.Position;
                 state.Duration = observation.Duration ?? state.Duration;
                 state.Seekable = observation.Seekable ?? state.Seekable;
-                if (!media.IsLocal && observation.PausedForCache && !observation.UserPaused)
+                state.UserPaused = observation.UserPaused;
+                var waitingForDashSeek = state.PendingDashSeek && observation.Seeking;
+                if (!media.IsLocal && !observation.UserPaused && (observation.PausedForCache || waitingForDashSeek))
                 {
                     state.Buffering ??= Stopwatch.StartNew();
-                    if (state.Buffering.Elapsed > TimeSpan.FromSeconds(20))
+                    var limit = waitingForDashSeek ? test?.DashSeekTimeout ?? NetworkStallTimeout : NetworkStallTimeout;
+                    if (state.Buffering.Elapsed >= limit)
+                    {
+                        if (waitingForDashSeek)
+                            return DashSeekFailure(state);
                         return state.Failed(Failure("MPV_NETWORK_STALL", "media.playback", nameof(TimeoutException),
                             "Плеер долго ожидает данные интернет-потока.", TrySource), canRecover: true);
+                    }
                 }
                 else
                     state.Buffering = null;
@@ -656,6 +678,13 @@ internal sealed partial class PlayerSession
                                       error is OperationCanceledException && cancellationToken.IsCancellationRequested) { }
     }
 
+    private PlaybackResult DashSeekFailure(RunState state)
+    {
+        Trace("media.dash-seek.stalled");
+        return state.Failed(Failure("MPV_DASH_SEEK_STALL", "media.playback", nameof(TimeoutException),
+            "Плеер долго не может возобновить DASH после перемотки.", TrySource), canRecover: true);
+    }
+
     private sealed class EarlyProcessExitException : Exception;
     private sealed class RunState(double position, bool seekable)
     {
@@ -664,6 +693,8 @@ internal sealed partial class PlayerSession
         public double? Duration;
         public bool Seekable = seekable;
         public Stopwatch? Buffering;
+        public bool PendingDashSeek;
+        public bool UserPaused;
         public IDisposable? TrackConnection;
 
         public PlaybackResult Completed(PlaybackEndKind kind = PlaybackEndKind.Stopped) =>

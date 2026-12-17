@@ -359,4 +359,4 @@ internal sealed partial class PlayerSession : IDisposable
 
 internal sealed record PlaybackTestOptions(string? DataDirectory = null, bool Headless = false,
     bool AllowNativeUnix = false, Action<string>? ObserveEvent = null, bool PreferNative = false,
-    Action<MpvIpc>? Connected = null);
+    Action<MpvIpc>? Connected = null, TimeSpan? DashSeekTimeout = null);

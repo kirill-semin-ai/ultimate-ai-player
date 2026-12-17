@@ -5,6 +5,7 @@ const refresh = document.getElementById("refresh");
 const openVideo = document.getElementById("open-video");
 const openPublished = document.getElementById("open-published");
 const openEmbed = document.getElementById("open-embed");
+const embedNote = document.getElementById("embed-check-note");
 const inspectEmbed = document.getElementById("inspect-embed");
 const revokeAccess = document.getElementById("revoke-frame-access");
 const openPage = document.getElementById("open-page");
@@ -26,6 +27,7 @@ let scopedEmbed = null;
 let grantedScopes = [];
 let discoverTimer;
 let attempts = 0;
+let openedEmbed = false;
 const supportedPlayerPermissions = extension.runtime.getManifest?.().optional_host_permissions ?? [];
 function supportedFramePermission(entry) {
     if (!extension.permissions || !supportedPlayerPermissions.length) return null;
@@ -47,6 +49,8 @@ function updateButtons() {
     openPublished.disabled = busy || !pageUrl || entry?.kind !== "published" || !entry?.url;
     openPublished.hidden = entry?.kind !== "published";
     openEmbed.disabled = busy || !pageUrl || entry?.kind !== "embed" || !entry?.url;
+    embedNote.hidden = entry?.kind !== "embed" && !openedEmbed;
+    if (openedEmbed) embedNote.textContent = "Проверяется вкладка встроенного плеера. Для неё действует временный доступ Brave.";
     const framePermission = supportedFramePermission(entry);
     inspectEmbed.hidden = !framePermission;
     inspectEmbed.disabled = busy || !pageUrl || !framePermission;
@@ -108,6 +112,7 @@ function invalidatePage() {
     rawPageUrl = null;
     documentId = undefined;
     scopedEmbed = null;
+    openedEmbed = false;
     stopDiscovery();
     entries = [];
     list.replaceChildren();
@@ -183,7 +188,7 @@ function describeSelection(hiddenFrames = false) {
     if (entry?.kind === "embed") {
         statusLine.textContent = supportedFramePermission(entry)
             ? "Браузер может запросить доступ к этому HTTPS-сайту. Разрешение действует до отзыва. Расширение проверяет выбранный кадр на текущей вкладке."
-            : "Проверьте этот плеер отдельно в браузере. Открытие страницы не гарантирует, что видео доступно для передачи.";
+            : "Откройте плеер в отдельной вкладке и нажмите в ней значок расширения. Если плеер работает только внутри сайта, продолжите просмотр там.";
     } else if (entry?.kind === "published") {
         statusLine.textContent = /\.uap-mse\.json$/iu.test(new URL(entry.url).pathname)
             ? "Страница предоставила список открытых фрагментов. Плеер проверит их перед воспроизведением. При отказе можно вернуться к этой вкладке."
@@ -246,6 +251,14 @@ async function refreshEntries(initial = false, automatic = false) {
             tabId = tab.id;
             rawPageUrl = tab.url;
             pageUrl = uaiPublicUrl(rawPageUrl);
+            if (pageUrl) {
+                try {
+                    const reply = await extension.runtime.sendMessage({ type: "consume-embed-check", tabId });
+                    openedEmbed = reply?.recognized === true;
+                } catch {
+                    // The ordinary activeTab chooser works without the in-memory note.
+                }
+            }
             await updatePermissions();
         }
         if (!await isCurrentPage()) {
@@ -367,8 +380,10 @@ async function openSelection(kind) {
             }
         }
         if (kind === "embed") {
-            await extension.tabs.create({ url, active: true });
-            statusLine.textContent = "Встроенная страница открыта в браузере. Если на ней доступно видео, откройте расширение на новой вкладке.";
+            const created = await extension.runtime.sendMessage({ type: "open-embed-check", url, tabId, sourceUrl: rawPageUrl });
+            statusLine.textContent = created?.opened
+                ? "Откройте меню Ultimate AI Player в новой вкладке."
+                : "Не удалось открыть встроенный плеер. Продолжите просмотр в исходной вкладке.";
         } else {
             statusLine.textContent = await sendLink(url, tabId, kind === "video" || kind === "published")
                 ? "Адрес передан. В Ultimate AI Player подтвердите открытие и нажмите «Смотреть»."
