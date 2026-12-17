@@ -1,12 +1,12 @@
 # Ultimate AI Player 0.5.1 · Universal Mode
 
-**[Официальные выпуски Windows](https://github.com/kirill-semin-ai/ultimate-ai-player/releases)** · [Текущий опубликованный Pre-release 0.5.0](https://github.com/kirill-semin-ai/ultimate-ai-player/releases/tag/v0.5.0) · [English](README.en.md)
+**[Скачать 0.5.1 Pre-release для Windows](https://github.com/kirill-semin-ai/ultimate-ai-player/releases/tag/v0.5.1)** · [Все выпуски](https://github.com/kirill-semin-ai/ultimate-ai-player/releases) · [English](README.en.md)
 
-## Кандидат 0.5.1
+## Просмотр видео
 
 На вкладке **Главная** вставьте общедоступную ссылку на видео или страницу и нажмите **Смотреть**. Для подходящего SDR-видео автоматический режим использует CinemaBalanced. Для аниме можно выбрать профиль 3:2. Варианты серии и источника появляются, когда их удалось обнаружить. Кнопка **Качество и звук…** открывает ручной выбор у поддерживаемых HLS/DASH-потоков. Доступные дорожки можно менять во время просмотра.
 
-Если страница выбирает источник только в браузере, откройте нужное видео в Brave и выберите его в расширении Ultimate AI Player. Для MediaSource сайт может опубликовать анонимно доступный HTTPS-манифест с открытыми фрагментами. Если такой источник недоступен, продолжите просмотр на исходной вкладке. [Порядок приёмки и установки кандидата](docs/INSTALL-CANDIDATE.md) · [Инструкция Brave](docs/BROWSER.md)
+Если страница выбирает источник только в браузере, откройте нужное видео в Brave и выберите его в расширении Ultimate AI Player. Для MediaSource сайт может опубликовать анонимно доступный HTTPS-манифест с открытыми фрагментами. Если такой источник недоступен, продолжите просмотр на исходной вкладке. [Инструкция Brave](docs/BROWSER.md) · [Требования к источникам MediaSource](docs/PUBLISHED-MSE.md)
 
 Ultimate AI Player — Windows-плеер для AI-апскейлинга и интерполяции кадров на базе mpv-AnimeJaNai. Поддержка зависит от конкретного видео, маршрута запуска и условий доступа сайта. [Проверенные сценарии и ограничения](docs/COMPATIBILITY-051-FINAL.md)
 
@@ -23,7 +23,7 @@ Ultimate AI Player — Windows-плеер для AI-апскейлинга и и
 
 ## Установка за три шага
 
-1. После публикации 0.5.1 скачайте `Ultimate-AI-Player-0.5.1-Setup-win-x64.exe` и `SHA256SUMS.txt` из одного [официального выпуска](https://github.com/kirill-semin-ai/ultimate-ai-player/releases). Сверьте SHA-256 EXE.
+1. Скачайте `Ultimate-AI-Player-0.5.1-Setup-win-x64.exe` и `SHA256SUMS.txt` из [официального Pre-release 0.5.1](https://github.com/kirill-semin-ai/ultimate-ai-player/releases/tag/v0.5.1). Сверьте SHA-256 EXE.
 2. Запустите EXE, выберите язык и папку, затем нажмите **Установить**. Установщик содержит файлы лаунчера и показывает, какие компоненты ещё нужно скачать.
 3. Нажмите **Открыть плеер**. На вкладке **Главная** выберите файл или вставьте поддерживаемую ссылку и нажмите **Смотреть**.
 

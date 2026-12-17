@@ -1,12 +1,12 @@
 # Ultimate AI Player 0.5.1 · Universal Mode
 
-**[Official Windows releases](https://github.com/kirill-semin-ai/ultimate-ai-player/releases)** · [Current published Pre-release 0.5.0](https://github.com/kirill-semin-ai/ultimate-ai-player/releases/tag/v0.5.0) · [Русский](README.md)
+**[Download 0.5.1 Pre-release for Windows](https://github.com/kirill-semin-ai/ultimate-ai-player/releases/tag/v0.5.1)** · [All releases](https://github.com/kirill-semin-ai/ultimate-ai-player/releases) · [Русский](README.md)
 
-## 0.5.1 candidate
+## Watch a video
 
 On **Home**, paste a public video or page URL and select **Watch**. Automatic mode uses CinemaBalanced for eligible SDR video. Select the Anime AI profile for 3:2 anime playback. Episode and source choices appear when the player can discover them. **Quality and audio** opens the stream picker for supported HLS and DASH sources. You can change available tracks during playback.
 
-For a page that chooses its video in the browser, start the video in Brave and select it in the Ultimate AI Player extension. A cooperating MediaSource page can offer an anonymously accessible HTTPS manifest with clear fragments. If the page offers no usable source, continue playback in the original tab. [Candidate installation and verification](docs/INSTALL-CANDIDATE.md) · [MediaSource publishing contract](docs/PUBLISHED-MSE.md)
+For a page that chooses its video in the browser, start the video in Brave and select it in the Ultimate AI Player extension. A cooperating MediaSource page can offer an anonymously accessible HTTPS manifest with clear fragments. If the page offers no usable source, continue playback in the original tab. [Brave setup](docs/BROWSER.md) · [MediaSource publishing contract](docs/PUBLISHED-MSE.md)
 
 Ultimate AI Player is a Windows player for real-time AI upscaling and frame interpolation, built on mpv-AnimeJaNai. Compatibility depends on the video, playback route and the site's access rules. [Verified scenarios and limitations](docs/COMPATIBILITY-051-FINAL.md)
 
@@ -23,7 +23,7 @@ Original playback does not require a flagship GPU. Performance depends on the so
 
 ## Install in three steps
 
-1. After 0.5.1 is published, download `Ultimate-AI-Player-0.5.1-Setup-win-x64.exe` and `SHA256SUMS.txt` from the same [official release](https://github.com/kirill-semin-ai/ultimate-ai-player/releases). Verify the EXE's SHA-256.
+1. Download `Ultimate-AI-Player-0.5.1-Setup-win-x64.exe` and `SHA256SUMS.txt` from the [official 0.5.1 Pre-release](https://github.com/kirill-semin-ai/ultimate-ai-player/releases/tag/v0.5.1). Verify the EXE's SHA-256.
 2. Open the EXE, choose your language and destination, then select **Install**. Setup contains the launcher files and shows which components need downloading.
 3. Select **Open player**. On **Главная** (Home), choose a file or paste a supported link, then select **Смотреть** (Watch).
 
