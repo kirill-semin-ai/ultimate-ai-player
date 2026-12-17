@@ -107,7 +107,8 @@ const server = http.createServer((request, response) => {
     const embed = label => '<iframe allowfullscreen src="' + url(label, embedRoute + episodeFragment) + '"></iframe>';
     let html;
     if (request.url === "/fixture") {
-        html = video("first") + video("second") + '<iframe src="/nested"></iframe>' + embed("provider") +
+        html = video("first") + video("second") + '<iframe src="/nested"></iframe>' +
+            '<iframe src="about:blank" style="display:none"></iframe>'.repeat(18) + embed("provider") +
             '<iframe allow="fullscreen http://other.uai.test" src="' + url("restricted", "/public/embed/42") + '"></iframe>' +
             '<iframe allowfullscreen src="' + url("signed", "/public/embed/42?sig=fixture") + '"></iframe>' +
             '<div id="openShadow"></div><div id="closedShadow"></div><script>' +

@@ -3,7 +3,9 @@
 (() => {
     // This scan only reads this document and same-origin descendants. Chromium
     // can invoke it separately in a verified, user-approved player document.
-    const documents = [{ doc: document, visible: true, embedNavigationAllowed: true }];
+    const maxDocuments = 16;
+    const visibleDocuments = [{ doc: document, visible: true, embedNavigationAllowed: true }];
+    const hiddenDocuments = [];
     const visited = new Set([document]);
     const videos = [];
     const embeds = [];
@@ -17,21 +19,27 @@
 
     function mediaElements(doc) {
         const videos = Array.prototype.slice.call(doc.getElementsByTagNameNS(htmlNamespace, "video"), 0, 32);
-        const frames = Array.prototype.slice.call(doc.getElementsByTagNameNS(htmlNamespace, "iframe"), 0, 16);
+        // Enumerate possible frames independently of the 16 accepted embeds.
+        // Hidden advertisements and placeholders can precede the actual player.
+        const frames = Array.prototype.slice.call(doc.getElementsByTagNameNS(htmlNamespace, "iframe"), 0, 64);
+        let remainingShadowFrames = 16;
         let remainingInDocument = 2048;
 
         // TreeWalker stays within its root. Enter open roots when encountered so
         // even an early shadow host on a large page gets its subtree inspected.
         function scan(root, insideShadow) {
             const walker = doc.createTreeWalker(root, 1); // NodeFilter.SHOW_ELEMENT
-            while (remainingInDocument && remainingShadowElements && (videos.length < 32 || frames.length < 16)) {
+            while (remainingInDocument && remainingShadowElements && (videos.length < 32 || remainingShadowFrames > 0)) {
                 const element = walker.nextNode();
                 if (!element) break;
                 remainingInDocument--;
                 remainingShadowElements--;
                 if (insideShadow && element.namespaceURI === htmlNamespace) {
                     if (element.localName === "video" && videos.length < 32) videos.push(element);
-                    else if (element.localName === "iframe" && frames.length < 16) frames.push(element);
+                    else if (element.localName === "iframe" && remainingShadowFrames > 0) {
+                        frames.push(element);
+                        remainingShadowFrames--;
+                    }
                 }
                 if (element.shadowRoot && remainingShadowRoots > 0) {
                     remainingShadowRoots--;
@@ -162,8 +170,8 @@
         }
     }
 
-    for (let i = 0; i < documents.length; i++) {
-        const { doc, visible, embedNavigationAllowed } = documents[i];
+    for (let i = 0; i < maxDocuments && (visibleDocuments.length || hiddenDocuments.length); i++) {
+        const { doc, visible, embedNavigationAllowed } = visibleDocuments.shift() ?? hiddenDocuments.shift();
         const { videos: elements, frames } = mediaElements(doc);
         for (const video of elements) {
             if (videos.length >= 32) break;
@@ -206,9 +214,12 @@
                 // Inaccessible cross-origin documents are never inspected.
             }
             if (!child) hiddenFrames = true;
-            else if (documents.length < 16 && !visited.has(child)) {
-                visited.add(child);
-                documents.push({ doc: child, visible: frameVisible, embedNavigationAllowed: frameNavigationAllowed });
+            else if (!visited.has(child)) {
+                const queue = frameVisible ? visibleDocuments : hiddenDocuments;
+                if (queue.length < maxDocuments) {
+                    visited.add(child);
+                    queue.push({ doc: child, visible: frameVisible, embedNavigationAllowed: frameNavigationAllowed });
+                }
             }
 
             // Query only the declaration in the accessible parent document.

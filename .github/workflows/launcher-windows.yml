@@ -2,7 +2,7 @@ name: Windows x64 launcher
 
 on:
   push:
-    branches: [main, feature/universal-mode-0.5.0, feature/universal-mode-adaptive, feature/universal-native-mirror, feature/universal-install-candidate, feature/universal-compatibility, feature/universal-051-final]
+    branches: [main, feature/universal-mode-0.5.0, feature/universal-mode-adaptive, feature/universal-native-mirror, feature/universal-install-candidate, feature/universal-compatibility, feature/universal-051-final, feature/051-site-acceptance]
     paths:
       - 'launcher/**'
       - 'browser/**'

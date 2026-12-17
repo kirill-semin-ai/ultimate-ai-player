@@ -962,3 +962,32 @@ test("the approved Blender origin independently requires explicit consent and se
     await world.openSelection("video");
     assert.deepEqual(sent, [{ url:state.nestedVideo.url }]);
 });
+
+
+test("iframe inspection reserves a separate budget for visible and open-shadow players", () => {
+    const invalid = Array.from({length: 16}, (_, i) =>
+        frame({src:"https://ads.example/embed/" + i, allowfullscreen:""}, {hidden:true}));
+    const direct = "https://provider.example/embed/late-player";
+    const shadow = "https://provider.example/embed/shadow-player";
+    const hiddenChildren = invalid.map(item => ({...item, contentDocument:page([])}));
+    const visibleChild = page([video("https://cdn.example/visible.mp4")]);
+    const wrapper = page([], [...hiddenChildren, frame({src:direct, allowfullscreen:""}),
+        frame({}, {contentDocument:visibleChild})], {elements:[{shadowRoot:{elements:[
+            frame({src:shadow, allowfullscreen:""}, {localName:"iframe"})
+        ]}}]});
+    const result = inspectPage(wrapper);
+    assert.deepEqual(Array.from(result.embeds, item => item.url), [direct, shadow]);
+    assert.deepEqual(Array.from(result.videos, item => item.url), ["https://cdn.example/visible.mp4"]);
+});
+
+test("the larger frame inventory still bounds embed declarations and ignores restricted branches", () => {
+    const candidate = "https://provider.example/embed/verified";
+    const covered = ["sandbox", "srcdoc", "credentialless", "csp", "privatetoken"].map(name =>
+        frame({src:candidate, allowfullscreen:"", [name]:""}));
+    const visible = Array.from({length: 64}, (_, i) =>
+        frame({src:"https://provider.example/embed/" + i, allowfullscreen:""}));
+    const result = inspectPage(page([], [...covered, ...visible]));
+    assert.equal(result.embeds.length, 16);
+    assert.equal(result.embeds[0].url, "https://provider.example/embed/0");
+    assert.ok(!result.embeds.some(item => item.url === candidate));
+});
