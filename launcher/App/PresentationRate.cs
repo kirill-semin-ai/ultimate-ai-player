@@ -36,8 +36,9 @@ internal sealed class PresentationRate
         // A timed-out command can still have opened the new file. Wait for
         // evidence of the switch before touching either path again.
         if (rotationTimedOutAt is not null && File.Exists(alternatePath))
-            AdvanceTrace();
-        await ReadTraceAsync(cancellationToken);
+            await CompleteRotationAsync(cancellationToken);
+        else
+            await ReadTraceAsync(cancellationToken);
         if (position < TraceFileLimit || !rotationSupported ||
             rotationTimedOutAt is { } timeout && Stopwatch.GetElapsedTime(timeout).TotalSeconds < 5)
             return GetRate();
@@ -52,7 +53,7 @@ internal sealed class PresentationRate
         try
         {
             await setTracePath(alternatePath, cancellationToken);
-            AdvanceTrace();
+            await CompleteRotationAsync(cancellationToken);
         }
         catch (MpvCommandException) { rotationSupported = false; }
         catch (MpvLinkException ex) when (ex.TimedOut)
@@ -63,12 +64,16 @@ internal sealed class PresentationRate
         return GetRate();
     }
 
-    private void AdvanceTrace()
+    private async Task CompleteRotationAsync(CancellationToken cancellationToken)
     {
+        // mpv can complete more flips between our first read and the IPC
+        // switch. Drain the former file while its cursor still points there.
+        await ReadTraceAsync(cancellationToken);
         (TracePath, alternatePath) = (alternatePath, TracePath);
         position = 0;
         lineLength = 0;
         rotationTimedOutAt = null;
+        await ReadTraceAsync(cancellationToken);
     }
 
     private async Task ReadTraceAsync(CancellationToken cancellationToken)

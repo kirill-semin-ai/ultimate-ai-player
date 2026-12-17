@@ -1,6 +1,7 @@
 using System.Net;
 using System.Net.Sockets;
 using System.Net.NetworkInformation;
+using System.Security.Cryptography.X509Certificates;
 using System.Text;
 using UltimateAiPlayer.Core;
 
@@ -16,6 +17,7 @@ public sealed partial class GuardedMediaProxy : IDisposable
     private readonly SemaphoreSlim connections = new(32);
     private readonly NetworkAddressPolicy policy;
     private readonly bool useSystemProxy;
+    private readonly X509ChainPolicy? resolverTrust;
     private readonly PinnedAddresses pins;
     private long attempt;
     private readonly object failureLock = new();
@@ -33,6 +35,7 @@ public sealed partial class GuardedMediaProxy : IDisposable
             lastNetworkFailure = null;
             Volatile.Write(ref attemptGeneration, pins.Generation);
         }
+        Interlocked.Exchange(ref publisherMp4, null)?.Revoke();
     }
 
     private void SetFailure(long requestAttempt, ResolveException? error)
@@ -137,10 +140,12 @@ public sealed partial class GuardedMediaProxy : IDisposable
     public static GuardedMediaProxy Start(string? upstream = null) =>
         new(new NetworkAddressPolicy(), upstream, useSystemProxy: true);
 
-    internal GuardedMediaProxy(NetworkAddressPolicy policy, string? upstream = null, bool useSystemProxy = false)
+    internal GuardedMediaProxy(NetworkAddressPolicy policy, string? upstream = null, bool useSystemProxy = false,
+        X509ChainPolicy? testTrust = null)
     {
         this.policy = policy;
         this.useSystemProxy = useSystemProxy;
+        resolverTrust = testTrust;
         pins = new PinnedAddresses(policy, lifetime.Token);
         if (!string.IsNullOrWhiteSpace(upstream))
             manualProxy = ParseUpstream(upstream);
@@ -202,6 +207,8 @@ public sealed partial class GuardedMediaProxy : IDisposable
                 return socket.GetStream();
             }
         };
+        if (resolverTrust is not null)
+            handler.SslOptions.CertificateChainPolicy = resolverTrust.Clone();
         return new HttpClient(handler) { Timeout = Timeout.InfiniteTimeSpan };
     }
 
@@ -242,7 +249,8 @@ public sealed partial class GuardedMediaProxy : IDisposable
                 var request = ParseRequest(header);
                 if (IsManifestHost(request.Target))
                 {
-                    await ServeManifestAsync(request, clientStream, setup);
+                    if (!await TryServePublisherAsync(request, clientStream, ct, () => replied = true))
+                        await ServeManifestAsync(request, clientStream, setup);
                     return;
                 }
                 if (RetryAt(request.Target) is { } deadline)
@@ -396,7 +404,7 @@ public sealed partial class GuardedMediaProxy : IDisposable
             !policy.IsOnline() ? ResolveError.Offline : last ?? ResolveError.ServerUnreachable);
     }
 
-    private sealed record ProxyRequest(Uri Target, bool Tunnel, string? Header, long BodyBytes, string Method);
+    private sealed record ProxyRequest(Uri Target, bool Tunnel, string? Header, long BodyBytes, string Method, string? Range = null);
 
     private static ProxyRequest ParseRequest(string header)
     {
@@ -419,6 +427,7 @@ public sealed partial class GuardedMediaProxy : IDisposable
             throw InvalidRequest();
         var outbound = new StringBuilder($"{parts[0]} {uri.PathAndQuery} HTTP/1.1\r\nHost: {uri.Authority}\r\nConnection: close\r\n");
         long? length = null;
+        string? range = null;
         string[] hopHeaders = ["Host", "Connection", "Proxy-Connection", "Proxy-Authorization", "Keep-Alive", "Upgrade", "Expect"];
         foreach (var line in lines.Skip(1).TakeWhile(line => line.Length != 0))
         {
@@ -436,10 +445,12 @@ public sealed partial class GuardedMediaProxy : IDisposable
                     throw InvalidRequest();
                 length = value;
             }
+            if (name.Equals("Range", StringComparison.OrdinalIgnoreCase))
+                range = range is null ? line[(split + 1)..].Trim() : "";
             if (!hopHeaders.Contains(name, StringComparer.OrdinalIgnoreCase))
                 outbound.Append(line).Append("\r\n");
         }
-        return new ProxyRequest(uri, false, outbound.Append("\r\n").ToString(), length ?? 0, parts[0]);
+        return new ProxyRequest(uri, false, outbound.Append("\r\n").ToString(), length ?? 0, parts[0], range);
     }
 
     private static ResolveException InvalidRequest() => new(ResolveError.InvalidInput, "Некорректный запрос прокси.");
@@ -524,6 +535,7 @@ public sealed partial class GuardedMediaProxy : IDisposable
             return;
         NetworkChange.NetworkAddressChanged -= OnNetworkChanged;
         lifetime.Cancel();
+        Interlocked.Exchange(ref publisherMp4, null)?.Revoke();
         listener.Stop();
         _ = acceptLoop.ContinueWith(_ => lifetime.Dispose(), CancellationToken.None,
             TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);

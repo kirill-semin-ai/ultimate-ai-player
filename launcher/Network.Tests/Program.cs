@@ -3,7 +3,6 @@ using System.Net;
 using System.Net.Security;
 using System.Net.Sockets;
 using System.Security.Authentication;
-using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
 using System.Text;
 using System.Text.Json;
@@ -43,6 +42,7 @@ void AddAsync(string name, Func<Task> test) => tests.Add((name, test));
 AddAsync("Interrupted component activation rolls back atomically and preserves newer user changes", ComponentMaintenanceChecks.RunAsync);
 AddAsync("User retry in a new process recovers after previous playback exhausted its network budget", RestartRecoveryChecks.RunAsync);
 foreach (var (name, test) in AdaptiveManifestChecks.Tests()) AddAsync(name, test);
+foreach (var (name, test) in PublisherMseChecks.Tests()) AddAsync(name, test);
 
 using var fixture = new LocalFixture();
 var policy = new NetworkAddressPolicy(address => address.Equals(IPAddress.Loopback));
@@ -532,12 +532,7 @@ AddAsync("HTTPS tunnel retains end-to-end TLS and correct hostname", async () =>
         Proxy = new WebProxy(guarded.ProxyUrl),
         SslOptions = new SslClientAuthenticationOptions
         {
-            CertificateChainPolicy = new X509ChainPolicy
-            {
-                TrustMode = X509ChainTrustMode.CustomRootTrust,
-                CustomTrustStore = { tlsFixture.TestRoot! },
-                RevocationMode = X509RevocationMode.NoCheck
-            }
+            CertificateChainPolicy = LoopbackTls.Chain(tlsFixture.TestRoot!)
         }
     };
     using var client = new HttpClient(handler);
@@ -677,47 +672,25 @@ static void ExpectReasonSync(ResolveError expected, Action call)
     throw new Exception($"Expected {expected}.");
 }
 
+sealed record FixtureReply(string ContentType, byte[] Bytes, int Status = 200, string Headers = "");
+
 sealed class LocalFixture : IDisposable
 {
     private readonly TcpListener listener = new(IPAddress.Loopback, 0);
     private readonly CancellationTokenSource lifetime = new();
     public ConcurrentDictionary<string, int> Requests { get; } = new();
-    public X509Certificate2? TestCertificate { get; }
-    public X509Certificate2? TestRoot { get; }
+    public X509Certificate2? TestRoot => certificates?.Root;
     public string BaseUrl { get; }
     private readonly int? forwardPort;
+    private readonly Func<string, string, IReadOnlyList<string>, FixtureReply?>? respond;
+    private readonly LoopbackTls? certificates;
 
-    public LocalFixture(bool tls = false, int? forwardPort = null)
+    public LocalFixture(bool tls = false, int? forwardPort = null,
+        Func<string, string, IReadOnlyList<string>, FixtureReply?>? respond = null)
     {
         this.forwardPort = forwardPort;
-        if (tls)
-        {
-            var before = DateTimeOffset.UtcNow.AddMinutes(-5);
-            var after = before.AddHours(2);
-            using var rootKey = RSA.Create(2048);
-            var rootRequest = new CertificateRequest("CN=Ultimate AI Player TLS fixture", rootKey,
-                HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1);
-            rootRequest.CertificateExtensions.Add(new X509BasicConstraintsExtension(true, false, 0, true));
-            rootRequest.CertificateExtensions.Add(new X509KeyUsageExtension(X509KeyUsageFlags.KeyCertSign, true));
-            using var root = rootRequest.CreateSelfSigned(before, after);
-            TestRoot = X509CertificateLoader.LoadCertificate(root.RawData);
-
-            using var key = RSA.Create(2048);
-            var request = new CertificateRequest("CN=127.0.0.1", key, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1);
-            var alt = new SubjectAlternativeNameBuilder();
-            alt.AddIpAddress(IPAddress.Loopback);
-            request.CertificateExtensions.Add(alt.Build());
-            request.CertificateExtensions.Add(new X509BasicConstraintsExtension(false, false, 0, true));
-            request.CertificateExtensions.Add(new X509KeyUsageExtension(
-                X509KeyUsageFlags.DigitalSignature | X509KeyUsageFlags.KeyEncipherment, true));
-            request.CertificateExtensions.Add(new X509EnhancedKeyUsageExtension(
-                new OidCollection { new("1.3.6.1.5.5.7.3.1") }, true));
-            using var signed = request.Create(root, before, after, RandomNumberGenerator.GetBytes(16));
-            using var certificate = signed.CopyWithPrivateKey(key);
-            // Schannel needs an importable private key. No certificate is added to a trust store.
-            TestCertificate = X509CertificateLoader.LoadPkcs12(certificate.Export(X509ContentType.Pkcs12),
-                (string?)null, OperatingSystem.IsWindows() ? X509KeyStorageFlags.UserKeySet : X509KeyStorageFlags.DefaultKeySet);
-        }
+        this.respond = respond;
+        certificates = tls ? LoopbackTls.Create() : null;
         listener.Start();
         BaseUrl = $"{(tls ? "https" : "http")}://127.0.0.1:{((IPEndPoint)listener.LocalEndpoint).Port}";
         _ = RunAsync(lifetime.Token);
@@ -751,15 +724,17 @@ sealed class LocalFixture : IDisposable
             try
             {
                 var network = socket.GetStream();
-                using var tls = TestCertificate is not null ? new SslStream(network) : null;
+                using var tls = certificates is not null ? new SslStream(network) : null;
                 if (tls is not null)
-                    await tls.AuthenticateAsServerAsync(new SslServerAuthenticationOptions { ServerCertificate = TestCertificate }, ct);
+                    await tls.AuthenticateAsServerAsync(new SslServerAuthenticationOptions { ServerCertificate = certificates!.Server }, ct);
                 Stream stream = tls ?? (Stream)network;
                 using var reader = new StreamReader(stream, Encoding.ASCII, leaveOpen: true);
                 var line = await reader.ReadLineAsync(ct);
                 if (line is null)
                     return;
-                while (await reader.ReadLineAsync(ct) is { Length: > 0 }) { }
+                List<string>? requestHeaders = respond is null ? null : [];
+                while (await reader.ReadLineAsync(ct) is { Length: > 0 } requestHeader)
+                    requestHeaders?.Add(requestHeader);
 
                 var parts = line.Split(' ');
                 if (forwardPort is { } port)
@@ -770,6 +745,15 @@ sealed class LocalFixture : IDisposable
                 }
                 var path = parts[1];
                 Requests.AddOrUpdate(path, 1, (_, count) => count + 1);
+                if (respond?.Invoke(parts[0], path, requestHeaders!) is { } custom)
+                {
+                    var header = $"HTTP/1.1 {custom.Status} Fixture\r\n{custom.Headers}Content-Type: {custom.ContentType}\r\n" +
+                        $"Content-Length: {custom.Bytes.Length}\r\nConnection: close\r\n\r\n";
+                    await stream.WriteAsync(Encoding.ASCII.GetBytes(header), ct);
+                    if (parts[0] != "HEAD")
+                        await stream.WriteAsync(custom.Bytes, ct);
+                    return;
+                }
                 if (path is "/cancel.mp4" or "/timeout.mp4" or "/episode-choice-slow")
                 {
                     await Task.Delay(TimeSpan.FromSeconds(10), ct);
@@ -991,8 +975,7 @@ sealed class LocalFixture : IDisposable
     {
         lifetime.Cancel();
         listener.Stop();
-        TestCertificate?.Dispose();
-        TestRoot?.Dispose();
+        certificates?.Dispose();
         lifetime.Dispose();
     }
 }

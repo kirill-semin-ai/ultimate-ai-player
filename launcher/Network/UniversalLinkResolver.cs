@@ -55,6 +55,12 @@ public sealed class UniversalLinkResolver
         {
             if (proxy.GetPendingFailure(uri.AbsoluteUri) is { } held) throw held;
             await proxy.CheckAddressAsync(uri, ct);
+            if (PublisherMseManifest.HasPath(uri))
+            {
+                var candidate = new MediaCandidate(uri.AbsoluteUri, null, null, null, null, NoHeaders);
+                candidate = await proxy.InspectAdaptiveAsync(candidate, AdaptiveManifestKind.Mse, ct);
+                return new ResolvedMedia(uri.AbsoluteUri, uri.IdnHost, [candidate], false);
+            }
             var knownPage = PageDomains.Any(domain => AtDomain(uri.IdnHost, domain));
             if (!knownPage)
             {
@@ -382,12 +388,13 @@ public sealed class UniversalLinkResolver
     }
 
     internal static bool IsMediaExtension(Uri uri) =>
+        PublisherMseManifest.HasPath(uri) ||
         VideoExtensions.Contains(Path.GetExtension(uri.AbsolutePath), StringComparer.OrdinalIgnoreCase) ||
         ManifestExtensions.Contains(Path.GetExtension(uri.AbsolutePath), StringComparer.OrdinalIgnoreCase);
 
     private static bool IsMediaType(string? contentType) =>
         contentType?.StartsWith("video/", StringComparison.OrdinalIgnoreCase) == true ||
-        contentType is "application/vnd.apple.mpegurl" or "application/x-mpegurl" or "application/dash+xml" or "audio/mpegurl" or "audio/x-mpegurl" or "audio/vnd.apple.mpegurl";
+        contentType is "application/vnd.apple.mpegurl" or "application/x-mpegurl" or "application/dash+xml" or "audio/mpegurl" or "audio/x-mpegurl" or "audio/vnd.apple.mpegurl" or PublisherMseManifest.ContentType;
 
     public static ResolveException HttpError(HttpStatusCode code) => (int)code switch
     {

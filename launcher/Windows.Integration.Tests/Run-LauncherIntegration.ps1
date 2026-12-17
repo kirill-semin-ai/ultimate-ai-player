@@ -121,6 +121,13 @@ $seekFixture = Join-Path $assets 'seek-fixture.mp4'
     -movflags +faststart $seekFixture
 if ($LASTEXITCODE -ne 0) { throw 'Could not generate the seekable progressive HTTP fixture.' }
 
+$publisherFixture = Join-Path $assets 'publisher-fixture.mp4'
+& $ffmpegPath -y -hide_banner -loglevel error -i $seekFixture `
+    -f lavfi -i 'sine=frequency=520:sample_rate=48000:duration=11' -t 11 `
+    -map 0:v:0 -map 1:a:0 -c:v copy -c:a aac `
+    -movflags +frag_keyframe+empty_moov+default_base_moof+skip_trailer -f mp4 $publisherFixture
+if ($LASTEXITCODE -ne 0) { throw 'Could not generate the authored MediaSource checkpoint fixture.' }
+
 $desktop = Join-Path ([Environment]::GetFolderPath('System')) 'WindowsPowerShell/v1.0/powershell.exe'
 $benchmarkClip = Join-Path $assets 'тест воспроизведения [24 fps].mp4'
 [IO.File]::Copy($seekFixture, $benchmarkClip, $true)

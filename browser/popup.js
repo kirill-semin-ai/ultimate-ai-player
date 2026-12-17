@@ -103,6 +103,8 @@ function showEntries(result) {
         let formatHint = "";
         if (source && /\.m3u8$/iu.test(source.pathname)) formatHint = " · возможно, HLS";
         else if (source && /\.mpd$/iu.test(source.pathname)) formatHint = " · возможно, DASH";
+        else if (entry.kind === "published" && source && /\.uap-mse\.json$/iu.test(source.pathname))
+            formatHint = " · MediaSource";
         const size = entry.width && entry.height ? ` · ${entry.width}×${entry.height}` : "";
         const playing = entry.playing ? " · воспроизводится" : "";
         list.add(new Option(`Видео ${++videoNumber}${size}${playing} · ${description}${formatHint}`, String(i)));
@@ -121,7 +123,9 @@ function describeSelection(hiddenFrames = false) {
     if (entry?.kind === "embed") {
         statusLine.textContent = "Это объявленный адрес встроенной страницы, не видео. Ее можно открыть в браузере и снова проверить расширением; отдельное воспроизведение не гарантируется.";
     } else if (entry?.kind === "published") {
-        statusLine.textContent = "Страница предоставила публичный адрес этого видео. Ultimate AI Player откроет его в отдельном сеансе. Текущий просмотр останется в браузере.";
+        statusLine.textContent = /\.uap-mse\.json$/iu.test(new URL(entry.url).pathname)
+            ? "Страница предоставила список открытых фрагментов. Плеер проверит их перед воспроизведением. При отказе можно вернуться к этой вкладке."
+            : "Страница предоставила публичный адрес этого видео. Ultimate AI Player проверит его в отдельном сеансе.";
     } else if (entry?.url) {
         statusLine.textContent = "Выберите видео и подтвердите передачу в Ultimate AI Player.";
     } else if (entry) {

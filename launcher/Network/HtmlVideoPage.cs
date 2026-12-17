@@ -171,10 +171,17 @@ internal sealed class HtmlVideoPage(Uri document)
             // attributes or script-generated URLs. An actual src always wins.
             if ((name is "video" or "source" or "iframe") && string.IsNullOrWhiteSpace(mediaSource))
                 mediaSource = attrs.GetValueOrDefault("data-src");
-            if (Resolve(baseUri, mediaSource) is { } target)
+            var target = Resolve(baseUri, mediaSource);
+            var declared = name == "video" && (target is null || PublisherMseManifest.HasPath(target))
+                ? PublisherMseManifest.DeclaredBy(document, baseUri, attrs.GetValueOrDefault("data-uap-public-source")) : null;
+            target = declared ?? target;
+            if (target is not null)
             {
+                var mime = attrs.GetValueOrDefault("type")?.Split(';', 2)[0].Trim().ToLowerInvariant();
+                var adaptive = AdaptiveManifest.Identify(target, mime);
                 if (video is not null && (name is "video" or "source") && video.Sources.Count < MaxSourcesPerVideo &&
-                    !video.Sources.Any(item => item.Uri == target) && SupportsType(attrs.GetValueOrDefault("type")))
+                    !video.Sources.Any(item => item.Uri == target) &&
+                    (adaptive == AdaptiveManifestKind.Mse ? declared is not null : SupportsType(mime)))
                 {
                     // Dimensions on <video> describe the displayed element. Only consider variant metadata on <source>.
                     var width = name == "source" ? Dimension(attrs.GetValueOrDefault("data-width") ?? attrs.GetValueOrDefault("width")) : null;
@@ -182,8 +189,7 @@ internal sealed class HtmlVideoPage(Uri document)
                         attrs.GetValueOrDefault("data-res")) : null;
                     if (video.Sources.Count == 0)
                         page.videos.Add(video);
-                    var mime = attrs.GetValueOrDefault("type")?.Split(';', 2)[0].Trim().ToLowerInvariant();
-                    video.Sources.Add(new(target, width, height, AdaptiveManifest.Identify(target, mime)));
+                    video.Sources.Add(new(target, width, height, adaptive));
                 }
                 if (video is not null && name == "track" && video.Subtitles.Count < 8 &&
                     attrs.GetValueOrDefault("kind")?.ToLowerInvariant() is "subtitles" or "captions")

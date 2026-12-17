@@ -10,5 +10,6 @@
   </PropertyGroup>
   <ItemGroup>
     <ProjectReference Include="../App/UltimateAiPlayer.App.csproj"/>
+    <Compile Include="../Network.Tests/LoopbackTls.cs" Link="LoopbackTls.cs" />
   </ItemGroup>
 </Project>

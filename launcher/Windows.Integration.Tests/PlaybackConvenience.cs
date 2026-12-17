@@ -144,12 +144,18 @@ internal static class PlaybackConvenience
             await trace.WriteAsync(Encoding.ASCII.GetBytes("\n" + string.Join("\n", Enumerable.Range(19, 31).Select(Flip)) + "\n"));
             await trace.FlushAsync();
             string? notifiedPath = null;
-            await rate.SampleAsync((path, _) => { notifiedPath = path; return Task.CompletedTask; }, default);
+            await rate.SampleAsync(async (path, token) =>
+            {
+                notifiedPath = path;
+                // mpv can complete a flip on the old file after the collector takes its length snapshot.
+                await trace.WriteAsync(Encoding.ASCII.GetBytes(Flip(50) + "\n"), token);
+                await trace.FlushAsync(token);
+                await File.WriteAllLinesAsync(path, Enumerable.Range(51, 31).Select(Flip), token);
+            }, default);
             Program.Check(notifiedPath == rate.TracePath && rate.TracePath != initialPath && File.Exists(initialPath),
                 "The collector must switch paths without truncating the current writer.");
-            await File.WriteAllLinesAsync(rate.TracePath, Enumerable.Range(50, 31).Select(Flip));
             Program.Check(FractionalRate(await rate.SampleAsync(UnexpectedRotation, default)),
-                "FPS must continue from new records after trace rotation.");
+                "Rotation lost a flip that the former writer completed during the IPC switch.");
 
             await trace.DisposeAsync();
             var currentPath = rate.TracePath;
@@ -157,7 +163,7 @@ internal static class PlaybackConvenience
             {
                 current.SetLength(16 * 1024 * 1024);
                 current.Position = current.Length;
-                await current.WriteAsync(Encoding.ASCII.GetBytes("\n" + string.Join("\n", Enumerable.Range(81, 31).Select(Flip)) + "\n"));
+                await current.WriteAsync(Encoding.ASCII.GetBytes("\n" + string.Join("\n", Enumerable.Range(82, 31).Select(Flip)) + "\n"));
             }
             try
             {
@@ -173,9 +179,10 @@ internal static class PlaybackConvenience
                 throw new MpvLinkException("set_property", timedOut: true);
             }, default)) && rate.TracePath == currentPath && latePath is not null,
                 "An optional rotation timeout must leave playback and the current measurement active.");
-            await File.WriteAllLinesAsync(latePath!, Enumerable.Range(112, 31).Select(Flip));
+            await File.AppendAllTextAsync(currentPath, Flip(113) + "\n");
+            await File.WriteAllLinesAsync(latePath!, Enumerable.Range(114, 31).Select(Flip));
             Program.Check(FractionalRate(await rate.SampleAsync(UnexpectedRotation, default)) && rate.TracePath == latePath,
-                "A late successful rotation must be recognized without deleting the newly opened file.");
+                "An acknowledged-late rotation lost the last pending flip on its former trace.");
             Console.WriteLine("PASS live shared VO trace, fractional 35.964 FPS, split record, attempt isolation and rotation recovery.");
         }
         finally { directory.Delete(recursive: true); }
@@ -470,6 +477,75 @@ internal static class PlaybackConvenience
             await deadline.CancelAsync();
             try { await playing; } catch (OperationCanceledException) when (token.IsCancellationRequested) { }
         }
+    }
+
+    internal static async Task VerifyPublisherMseAsync(string data, PlayerSettings settings, string assets)
+    {
+        using var server = new MediaFixtureServer(assets, publisherTls: true);
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(40));
+        var token = deadline.Token;
+        var connected = new TaskCompletionSource<MpvIpc>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var app = PublisherFixtureApp(data, server, ipc => connected.TrySetResult(ipc));
+        var updates = new ProgressLog();
+        var playing = app.PlayAsync(new PlaybackRequest(server.Address(MediaFixtureServer.PublisherPlan), settings), updates, token);
+        try
+        {
+            await updates.WaitForAsync(update => update.Started && update.PositionSeconds >= 0.35 &&
+                update.Tracks?.Any(track => track is { Kind: PlaybackTrackKind.Audio, Selected: true }) == true, playing, token);
+            var ipc = await connected.Task.WaitAsync(token);
+            await ipc.SendAsync(token, "set_property", "pause", true);
+            var position = (await ipc.PropertyAsync("time-pos", token)).GetDouble();
+            await Task.Delay(400, token);
+            var paused = (await ipc.PropertyAsync("time-pos", token)).GetDouble();
+            Program.Check(Math.Abs(paused - position) < 0.08, "mpv did not stay paused on the authored stream.");
+
+            await SeekToAsync(ipc, 8, token);
+            var video = await ipc.PropertyAsync("video-params", token);
+            var audio = await ipc.PropertyAsync("audio-params", token);
+            Program.Check(video.GetProperty("w").GetInt32() == 640 && video.GetProperty("h").GetInt32() == 360 &&
+                audio.GetProperty("samplerate").GetInt32() == 48000,
+                "The publisher checkpoint seek did not retain the decoded video and audio.");
+            await ipc.SendAsync(token, "set_property", "pause", false);
+            var end = await playing;
+            Program.Check(end.Kind == PlaybackEndKind.NaturalEnd && end.DurationSeconds >= 10.8 &&
+                server.RequestedFiles.Contains("/" + MediaFixtureServer.PublisherPlan) &&
+                server.RequestedFiles.Contains("/publisher/init.mp4") && server.RequestedFiles.Contains("/publisher/part-9.m4s"),
+                "The authored plan did not fetch the expected fragments and complete after pause and seek.");
+            Console.WriteLine("PASS real Windows mpv decoded authored MediaSource over an anonymous HTTPS origin, paused, sought and reached EOF.");
+        }
+        finally
+        {
+            await deadline.CancelAsync();
+            try { await playing; } catch (OperationCanceledException) when (token.IsCancellationRequested) { }
+        }
+    }
+
+    internal static async Task VerifyPublisherMseCorruptionAsync(string data, PlayerSettings settings, string assets)
+    {
+        const int lastVideoPart = 11;
+        using var server = new MediaFixtureServer(assets, publisherTls: true, corruptPublisherPart: lastVideoPart);
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(40));
+        var updates = new ProgressLog();
+        PlaybackFailure? failure = null;
+        try
+        {
+            var request = new PlaybackRequest(server.Address(MediaFixtureServer.PublisherPlan), settings);
+            _ = await PublisherFixtureApp(data, server).PlayAsync(request, updates, deadline.Token);
+        }
+        catch (PlaybackFailureException error) { failure = error.Failure; }
+        var activity = updates.Snapshots();
+        Program.Check(failure?.Code == "RESOLVE_UNSUPPORTED" && activity.Any(update => update.Started && update.PositionSeconds > 0.35) &&
+            activity.All(update => update.Status != "Просмотр завершён") && server.WasRequested($"publisher/part-{lastVideoPart}.m4s"),
+            "A late damaged publisher fragment must report the media-plan failure instead of a successful EOF.");
+        Console.WriteLine("PASS a tampered final publisher fragment was reported as a playback failure after valid media began.");
+    }
+
+    private static PlayerApplication PublisherFixtureApp(string data, MediaFixtureServer server, Action<MpvIpc>? connected = null)
+    {
+        var policy = new NetworkAddressPolicy(IPAddress.IsLoopback);
+        return new PlayerApplication(new UniversalLinkResolver(policy, executableLookup: (_, _) => null),
+            _ => new GuardedMediaProxy(policy, testTrust: server.PublisherTrust),
+            new PlaybackTestOptions(DataDirectory: data, Headless: true, Connected: connected));
     }
 
     internal static async Task VerifyHttpSeeksAsync(string data, PlayerSettings settings, MediaFixtureServer server)

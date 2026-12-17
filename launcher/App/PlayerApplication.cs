@@ -193,8 +193,20 @@ public sealed class PlayerApplication
                     proxy is null ? null : OnHttpFailure, proxy is null ? null : proxy.PrefetchDeferredSubtitleAsync);
                 cancellationToken.ThrowIfCancellationRequested();
                 position = result.Position;
+                var published = candidate.Adaptive?.Kind == AdaptiveManifestKind.Mse;
+                if (published && (result.Failed || result.EndKind == PlaybackEndKind.NaturalEnd) &&
+                    proxy?.PublisherStreamFailure is { } publisherFailure)
+                {
+                    interruption = publisherFailure;
+                    break;
+                }
                 if (!result.Failed)
+                {
+                    if (published && result.EndKind == PlaybackEndKind.NaturalEnd)
+                        progress.Report(new PlaybackUpdate("Просмотр завершён", resolved.Title,
+                            PositionSeconds: position, Started: true, DurationSeconds: result.Duration));
                     return new PlaybackCompletion(result.EndKind, position, result.Duration);
+                }
                 lastFailure = result.Failure;
                 var startupFailure = !result.CanRecover && position <= startPosition + 0.5 &&
                     lastFailure?.Code is "MPV_MEDIA_ERROR" or "MPV_MEDIA_TIMEOUT";
@@ -238,6 +250,13 @@ public sealed class PlayerApplication
                         var fallback = await session.RunOriginalFallbackAsync(resolved, playable, proxy?.ProxyUrl,
                             playbackSettings, result, progress, cancellationToken);
                         cancellationToken.ThrowIfCancellationRequested();
+                        if (published && (fallback.Failed || fallback.EndKind == PlaybackEndKind.NaturalEnd) &&
+                            proxy?.PublisherStreamFailure is { } fallbackPublisherFailure)
+                        {
+                            position = fallback.Position;
+                            interruption = fallbackPublisherFailure;
+                            break;
+                        }
                         if (!fallback.Failed)
                             return new PlaybackCompletion(fallback.EndKind, fallback.Position, fallback.Duration);
                         lastFailure = fallback.Failure ?? lastFailure;
@@ -370,7 +389,8 @@ public sealed class PlayerApplication
         var cleaned = source.Trim();
         if (cleaned.Length > 16_384 || cleaned.Contains('\\') || cleaned.Any(char.IsControl) ||
             !Uri.TryCreate(cleaned, UriKind.Absolute, out var uri) || uri.Scheme is not ("http" or "https") ||
-            uri.UserInfo.Length != 0 || !uri.IdnHost.Contains('.') || IPAddress.TryParse(uri.IdnHost, out _))
+            uri.UserInfo.Length != 0 || !uri.IdnHost.Contains('.') || IPAddress.TryParse(uri.IdnHost, out _) ||
+            IsPublishedMediaSourceUri(uri))
             return null;
         var host = uri.IdnHost.TrimEnd('.');
         return host.Equals("localhost", StringComparison.OrdinalIgnoreCase) ||
@@ -378,6 +398,9 @@ public sealed class PlayerApplication
                host.EndsWith(".localhost", StringComparison.OrdinalIgnoreCase) ||
                host.EndsWith(".internal", StringComparison.OrdinalIgnoreCase) ? null : uri;
     }
+
+    public static bool IsPublishedMediaSourceUri(Uri uri) =>
+        uri.Scheme == Uri.UriSchemeHttps && uri.AbsolutePath.EndsWith(".uap-mse.json", StringComparison.OrdinalIgnoreCase);
 
     private static ResolverOptions Options(PlayerSettings settings) =>
         new(PlayerSession.PlayerRoot(settings.PlayerRoot), settings.Proxy);

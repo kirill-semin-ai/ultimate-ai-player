@@ -21,7 +21,7 @@ public sealed record MediaSubtitle(string Url, string Language)
 {
     public string? PlaybackUrl { get; init; }
 }
-public enum AdaptiveManifestKind { Hls, Dash }
+public enum AdaptiveManifestKind { Hls, Dash, Mse }
 public sealed record AdaptiveAudioOption(string Id, string Name, string? Language, bool IsDefault = false);
 public sealed record AdaptiveVideoOption(string Id, int? Width, int? Height, long? Bandwidth, string? Codecs,
     IReadOnlyList<AdaptiveAudioOption> Audio, string? VideoRange = null);

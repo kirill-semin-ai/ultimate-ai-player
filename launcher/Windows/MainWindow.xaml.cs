@@ -572,10 +572,15 @@ public partial class MainWindow : Window
         IssueIdentity.Text = $"{issue.Code} · {issue.Stage}";
         IssueDetail.Text = issue.Detail;
         IssueDetail.Visibility = terminal ? Visibility.Collapsed : Visibility.Visible;
-        IssueRecommendation.Text = issue.Recommendation;
+        var publishedPlan = terminal && Uri.TryCreate(SourceInput.Text.Trim(), UriKind.Absolute, out var input) &&
+            PlayerApplication.IsPublishedMediaSourceUri(input);
+        IssueRecommendation.Text = publishedPlan
+            ? $"{issue.Recommendation} Для просмотра в браузере вернитесь на страницу с исходным видео."
+            : issue.Recommendation;
         PlaybackIssue.Visibility = Visibility.Visible;
         IssueBrowserButton.Visibility = terminal && _playbackBrowserUri is not null &&
-            (issue.Code.StartsWith("RESOLVE_", StringComparison.Ordinal) || issue.Code is "MPV_NO_FORMATS")
+            (issue.Code.StartsWith("RESOLVE_", StringComparison.Ordinal) ||
+             issue.Code is "MPV_NO_FORMATS" or "MPV_MEDIA_ERROR" or "MPV_MEDIA_TIMEOUT")
             ? Visibility.Visible : Visibility.Collapsed;
         PlaybackProxyButton.Visibility = IsProxyFailure(issue) ? Visibility.Visible : Visibility.Collapsed;
         UpdateOriginalRetry();
@@ -595,7 +600,8 @@ public partial class MainWindow : Window
         var busy = _playbackCancellation is not null || _diagnosticCancellation is not null || _queueCancellation is not null;
         MeasureOutputFpsInput.IsEnabled = _playbackCancellation is null && !_closing;
         WatchButton.IsEnabled = !busy && !_closing && !string.IsNullOrWhiteSpace(SourceInput.Text);
-        var webSource = Uri.TryCreate(SourceInput.Text.Trim(), UriKind.Absolute, out var uri) && uri.Scheme is "http" or "https";
+        var webSource = Uri.TryCreate(SourceInput.Text.Trim(), UriKind.Absolute, out var uri) &&
+            (uri.Scheme is "http" or "https") && !PlayerApplication.IsPublishedMediaSourceUri(uri);
         WatchAdaptiveButton.Visibility = webSource ? Visibility.Visible : Visibility.Collapsed;
         WatchAdaptiveButton.IsEnabled = WatchButton.IsEnabled && webSource;
         CancelButton.IsEnabled = _playbackCancellation is { IsCancellationRequested: false };

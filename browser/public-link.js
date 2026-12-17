@@ -64,7 +64,7 @@ function uaiPublishedMediaUrl(value) {
     if (typeof value !== "string" || /[?#]/u.test(value)) return null;
     const url = uaiValidatedPublicUrl(value, true);
     if (!url || url.protocol !== "https:" || url.hostname.startsWith("[") ||
-        /^\d+(?:\.\d+){3}$/u.test(url.hostname) || !/\.(?:mp4|webm|m3u8|mpd)$/iu.test(url.pathname)) return null;
+        /^\d+(?:\.\d+){3}$/u.test(url.hostname) || !/\.(?:mp4|webm|m3u8|mpd|uap-mse\.json)$/iu.test(url.pathname)) return null;
     return url.href;
 }
 

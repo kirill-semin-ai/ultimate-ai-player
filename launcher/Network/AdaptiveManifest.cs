@@ -18,6 +18,8 @@ internal abstract class AdaptiveManifest(Uri address)
 
     public static AdaptiveManifestKind? Identify(Uri uri, string? contentType = null)
     {
+        if (PublisherMseManifest.HasPath(uri) || contentType == PublisherMseManifest.ContentType)
+            return AdaptiveManifestKind.Mse;
         if (contentType is "application/vnd.apple.mpegurl" or "application/x-mpegurl" or "audio/mpegurl" or "audio/x-mpegurl" or "audio/vnd.apple.mpegurl" or "video/mpegurl")
             return AdaptiveManifestKind.Hls;
         if (contentType == "application/dash+xml")
@@ -32,6 +34,8 @@ internal abstract class AdaptiveManifest(Uri address)
 
     public static async Task<AdaptiveManifest> LoadAsync(Uri uri, AdaptiveManifestKind kind, GuardedMediaProxy proxy, CancellationToken token)
     {
+        if (kind == AdaptiveManifestKind.Mse)
+            return await PublisherMseManifest.LoadCheckedAsync(uri, proxy, token);
         var (final, text) = await ReadAsync(uri, proxy, token);
         return kind switch
         {
@@ -123,6 +127,13 @@ internal sealed class ManifestLease
         Func<CancellationToken, Task>? Prefetch = null);
     private readonly Dictionary<string, Entry> entries = new(StringComparer.Ordinal);
     public IReadOnlyDictionary<string, Entry> Entries => entries;
+    internal PublisherMp4Lease? PublisherMp4 { get; private set; }
+
+    internal Uri AddPublisherMp4(PublisherMp4Lease stream)
+    {
+        PublisherMp4 = stream;
+        return new Uri("http://" + GuardedMediaProxy.ManifestHost + stream.Path);
+    }
 
     public Uri Add(AdaptiveManifestKind kind, Func<CancellationToken, Task<string>> read)
     {
@@ -186,6 +197,7 @@ public sealed partial class GuardedMediaProxy
             var deferred = manifest.DeferredSubtitles.Select(subtitle => lease.AddSubtitle(subtitle, this)).ToArray();
             setup.Token.ThrowIfCancellationRequested();
             Volatile.Write(ref manifests, lease.Entries);
+            Interlocked.Exchange(ref publisherMp4, lease.PublisherMp4)?.Revoke();
             return candidate with { Video = address.AbsoluteUri, Width = selected?.Width ?? candidate.Width,
                 Height = selected?.Height ?? candidate.Height, Headers = NoAdaptiveHeaders, AudioHeaders = null,
                 DeferredSubtitles = deferred };

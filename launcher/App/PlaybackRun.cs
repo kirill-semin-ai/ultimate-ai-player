@@ -447,8 +447,9 @@ internal sealed partial class PlayerSession
                             if (!media.IsLocal && !state.Seekable && !state.Duration.HasValue)
                                 return state.Completed();
                             var completion = state.Completed(PlaybackEndKind.NaturalEnd);
-                            progress.Report(new PlaybackUpdate("Просмотр завершён", media.Title, quality,
-                                PositionSeconds: completion.Position, Started: true, DurationSeconds: completion.Duration));
+                            if (candidate.Adaptive?.Kind != AdaptiveManifestKind.Mse)
+                                progress.Report(new PlaybackUpdate("Просмотр завершён", media.Title, quality,
+                                    PositionSeconds: completion.Position, Started: true, DurationSeconds: completion.Duration));
                             return completion;
                         }
                         if (state.Loaded)

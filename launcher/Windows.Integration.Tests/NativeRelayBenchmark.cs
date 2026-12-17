@@ -3,6 +3,7 @@ using System.Diagnostics;
 using System.Globalization;
 using System.IO;
 using System.Net;
+using System.Security.Cryptography;
 using System.Text.Json;
 using System.Text.RegularExpressions;
 using UltimateAiPlayer.App;
@@ -21,22 +22,27 @@ internal static partial class NativeRelayBenchmark
     [GeneratedRegex(@"^http://127\.0\.0\.1:[1-9][0-9]*/playback/[a-f0-9]{48}$", RegexOptions.CultureInvariant)]
     private static partial Regex RelayAddress();
 
-    internal static async Task<int> RunAsync(string[] args)
+    internal static async Task<int> RunAsync(string[] args, bool localControl = false, bool publisherControl = false)
     {
         if (args is not [var app, var testPlayer, var source, var profile, var secondsText, var evidence] ||
             !OperatingSystem.IsWindows() ||
             !int.TryParse(secondsText, NumberStyles.None, CultureInfo.InvariantCulture, out var seconds) ||
             seconds is < 2 or > 600 ||
             profile is not ("Cinema" or "Anime" or "Original") ||
-            !RelayAddress().IsMatch(source) || !Uri.TryCreate(source, UriKind.Absolute, out _))
+            (!localControl && !publisherControl &&
+             (!RelayAddress().IsMatch(source) || !Uri.TryCreate(source, UriKind.Absolute, out _))))
         {
-            Console.Error.WriteLine("Usage: --native-relay <checked app folder> <isolated mpv root> <loopback playback URL> <Cinema|Anime|Original> <steady seconds> <new evidence folder>");
+            Console.Error.WriteLine("Usage: --native-relay|--native-local-control|--native-publisher-control <checked app folder> <isolated mpv root> <relay URL or verified local clip> <Cinema|Anime|Original> <steady seconds> <new evidence folder>");
             return 2;
         }
 
         try
         {
             RequireIsolatedAccount(testPlayer);
+            if (localControl || publisherControl)
+                source = CheckLocalControl(source);
+            if (publisherControl && !Path.GetFileName(source).Equals("publisher-fixture.mp4", StringComparison.OrdinalIgnoreCase))
+                throw new InvalidOperationException("Name the verified fixture publisher-fixture.mp4 in its own asset directory.");
             var data = Path.Combine(Path.GetFullPath(app), "Session");
             if (!File.Exists(Path.Combine(data, "ultimate_ai_session.lua")) || !File.Exists(Path.Combine(data, "Prepare-Cinema.ps1")))
                 throw new InvalidOperationException("The checked package Session data is incomplete.");
@@ -44,7 +50,7 @@ internal static partial class NativeRelayBenchmark
             if (Directory.Exists(output) || File.Exists(output))
                 throw new InvalidOperationException("Use a new evidence folder for each trial.");
             Directory.CreateDirectory(output);
-            return await MeasureAsync(data, testPlayer, source, profile, seconds, output);
+            return await MeasureAsync(data, testPlayer, source, profile, seconds, output, localControl, publisherControl);
         }
         catch (Exception error)
         {
@@ -52,6 +58,22 @@ internal static partial class NativeRelayBenchmark
             Console.Error.WriteLine($"Native relay setup failed ({error.GetType().Name}).");
             return 1;
         }
+    }
+
+    private static string CheckLocalControl(string source)
+    {
+        if (!Path.IsPathFullyQualified(source) || source.StartsWith('\\') || source.StartsWith('/'))
+            throw new InvalidOperationException("An absolute local Windows path is required.");
+        var file = new FileInfo(Path.GetFullPath(source));
+        if (file.Length is <= 0 or > 400 * 1024 * 1024 ||
+            (file.Attributes & FileAttributes.ReparsePoint) != 0)
+            throw new InvalidOperationException("Expected one of the two bounded test fixtures.");
+        using var stream = file.OpenRead();
+        var sha = Convert.ToHexString(SHA256.HashData(stream));
+        if (sha is not ("78EE965DAA33CDA54627D3F24446330F96920AAB2F07D9AB243AC84431792EFD" or
+                        "6E103D6AF1A044697D4B99F6B70FA3C60A89E1CA122FDCA0AA7F69DC51AD8985"))
+            throw new InvalidOperationException("The local source does not match the approved fixture.");
+        return file.FullName;
     }
 
     private static void RequireIsolatedAccount(string testPlayer)
@@ -66,7 +88,8 @@ internal static partial class NativeRelayBenchmark
             throw new InvalidOperationException("Run under the declared isolated Windows account and approved test player path.");
     }
 
-    private static async Task<int> MeasureAsync(string data, string player, string source, string profile, int seconds, string output)
+    private static async Task<int> MeasureAsync(string data, string player, string source, string profile, int seconds,
+        string output, bool localControl, bool publisherControl)
     {
         var mode = Enum.Parse<PlaybackMode>(profile);
         var active = mode == PlaybackMode.Cinema ? ActiveProfile.CinemaBalanced : Enum.Parse<ActiveProfile>(profile);
@@ -74,18 +97,29 @@ internal static partial class NativeRelayBenchmark
             AiTarget: AiTargetResolution.Uhd) { MeasureOutputFps = true };
         var connected = new TaskCompletionSource<MpvIpc>(TaskCreationOptions.RunContinuationsAsynchronously);
         var progress = new Telemetry();
+        using var origin = publisherControl
+            ? new MediaFixtureServer(Path.GetDirectoryName(source)!, publisherTls: true)
+            : null;
         var clockStartUtc = DateTimeOffset.UtcNow;
         var clock = Stopwatch.StartNew();
         using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(StartTimeoutSeconds + WarmupSeconds + seconds + 12));
         var token = deadline.Token;
-        using var proxy = new GuardedMediaProxy(new NetworkAddressPolicy(
-            address => address.Equals(IPAddress.Loopback), lookup: (_, _) => Task.FromResult(Array.Empty<IPAddress>())));
+        var policy = new NetworkAddressPolicy(IPAddress.IsLoopback,
+            lookup: (_, _) => Task.FromResult(Array.Empty<IPAddress>()));
+        using var proxy = localControl ? null : new GuardedMediaProxy(policy, testTrust: origin?.PublisherTrust);
         var candidate = new MediaCandidate(source, null, null, null, null, new Dictionary<string, string>());
-        var media = new ResolvedMedia(source, "Native relay fixture", [candidate], IsLocal: false);
+        var media = new ResolvedMedia(source, "Native playback fixture", [candidate], IsLocal: localControl);
+        if (origin is not null && proxy is not null)
+        {
+            var resolver = new UniversalLinkResolver(policy, executableLookup: (_, _) => null);
+            media = await resolver.ResolveOnceAsync(origin.Address(MediaFixtureServer.PublisherPlan), settings.Quality,
+                new ResolverOptions(settings.PlayerRoot), proxy, token);
+            candidate = await proxy.PrepareAdaptiveAsync(media.Candidates.Single(), new(), token);
+        }
         using var session = new PlayerSession(settings, new PlaybackTestOptions(DataDirectory: data, Connected: peer => connected.TrySetResult(peer)));
         var dependencies = new DependencyManager();
         await session.PrepareAsync(dependencies.FindExecutable("pwsh", settings.PlayerRoot), token);
-        var playback = session.RunAsync(media, candidate, proxy.ProxyUrl, settings, 0, progress, token);
+        var playback = session.RunAsync(media, candidate, proxy?.ProxyUrl, settings, 0, progress, token);
         var samples = new List<Sample>();
         var trace = new FlipTrace();
         double? started = null;
@@ -127,12 +161,13 @@ internal static partial class NativeRelayBenchmark
                     }
                     if (measurementStart is not null)
                     {
+                        trace.Sample(token);
                         samples.Add(new(elapsed, mediaState.Position, mediaState.PausedForCache, ready, mediaState.Profile.ToString(),
                             mediaState.Source.Width, mediaState.Source.Height, mediaState.Source.Fps,
                             mediaState.OutputWidth, mediaState.OutputHeight, mediaState.OutputFps,
                             progress.Latest?.PresentedFps, mediaState.VideoOutput, firstAudio.GetString(),
-                            mediaState.AudioVideoOffset * 1000, mediaState.DroppedByVo, mediaState.DroppedByDecoder));
-                        trace.Sample(token);
+                            mediaState.AudioVideoOffset * 1000, mediaState.DroppedByVo, mediaState.DroppedByDecoder,
+                            trace.Seconds, trace.WindowFps, trace.NewMaximumGapMs));
                     }
                     if (elapsed >= StartTimeoutSeconds && measurementStart is null)
                     {
@@ -170,6 +205,7 @@ internal static partial class NativeRelayBenchmark
         var summary = new
         {
             Success = success,
+            Mode = publisherControl ? "publisher-control" : localControl ? "local-control" : "relay",
             Failure = failure ?? completion?.Failure?.Code ?? (success ? null : "window-incomplete"),
             Profile = active.ToString(),
             ClockStartUtc = clockStartUtc,
@@ -192,6 +228,7 @@ internal static partial class NativeRelayBenchmark
             VoDrops = Difference(samples.FirstOrDefault()?.VoDrops, samples.LastOrDefault()?.VoDrops),
             DecoderDrops = Difference(samples.FirstOrDefault()?.DecoderDrops, samples.LastOrDefault()?.DecoderDrops),
             Warnings = progress.Warnings.Keys.ToArray(),
+            RelativeFlipTimesMs = trace.RelativeTimes(),
             Samples = samples
         };
         var json = JsonSerializer.Serialize(summary, new JsonSerializerOptions { WriteIndented = true });
@@ -221,20 +258,28 @@ internal static partial class NativeRelayBenchmark
     private sealed record Sample(double WallSeconds, double? Position, bool Buffering, bool Ready, string ActiveProfile,
         int InputWidth, int InputHeight, double? InputFps, int? OutputWidth, int? OutputHeight, double? FilterFps,
         double? ObservedPresentationFps, string? VideoOutput, string? AudioOutput, double? AvMilliseconds,
-        int? VoDrops, int? DecoderDrops);
+        int? VoDrops, int? DecoderDrops, double? TraceSeconds, double? TraceWindowFps, double? NewMaximumGapMs);
 
     // mpv rotates two trace files. The first/last relative stamps and count are
     // independent of the player's rolling FPS indicator or the IPC sampling cadence.
     private sealed class FlipTrace
     {
         private const int ReadLimit = 512 * 1024;
+        private const int MaximumObservedFlips = 150_000;
         private readonly byte[] bytes = new byte[ReadLimit];
         private readonly Dictionary<string, (long Offset, long CreationTicks)> files = new(StringComparer.OrdinalIgnoreCase);
         private string? directory;
         private long first;
         private long last;
         private int observed;
+        private readonly List<long> timestamps = [];
+        private int windowStart;
         private bool incomplete;
+        public double? Seconds => last > first ? (last - first) / 1e9 : null;
+        public double? WindowFps => timestamps.Count - windowStart > 2 && last - timestamps[windowStart] >= 500_000_000
+            ? (timestamps.Count - 1 - windowStart) * 1e9 / (last - timestamps[windowStart]) : null;
+        public double? NewMaximumGapMs { get; private set; }
+        public double[] RelativeTimes() => timestamps.Select(value => (value - first) / 1e6).ToArray();
 
         public async Task MarkStartAsync(MpvIpc ipc, CancellationToken token)
         {
@@ -251,6 +296,7 @@ internal static partial class NativeRelayBenchmark
         public void Sample(CancellationToken token)
         {
             token.ThrowIfCancellationRequested();
+            NewMaximumGapMs = null;
             var stamps = new List<long>();
             foreach (var path in Files())
                 Read(path, stamps);
@@ -260,8 +306,18 @@ internal static partial class NativeRelayBenchmark
                     continue;
                 if (first == 0)
                     first = stamp;
+                if (last != 0)
+                    NewMaximumGapMs = Math.Max(NewMaximumGapMs ?? 0, (stamp - last) / 1e6);
                 last = stamp;
                 observed++;
+                if (timestamps.Count == MaximumObservedFlips)
+                    incomplete = true;
+                else
+                {
+                    timestamps.Add(stamp);
+                    while (stamp - timestamps[windowStart] > 2_000_000_000)
+                        windowStart++;
+                }
             }
         }
 

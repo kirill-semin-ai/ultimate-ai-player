@@ -7,5 +7,6 @@
   </PropertyGroup>
   <ItemGroup>
     <ProjectReference Include="../Network/UltimateAiPlayer.Network.csproj" />
+    <EmbeddedResource Include="Fixtures/PublisherMse16x16.mp4" LogicalName="PublisherMse16x16.mp4" />
   </ItemGroup>
 </Project>

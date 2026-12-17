@@ -156,6 +156,24 @@ test("only unprotected browser-local video with its own same-origin HTTPS declar
     }
 });
 
+test("the publisher may explicitly offer a same-origin clear MediaSource manifest", () => {
+    const declared = (link, properties) => video("blob:https://media.example/owned", {
+        getAttribute: name => name === "data-uap-public-source" ? link : null, ...properties
+    });
+    const result = inspectPage(page([
+        declared("/open/film.uap-mse.json"),
+        declared("/open/film.json"),
+        declared("/open/film.uap-mse.json?signature=1"),
+        declared("https://foreign.example/film.uap-mse.json"),
+        declared("/open/film.uap-mse.json", { mediaKeys: {} })
+    ]));
+    assert.deepEqual(Array.from(result.videos, item => item.url), [
+        "https://media.example/open/film.uap-mse.json", null, null, null, null
+    ]);
+    assert.equal(result.videos[0].kind, "published");
+    assert.equal(result.videos[4].reason, "drm");
+});
+
 test("published source binding changes when the object URL, declaration or element changes", () => {
     let href = "/open/asset.mp4";
     const original = video("blob:https://media.example/first", { getAttribute: () => href });

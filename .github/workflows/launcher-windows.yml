@@ -2,7 +2,7 @@ name: Windows x64 launcher
 
 on:
   push:
-    branches: [main, feature/universal-mode-0.5.0, feature/universal-mode-adaptive, feature/universal-native-mirror]
+    branches: [main, feature/universal-mode-0.5.0, feature/universal-mode-adaptive, feature/universal-native-mirror, feature/universal-install-candidate]
     paths:
       - 'launcher/**'
       - 'browser/**'
@@ -28,7 +28,7 @@ permissions:
   contents: read
 
 env:
-  UAI_CI_VERSION: ${{ (github.ref_name == 'feature/universal-mode-0.5.0' || github.ref_name == 'feature/universal-mode-adaptive' || github.ref_name == 'feature/universal-native-mirror') && '0.5.0' || '0.4.1' }}
+  UAI_CI_VERSION: '0.5.0'
 
 jobs:
   build:
