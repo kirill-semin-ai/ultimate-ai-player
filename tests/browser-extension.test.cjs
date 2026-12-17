@@ -3,6 +3,7 @@
 const { test } = require("node:test");
 const assert = require("node:assert/strict");
 const { readFileSync } = require("node:fs");
+const { webcrypto } = require("node:crypto");
 const path = require("node:path");
 const vm = require("node:vm");
 const html = "http://www.w3.org/1999/xhtml";
@@ -33,13 +34,15 @@ function frame(attributes = {}, properties = {}) {
         ...properties
     };
 }
-function inspectPage(document) {
-    const world = vm.createContext({ URL, URLSearchParams, document });
+function inspector(document) {
+    const world = vm.createContext({ URL, URLSearchParams, document, crypto: webcrypto });
     load(world, "public-link.js");
-    return load(world, "inspect-videos.js");
+    return () => load(world, "inspect-videos.js");
 }
+function inspectPage(document) { return inspector(document)(); }
 function video(currentSrc, properties = {}) {
-    return { namespaceURI: html, currentSrc, paused: false, ended: false, videoHeight: 720, videoWidth: 1280, ...properties };
+    return { namespaceURI: html, currentSrc, paused: false, ended: false, videoHeight: 720, videoWidth: 1280,
+        getAttribute: () => null, ...properties };
 }
 
 test("both MV3 packages use a user-activated popup with no standing tab or host access", () => {
@@ -104,6 +107,90 @@ test("inspection returns selected public sources in accessible frames and explai
     assert.equal(JSON.stringify(result).includes("private"), false);
     document.getElementsByTagNameNS = (_, tag) => tag === "video" ? Array(99).fill(video(available)) : [];
     assert.equal(inspectPage(document).videos.length, 32);
+});
+
+test("only unprotected browser-local video with its own same-origin HTTPS declaration offers a public source", () => {
+    const declared = (link, properties) => video("blob:https://media.example/opaque", {
+        getAttribute: name => name === "data-uap-public-source" ? link : null, ...properties
+    });
+    const document = page([
+        declared("/open/asset.mpd"),
+        declared("https://media.example/open/asset.M3U8"),
+        declared("http://media.example/open/asset.mp4"),
+        declared("https://cdn.example/open/asset.mp4"),
+        declared("/open/asset.mp4?height=1080"),
+        declared("/open/asset.mp4?"),
+        declared("/open/asset.mp4#"),
+        declared("/cdn/%2574oken%252fhidden/asset.mp4"),
+        declared("/open/asset.html"),
+        declared("/open/asset.webm", { mediaKeys:{} }),
+        declared("/open/asset.webm", { srcObject:{} }),
+        declared("/open/asset.mpd", { currentSrc:"" }),
+        declared("/open/asset.mpd", { currentSrc:"https://media.example/known.mp4" })
+    ]);
+    const result = inspectPage(document);
+    assert.deepEqual(Array.from(result.videos, item => item.kind), [
+        "published", "published", ...Array(11).fill("video")
+    ]);
+    assert.deepEqual(Array.from(result.videos, item => item.url), [
+        "https://media.example/open/asset.mpd", "https://media.example/open/asset.M3U8",
+        ...Array(10).fill(null), "https://media.example/known.mp4"
+    ]);
+    assert.equal(result.videos[9].reason, "drm");
+    assert.equal(result.videos[10].reason, "stream");
+    assert.equal(result.videos[11].reason, "notStarted");
+    assert.doesNotMatch(JSON.stringify(result), /blob:|opaque|%2574oken/u);
+
+    for (const properties of [
+        { URL:"https://media.example/watch?token=hidden" },
+        { URL:"http://media.example/watch", baseURI:"http://media.example/watch" },
+        { URL:"https://8.8.8.8/watch", baseURI:"https://8.8.8.8/watch" },
+        { baseURI:"https://foreign.example/watch" }
+    ]) {
+        assert.equal(inspectPage(page([declared("/open/asset.mp4")], [], properties)).videos[0].kind, "video");
+    }
+    for (const attrs of [{ sandbox:"allow-same-origin" }, { srcdoc:"<video>" }]) {
+        const child = page([declared("/open/asset.mp4")]);
+        const container = page([], [frame(attrs, { contentDocument:child })]);
+        assert.equal(inspectPage(container).videos[0].kind, "video");
+    }
+});
+
+test("published source binding changes when the object URL, declaration or element changes", () => {
+    let href = "/open/asset.mp4";
+    const original = video("blob:https://media.example/first", { getAttribute: () => href });
+    const elements = [original];
+    const inspect = inspector(page(elements));
+    const first = inspect().videos[0].revision;
+    assert.ok(first);
+    assert.equal(inspect().videos[0].revision, first);
+    original.currentSrc = "blob:https://media.example/second";
+    const second = inspect().videos[0].revision;
+    assert.notEqual(second, first);
+    href = "/open/alternative.mp4";
+    const third = inspect().videos[0].revision;
+    assert.notEqual(third, second);
+    elements[0] = { ...original };
+    assert.notEqual(inspect().videos[0].revision, third);
+});
+
+test("published source requires a same-origin blob and a direct src matching the selected source", () => {
+    const local = "blob:https://media.example/local";
+    const declared = (currentSrc, src) => video(currentSrc, { src, getAttribute: () => "/open/asset.mp4" });
+    const result = inspectPage(page([
+        declared(local, local),
+        declared(local, ""),
+        declared(local, "blob:https://media.example/replacement"),
+        declared(local, "https://media.example/replacement.mp4"),
+        declared("blob:null/opaque", "blob:null/opaque"),
+        declared("blob:https://foreign.example/opaque", "blob:https://foreign.example/opaque"),
+        declared("blob:http://media.example/opaque", "blob:http://media.example/opaque"),
+        declared("blob:https://media.example:444/opaque", "blob:https://media.example:444/opaque")
+    ]));
+    assert.deepEqual(Array.from(result.videos, item => item.kind), [
+        "published", "published", ...Array(6).fill("video")
+    ]);
+    assert.deepEqual(Array.from(result.videos.slice(2), item => item.reason), Array(6).fill("stream"));
 });
 
 test("refresh can discover a video and an accessible iframe inside nested open shadow roots", () => {
@@ -359,6 +446,39 @@ test("the MediaSource fallback only closes the popup on the selected active tab"
     assert.equal(state.closeCount, 1);
     assert.equal(state.inspectCount, 1);
     assert.deepEqual(sent, []);
+    assert.deepEqual(opened, []);
+});
+
+test("only the explicit published action sends a revalidated URL for browser-local video", async () => {
+    const { state, sent, opened, element, world, ready } = chooser();
+    const url = "https://media.example/open/asset.mpd";
+    state.videos = [{ kind:"published", url, revision:"one", playing:true }];
+    await ready;
+    assert.deepEqual(sent, []);
+    assert.equal(element("open-video").hidden, true);
+    assert.equal(element("open-published").hidden, false);
+    assert.equal(element("open-published").disabled, false);
+    assert.match(element("status").textContent, /в отдельном сеансе/u);
+    await world.openSelection("video");
+    assert.deepEqual(sent, []);
+
+    state.videos[0].revision = "two";
+    await world.openSelection("published");
+    assert.deepEqual(sent, []);
+    assert.match(element("status").textContent, /Источник изменился/u);
+
+    await world.refreshEntries();
+    state.videos[0] = { kind:"video", url:null, reason:"drm" };
+    await world.openSelection("published");
+    assert.deepEqual(sent, []);
+    await world.refreshEntries();
+    assert.equal(element("open-published").disabled, true);
+    assert.equal(element("continue-browser").disabled, false);
+
+    state.videos = [{ kind:"published", url, revision:"three", playing:true }];
+    await world.refreshEntries();
+    await world.openSelection("published");
+    assert.deepEqual(sent, [{ url }]);
     assert.deepEqual(opened, []);
 });
 

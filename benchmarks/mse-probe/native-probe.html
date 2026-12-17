@@ -1,0 +1,31 @@
+<!doctype html>
+<html lang="ru">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Ultimate AI Player — локальный стенд MediaSource</title>
+    <script defer src="/native-probe.js"></script>
+</head>
+<body>
+    <main>
+        <h1>Локальный стенд MediaSource</h1>
+        <p>Эта страница измеряет воспроизведение исходных кадров в Brave. AI-вывод и его телеметрию измеряет отдельный плеер.</p>
+        <label for="clip">Клип</label>
+        <select id="clip" disabled>
+            <option value="animation">Анимация</option>
+            <option value="cinema">Кино</option>
+        </select>
+        <button id="play" disabled>Воспроизвести</button>
+        <button id="pause" disabled>Пауза</button>
+        <button id="stop" disabled>Завершить просмотр</button>
+        <label for="position">Позиция, с</label>
+        <input type="number" id="position" min="0" step="0.1" value="0">
+        <button id="seek" disabled>Перейти</button>
+        <button id="save" disabled>Зафиксировать результат</button>
+        <p id="status" role="status">Загружаем сведения о клипах.</p>
+        <video id="video" controls playsinline width="640" height="360"></video>
+        <p><a id="native-source" hidden>Прямой MP4 текущего клипа</a></p>
+        <pre id="results" aria-label="Результат измерения"></pre>
+    </main>
+</body>
+</html>

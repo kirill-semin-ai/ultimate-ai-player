@@ -89,18 +89,51 @@
         }
     }
 
+    function publishedMedia(video, doc, currentSrc) {
+        const raw = video.getAttribute("data-uap-public-source");
+        const assignedSrc = video.src;
+        if (!raw || raw.length > 8192 || /[\\\s\p{Cc}\p{Cf}?#]|%0[0ad]/iu.test(raw) ||
+            (assignedSrc && assignedSrc !== currentSrc) ||
+            !uaiPublicUrl(doc.URL) || !globalThis.crypto?.randomUUID) return null;
+        try {
+            const origin = new URL(doc.URL).origin;
+            const url = uaiPublishedMediaUrl(new URL(raw, doc.baseURI).href);
+            if (!url || new URL(url).origin !== origin || new URL(currentSrc).origin !== origin) return null;
+            // The isolated world survives re-inspection. Only an opaque binding
+            // leaves it. The object URL is never a candidate for transfer.
+            const bindings = globalThis.uaiPublishedMediaBindings ??= new WeakMap();
+            let binding = bindings.get(video);
+            if (binding?.doc !== doc || binding.currentSrc !== currentSrc || binding.url !== url) {
+                binding = { doc, currentSrc, url, revision: globalThis.crypto.randomUUID() };
+                bindings.set(video, binding);
+            }
+            return { kind: "published", url, revision: binding.revision };
+        } catch {
+            return null;
+        }
+    }
+
     for (let i = 0; i < documents.length; i++) {
         const { doc, visible, embedNavigationAllowed } = documents[i];
         const { videos: elements, frames } = mediaElements(doc);
         for (const video of elements) {
             if (videos.length >= 32) break;
+            const currentSrc = video.currentSrc;
+            const shape = { width: video.videoWidth, height: video.videoHeight, playing: !video.paused && !video.ended };
             let reason = null;
             let url = null;
             if (video.mediaKeys) reason = "drm";
-            else if (video.srcObject || video.currentSrc.startsWith("blob:")) reason = "stream";
-            else if (!video.currentSrc) reason = "notStarted";
-            else if (!(url = uaiPublicUrl(video.currentSrc, true))) reason = "unavailable";
-            videos.push({ kind: "video", url, reason, width: video.videoWidth, height: video.videoHeight, playing: !video.paused && !video.ended });
+            else if (video.srcObject) reason = "stream";
+            else if (currentSrc.startsWith("blob:")) {
+                const published = embedNavigationAllowed && publishedMedia(video, doc, currentSrc);
+                if (published) {
+                    videos.push({ ...published, ...shape });
+                    continue;
+                }
+                reason = "stream";
+            } else if (!currentSrc) reason = "notStarted";
+            else if (!(url = uaiPublicUrl(currentSrc, true))) reason = "unavailable";
+            videos.push({ kind: "video", url, reason, ...shape });
         }
         for (const frame of frames) {
             const frameVisible = visible && visibleFrame(frame, doc);

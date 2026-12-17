@@ -3,6 +3,7 @@
 const list = document.getElementById("videos");
 const refresh = document.getElementById("refresh");
 const openVideo = document.getElementById("open-video");
+const openPublished = document.getElementById("open-published");
 const openEmbed = document.getElementById("open-embed");
 const openPage = document.getElementById("open-page");
 const continueBrowser = document.getElementById("continue-browser");
@@ -30,6 +31,9 @@ function updateButtons() {
     refresh.disabled = busy || !pageUrl;
     openPage.disabled = busy || !pageUrl;
     openVideo.disabled = busy || !pageUrl || entry?.kind !== "video" || !entry?.url;
+    openVideo.hidden = entry?.kind === "published";
+    openPublished.disabled = busy || !pageUrl || entry?.kind !== "published" || !entry?.url;
+    openPublished.hidden = entry?.kind !== "published";
     openEmbed.disabled = busy || !pageUrl || entry?.kind !== "embed" || !entry?.url;
     continueBrowser.disabled = busy || !rawPageUrl;
 }
@@ -65,14 +69,23 @@ function invalidatePage() {
 }
 
 function canKeepSelection(a, b) {
-    return a?.url && a.kind === b?.kind && a.url === b.url;
+    return a?.url && a.kind === b?.kind && a.url === b.url &&
+        (a.kind !== "published" || a.revision === b.revision);
 }
 
 function showEntries(result) {
     const previous = selectedEntry();
     const previousIndex = list.selectedIndex;
     entries = [
-        ...result.videos.map(item => ({ ...item, kind: "video", url: uaiPublicUrl(item.url, true) })),
+        ...result.videos.map(item => {
+            if (item.kind === "published") {
+                const url = uaiPublishedMediaUrl(item.url);
+                if (url && typeof item.revision === "string")
+                    return { ...item, url };
+                return { ...item, kind: "video", url: null, reason: "stream" };
+            }
+            return { ...item, kind: "video", url: uaiPublicUrl(item.url, true) };
+        }),
         ...result.embeds.map(item => ({ kind: "embed", url: uaiPublicEmbedUrl(item.url) })).filter(item => item.url)
     ];
     documentId = result.documentId;
@@ -85,7 +98,8 @@ function showEntries(result) {
             continue;
         }
         const source = !entry.reason && entry.url ? new URL(entry.url) : null;
-        const description = source?.hostname ?? reasons[entry.reason] ?? reasons.unavailable;
+        const description = entry.kind === "published" ? `опубликованный поток · ${source.hostname}` :
+            source?.hostname ?? reasons[entry.reason] ?? reasons.unavailable;
         let formatHint = "";
         if (source && /\.m3u8$/iu.test(source.pathname)) formatHint = " · возможно, HLS";
         else if (source && /\.mpd$/iu.test(source.pathname)) formatHint = " · возможно, DASH";
@@ -93,8 +107,8 @@ function showEntries(result) {
         const playing = entry.playing ? " · воспроизводится" : "";
         list.add(new Option(`Видео ${++videoNumber}${size}${playing} · ${description}${formatHint}`, String(i)));
     }
-    const playing = entries.findIndex(entry => entry.kind === "video" && entry.url && entry.playing);
-    const usable = entries.findIndex(entry => entry.kind === "video" && entry.url);
+    const playing = entries.findIndex(entry => entry.kind !== "embed" && entry.url && entry.playing);
+    const usable = entries.findIndex(entry => entry.kind !== "embed" && entry.url);
     const matches = entries.flatMap((entry, i) => canKeepSelection(previous, entry) ? [i] : []);
     if (matches.includes(previousIndex)) list.selectedIndex = previousIndex;
     else if (matches.length === 1) list.selectedIndex = matches[0];
@@ -106,6 +120,8 @@ function describeSelection(hiddenFrames = false) {
     const entry = selectedEntry();
     if (entry?.kind === "embed") {
         statusLine.textContent = "Это объявленный адрес встроенной страницы, не видео. Ее можно открыть в браузере и снова проверить расширением; отдельное воспроизведение не гарантируется.";
+    } else if (entry?.kind === "published") {
+        statusLine.textContent = "Страница предоставила публичный адрес этого видео. Ultimate AI Player откроет его в отдельном сеансе. Текущий просмотр останется в браузере.";
     } else if (entry?.url) {
         statusLine.textContent = "Выберите видео и подтвердите передачу в Ultimate AI Player.";
     } else if (entry) {
@@ -193,7 +209,8 @@ async function openSelection(kind) {
                 statusLine.textContent = "Источник изменился. Обновите список и выберите нужную запись снова.";
                 return;
             }
-            url = kind === "embed" ? uaiPublicEmbedUrl(match.url) : uaiPublicUrl(match.url, true);
+            url = kind === "embed" ? uaiPublicEmbedUrl(match.url) :
+                kind === "published" ? uaiPublishedMediaUrl(match.url) : uaiPublicUrl(match.url, true);
             if (!url || url !== selected.url) {
                 statusLine.textContent = "Источник недоступен. Обновите список.";
                 return;
@@ -203,7 +220,7 @@ async function openSelection(kind) {
             await extension.tabs.create({ url, active: true });
             statusLine.textContent = "Встроенная страница открыта в браузере. Если на ней доступно видео, откройте расширение на новой вкладке.";
         } else {
-            statusLine.textContent = await sendLink(url, tabId, kind === "video")
+            statusLine.textContent = await sendLink(url, tabId, kind === "video" || kind === "published")
                 ? "Адрес передан. В Ultimate AI Player подтвердите открытие и нажмите «Смотреть»."
                 : "Не удалось передать ссылку. Проверьте установку плеера и регистрацию браузерного хоста.";
         }
@@ -236,6 +253,7 @@ list.addEventListener("change", () => {
 });
 refresh.addEventListener("click", () => void refreshEntries());
 openVideo.addEventListener("click", () => void openSelection("video"));
+openPublished.addEventListener("click", () => void openSelection("published"));
 openEmbed.addEventListener("click", () => void openSelection("embed"));
 openPage.addEventListener("click", () => void openSelection("page"));
 continueBrowser.addEventListener("click", () => void continueInBrowser());

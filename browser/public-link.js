@@ -59,6 +59,15 @@ function uaiPublicUrl(value, media = false) {
     return url.href.length <= 8192 ? url.href : null;
 }
 
+// A page author can declare a separate media URL for a browser-local video.
+function uaiPublishedMediaUrl(value) {
+    if (typeof value !== "string" || /[?#]/u.test(value)) return null;
+    const url = uaiValidatedPublicUrl(value, true);
+    if (!url || url.protocol !== "https:" || url.hostname.startsWith("[") ||
+        /^\d+(?:\.\d+){3}$/u.test(url.hostname) || !/\.(?:mp4|webm|m3u8|mpd)$/iu.test(url.pathname)) return null;
+    return url.href;
+}
+
 // A declared iframe page is a browser navigation, not a media stream.
 // No launcher DNS check precedes it: exclude IP literals altogether and use
 // the same conservative query/credential filter as for discovered media.
