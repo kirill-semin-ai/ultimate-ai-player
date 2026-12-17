@@ -93,7 +93,7 @@ internal sealed partial class PlayerSession
                     var published = candidate.Adaptive?.Kind == AdaptiveManifestKind.Mse;
                     if (!published && !media.IsLocal && !previous.Seekable && !previous.Duration.HasValue)
                         return new(false, position);
-                    var completedPosition = previous.Duration ?? position;
+                    var completedPosition = published ? position : previous.Duration ?? position;
                     if (!published)
                     {
                         if (!loaded)
@@ -101,7 +101,7 @@ internal sealed partial class PlayerSession
                         progress.Report(new PlaybackUpdate("Просмотр завершён", media.Title,
                             PositionSeconds: completedPosition, Started: true, DurationSeconds: previous.Duration));
                     }
-                    return new(false, completedPosition, EndKind: PlaybackEndKind.NaturalEnd, Duration: previous.Duration,
+                    return new(false, completedPosition, EndKind: PlaybackEndKind.NaturalEnd, Duration: published ? null : previous.Duration,
                         LastObservedPosition: position);
                 }
                 else if (status == "error")

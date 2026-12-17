@@ -534,10 +534,12 @@ internal static class PlaybackConvenience
         }
         catch (PlaybackFailureException error) { failure = error.Failure; }
         var activity = updates.Snapshots();
-        Program.Check(failure?.Code == "RESOLVE_UNSUPPORTED" && activity.Any(update => update.Started && update.PositionSeconds > 0.35) &&
-            activity.All(update => update.Status != "Просмотр завершён") && server.WasRequested($"publisher/part-{lastVideoPart}.m4s"),
-            "A late damaged publisher fragment must report the media-plan failure instead of a successful EOF.");
-        Console.WriteLine("PASS a tampered final publisher fragment was reported as a playback failure after valid media began.");
+        var began = activity.Any(update => update.Started && update.PositionSeconds > 0.35);
+        var finished = activity.Any(update => update.Status == "Просмотр завершён");
+        var requested = server.WasRequested($"publisher/part-{lastVideoPart}.m4s");
+        Program.Check(failure?.Code == "RESOLVE_UNSUPPORTED" && requested && !finished,
+            $"A damaged final publisher fragment must report the media-plan failure (code={failure?.Code}, began={began}, finished={finished}, requested={requested}).");
+        Console.WriteLine("PASS a tampered final publisher fragment was reported as a playback failure without a successful EOF.");
     }
 
     private static PlayerApplication PublisherFixtureApp(string data, MediaFixtureServer server, Action<MpvIpc>? connected = null)

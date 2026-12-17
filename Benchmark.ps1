@@ -326,11 +326,15 @@ function Invoke-Player($Stage,[string]$Tag,[string]$Mode,[string]$Clip,[string]$
     $trace = Join-Path $runDir 'vo.trace'
     $stats = Join-Path $runDir 'models.log'
     $log = Join-Path $runDir 'mpv.log'
+    $hostedDesktopWarp = $env:GITHUB_ACTIONS -ceq 'true' -and $env:RUNNER_ENVIRONMENT -ceq 'github-hosted' -and
+        $env:UAI_DESKTOP_BENCHMARK_WARP -ceq '1' -and $Stage.Profile -ceq 'Original' -and
+        $Stage.ColorMode -ceq 'InstalledColor' -and $Mode -ceq 'clocked'
+    $hardwareDecode = if ($hostedDesktopWarp) { 'no' } else { 'nvdec' }
     Put-Json $settings ([ordered]@{
         start = $StartSeconds; warmup = $WarmupSeconds; seconds = $MeasureSeconds; mode = $Mode
         report = $report; modelLog = $stats; filter = ($Stage.Filter + ':stats=' + (Quote-Mpv $stats))
         eligibility = $Stage.Eligibility; scale = $Stage.Scale; chains = $Stage.Chains
-        enhancedOptions = $Stage.Enhanced; hardwareDecode = 'nvdec'
+        enhancedOptions = $Stage.Enhanced; hardwareDecode = $hardwareDecode
         experimentalOutput = $Stage.ExperimentalOutput; compareCinemaQhd = $CompareCinemaQhd.IsPresent -or $CompareCinemaStages.IsPresent
         guard = $guardScript; confirmedSdr = $ConfirmSdr.IsPresent
     })
@@ -339,11 +343,15 @@ function Invoke-Player($Stage,[string]$Tag,[string]$Mode,[string]$Clip,[string]$
         '--demuxer=lavf',"--demuxer-lavf-format=$Format",'--demuxer-lavf-o=protocol_whitelist=file',
         '--process-instance=multi','--auto-load-folder=no','--window-minimized=no','--idle=no','--keep-open=no',
         '--resume-playback=no','--save-position-on-quit=no','--cache=no','--cache-pause=no','--input-default-bindings=no',
-        '--pause=no','--sid=no','--osd-level=0','--osd-bar=no','--hwdec=nvdec','--video-sync=audio',
+        '--pause=no','--sid=no','--osd-level=0','--osd-bar=no',"--hwdec=$hardwareDecode",'--video-sync=audio',
         '--audio-buffer=0.6','--hr-seek=yes',"--start=$($StartSeconds.ToString($invariant))",
         "--gpu-shader-cache-dir=$($Stage.Root)","--script=$controlScript","--log-file=$log",'--terminal=no')
     if ([IO.Path]::GetFileName($Stage.Player) -ne 'mpvnet.exe') {
         $args = @($args | Where-Object { $_ -notmatch '^--(?:process-instance|auto-load-folder)=' })
+    }
+    if ($hostedDesktopWarp) {
+        # Force the hosted Desktop fixture's software adapter while still recording real gpu-next flips.
+        $args += @('--gpu-api=d3d11', '--gpu-context=d3d11', '--d3d11-warp=yes')
     }
     if ($Mode -eq 'prepare') {
         $args += @('--vo=null','--vo-null-accept-hwframes=yes','--force-window=no','--no-audio','--loop-file=inf')
